@@ -1,0 +1,37 @@
+[package]
+name = "engram"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+base64 = "0.22"
+clap = { version = "4.5", features = ["derive"] }
+chrono = { version = "0.4", default-features = false }
+regex = "1"
+rmcp = { version = "3.12", features = ["transport-io", "transport-streamable-http-server"] }
+rusqlite = { version = "0.40", features = ["backup", "bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+subtle = "2.6"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
+tokio-stream = "0.1"
+tower = { version = "0.5", features = ["util"] }
+unicode-normalization = "0.1"
+ureq = { version = "2", default-features = false, features = ["tls"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+rusqlite = { version = "0.40", features = ["trace"] }
+
+# MSVC can fail with D8050 when embedding debug records for bundled SQLite.
+[profile.dev.package.libsqlite3-sys]
+debug = false
+
+# Same MSVC D8050 issue when embedding debug records for ring (ureq/TLS).
+[profile.dev.package.ring]
+debug = false

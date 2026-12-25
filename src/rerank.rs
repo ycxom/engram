@@ -1,0 +1,339 @@
+//! LLM-based expert rerank client.
+//!
+//! Configuration is read strictly from [`RerankConfig`] fields; this module
+//! never reads environment variables (project rule: config comes from files).
+
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+/// Provider abstraction so the store can be tested without network access.
+pub trait RerankProvider: Send + Sync {
+    /// Returns a permutation of `0..docs.len()`, most relevant first.
+    fn rerank(&self, query: &str, docs: &[String]) -> Result<Vec<usize>, String>;
+}
+
+impl RerankProvider for RerankConfig {
+    fn rerank(&self, query: &str, docs: &[String]) -> Result<Vec<usize>, String> {
+        RerankConfig::rerank(self, query, docs)
+    }
+}
+
+/// Default number of leading candidates sent to the model.
+pub const DEFAULT_TOP_N: usize = 10;
+/// Default per-request timeout in seconds.
+pub const DEFAULT_TIMEOUT_SECONDS: u64 = 30;
+
+/// Configuration for an OpenAI-compatible chat-completions rerank endpoint.
+pub struct RerankConfig {
+    /// Service base URL; a trailing "/" is allowed but not required.
+    pub base_url: String,
+    /// API key; when empty no `Authorization` header is sent.
+    pub api_key: String,
+    /// Chat model name used for reranking.
+    pub model: String,
+    /// Maximum number of leading candidates sent to the model.
+    pub top_n: usize,
+    /// Per-request timeout in seconds.
+    pub timeout_seconds: u64,
+    /// When false no request is made and original order is returned.
+    pub enabled: bool,
+}
+
+impl RerankConfig {
+    /// Builds a config with the default top_n (10), timeout (30 s) and
+    /// `enabled: true`.
+    pub fn new(
+        base_url: impl Into<String>,
+        api_key: impl Into<String>,
+        model: impl Into<String>,
+    ) -> Self {
+        Self {
+            base_url: base_url.into(),
+            api_key: api_key.into(),
+            model: model.into(),
+            top_n: DEFAULT_TOP_N,
+            timeout_seconds: DEFAULT_TIMEOUT_SECONDS,
+            enabled: true,
+        }
+    }
+
+    /// Reranks `docs` against `query` and returns a permutation of
+    /// `0..docs.len()` ordered by descending relevance.
+    ///
+    /// Only the first `top_n` candidates are sent to the model; any remaining
+    /// docs are appended at the tail in original order. The model output is
+    /// filtered to a valid permutation (invalid and duplicate indices dropped,
+    /// missing ones appended in original order). On any failure `Err` is
+    /// returned so the caller can fall back to the original order; when
+    /// `enabled` is false the original order is returned directly.
+    pub fn rerank(&self, query: &str, docs: &[String]) -> Result<Vec<usize>, String> {
+        if docs.is_empty() {
+            return Ok(Vec::new());
+        }
+        if !self.enabled {
+            return Ok((0..docs.len()).collect());
+        }
+        let cap = docs.len().min(self.top_n);
+        if cap == 0 {
+            return Ok((0..docs.len()).collect());
+        }
+        let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
+        let body = build_rerank_request(&self.model, query, &docs[..cap]);
+        let resp = http_post_json(&url, &self.api_key, self.timeout_seconds, &body)?;
+        let content = extract_message_content(&resp)?;
+        let raw = extract_json_array(&content)?;
+        let mut order = sanitize_permutation(&raw, cap);
+        order.extend(cap..docs.len());
+        Ok(order)
+    }
+}
+
+/// Builds the `/chat/completions` request body asking the model to output only
+/// a JSON array of candidate indices sorted by descending relevance (pure
+/// function, unit-testable).
+pub fn build_rerank_request(model: &str, query: &str, candidates: &[String]) -> String {
+    let numbered: Vec<String> = candidates
+        .iter()
+        .enumerate()
+        .map(|(i, doc)| format!("[{i}] {doc}"))
+        .collect();
+    let system = "You are a document relevance reranker. Given a query and numbered candidate \
+documents, output ONLY one JSON array: the candidate indices from 0 to N-1 sorted by relevance \
+to the query, most relevant first. Do not output anything else: no explanation, no prose, no code \
+fences.";
+    let user = format!(
+        "Query: {query}\nCandidates:\n{}\n\nOutput the JSON array now.",
+        numbered.join("\n")
+    );
+    json!({
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user}
+        ],
+        "temperature": 0
+    })
+    .to_string()
+}
+
+/// Extracts the raw index list from model output. Tolerates markdown code
+/// fences and leading/trailing noise; non-integer entries are dropped.
+pub fn extract_json_array(content: &str) -> Result<Vec<usize>, String> {
+    let trimmed = content.trim();
+    if let Some(parsed) = try_parse_array(trimmed) {
+        return Ok(parsed);
+    }
+    if let Some(fenced) = extract_fenced(trimmed) {
+        if let Some(parsed) = try_parse_array(fenced.trim()) {
+            return Ok(parsed);
+        }
+        if let Some(segment) = bracket_segment(fenced)
+            && let Some(parsed) = try_parse_array(segment)
+        {
+            return Ok(parsed);
+        }
+    }
+    if let Some(segment) = bracket_segment(trimmed)
+        && let Some(parsed) = try_parse_array(segment)
+    {
+        return Ok(parsed);
+    }
+    Err("no JSON array found in model output".to_string())
+}
+
+/// Turns a raw index list into a valid permutation of `0..cap`: invalid and
+/// duplicate indices are dropped, missing ones are appended in original order.
+pub fn sanitize_permutation(raw: &[usize], cap: usize) -> Vec<usize> {
+    let mut seen = vec![false; cap];
+    let mut out = Vec::with_capacity(cap);
+    for &idx in raw {
+        if idx < cap && !seen[idx] {
+            seen[idx] = true;
+            out.push(idx);
+        }
+    }
+    for (idx, &is_seen) in seen.iter().enumerate() {
+        if !is_seen {
+            out.push(idx);
+        }
+    }
+    out
+}
+
+/// Reads `choices[0].message.content` out of a chat-completions response body.
+pub(crate) fn extract_message_content(body: &str) -> Result<String, String> {
+    let value: Value =
+        serde_json::from_str(body).map_err(|e| format!("invalid JSON response: {e}"))?;
+    value
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|choices| choices.first())
+        .and_then(|choice| choice.get("message"))
+        .and_then(|message| message.get("content"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| "response is missing choices[0].message.content".to_string())
+}
+
+/// Returns the content of the first markdown code fence (language tag skipped).
+fn extract_fenced(text: &str) -> Option<&str> {
+    let start = text.find("```")? + 3;
+    let rest = &text[start..];
+    let rest = match rest.find('\n') {
+        Some(nl) => &rest[nl + 1..],
+        None => rest,
+    };
+    let end = rest.find("```")?;
+    Some(&rest[..end])
+}
+
+/// Returns the first balanced `[...]` segment in `text`.
+fn bracket_segment(text: &str) -> Option<&str> {
+    let start = text.find('[')?;
+    let mut depth = 0usize;
+    for (i, b) in text.as_bytes().iter().enumerate().skip(start) {
+        match b {
+            b'[' => depth += 1,
+            b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&text[start..=i]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Parses `text` as a JSON array, keeping only non-negative integer entries.
+fn try_parse_array(text: &str) -> Option<Vec<usize>> {
+    let value: Value = serde_json::from_str(text).ok()?;
+    let array = value.as_array()?;
+    Some(
+        array
+            .iter()
+            .filter_map(Value::as_u64)
+            .map(|v| v as usize)
+            .collect(),
+    )
+}
+
+/// POSTs a JSON body with optional bearer auth and returns the response body.
+fn http_post_json(
+    url: &str,
+    api_key: &str,
+    timeout_seconds: u64,
+    body: &str,
+) -> Result<String, String> {
+    let mut request = ureq::post(url)
+        .set("Content-Type", "application/json")
+        .timeout(Duration::from_secs(timeout_seconds));
+    if !api_key.is_empty() {
+        request = request.set("Authorization", &format!("Bearer {api_key}"));
+    }
+    match request.send_string(body) {
+        Ok(resp) => resp
+            .into_string()
+            .map_err(|e| format!("failed to read response body: {e}")),
+        Err(ureq::Error::Status(code, resp)) => {
+            let detail = resp.into_string().unwrap_or_default();
+            Err(format!("HTTP {code}: {detail}"))
+        }
+        Err(ureq::Error::Transport(t)) => Err(format!("HTTP request failed: {t}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_bare_json_array() {
+        assert_eq!(extract_json_array("[2, 0, 1]").unwrap(), vec![2, 0, 1]);
+    }
+
+    #[test]
+    fn extract_fenced_json_array() {
+        let content = "```json\n[1, 0, 2]\n```";
+        assert_eq!(extract_json_array(content).unwrap(), vec![1, 0, 2]);
+        let plain_fence = "```\n[3, 2, 1, 0]\n```";
+        assert_eq!(extract_json_array(plain_fence).unwrap(), vec![3, 2, 1, 0]);
+    }
+
+    #[test]
+    fn extract_json_array_with_noise() {
+        let content = "Sure, here is the ranking:\n[1, 3, 0, 2]\nHope this helps!";
+        assert_eq!(extract_json_array(content).unwrap(), vec![1, 3, 0, 2]);
+        let fenced_with_noise = "结果如下：\n```json\n[0, 2, 1]\n```\n完毕。";
+        assert_eq!(
+            extract_json_array(fenced_with_noise).unwrap(),
+            vec![0, 2, 1]
+        );
+    }
+
+    #[test]
+    fn extract_json_array_drops_non_integer_entries() {
+        assert_eq!(
+            extract_json_array("[2, \"x\", 0.5, -1, 1, true]").unwrap(),
+            vec![2, 1]
+        );
+    }
+
+    #[test]
+    fn extract_json_array_failure() {
+        assert!(extract_json_array("no list here").is_err());
+        assert!(extract_json_array("{\"a\": 1}").is_err());
+        assert!(extract_json_array("[1, 2").is_err());
+    }
+
+    #[test]
+    fn sanitize_filters_invalid_and_duplicates_then_appends_missing() {
+        // 2 kept, 0 kept, 2 duplicate dropped, 5 out of range dropped,
+        // missing 1 appended in original order.
+        assert_eq!(sanitize_permutation(&[2, 0, 2, 5], 3), vec![2, 0, 1]);
+        // everything invalid -> original order
+        assert_eq!(sanitize_permutation(&[9, 9], 2), vec![0, 1]);
+        // empty raw -> original order
+        assert_eq!(sanitize_permutation(&[], 3), vec![0, 1, 2]);
+        // already valid permutation passes through
+        assert_eq!(sanitize_permutation(&[1, 0], 2), vec![1, 0]);
+    }
+
+    #[test]
+    fn rerank_tail_appends_docs_beyond_top_n() {
+        // Mirrors rerank() post-processing for 5 docs with top_n = 3.
+        let raw = vec![2, 0];
+        let cap = 3usize;
+        let mut order = sanitize_permutation(&raw, cap);
+        order.extend(cap..5);
+        assert_eq!(order, vec![2, 0, 1, 3, 4]);
+    }
+
+    #[test]
+    fn build_request_shape() {
+        let candidates = vec!["doc a".to_string(), "doc b".to_string()];
+        let body = build_rerank_request("m1", "what is memory?", &candidates);
+        let value: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(value["model"], "m1");
+        let messages = value["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["role"], "system");
+        assert_eq!(messages[1]["role"], "user");
+        let system = messages[0]["content"].as_str().unwrap();
+        assert!(system.contains("JSON array"), "system prompt: {system}");
+        let user = messages[1]["content"].as_str().unwrap();
+        assert!(user.contains("what is memory?"), "user prompt: {user}");
+        assert!(user.contains("[0] doc a"), "user prompt: {user}");
+        assert!(user.contains("[1] doc b"), "user prompt: {user}");
+    }
+
+    #[test]
+    fn extract_message_content_reads_choices() {
+        let body = r#"{"choices":[{"message":{"content":"[1, 0]"}}]}"#;
+        assert_eq!(extract_message_content(body).unwrap(), "[1, 0]");
+        assert!(extract_message_content(r#"{"choices":[]}"#).is_err());
+        assert!(extract_message_content("not json").is_err());
+    }
+}

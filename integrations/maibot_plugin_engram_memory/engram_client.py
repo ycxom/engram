@@ -1,0 +1,393 @@
+"""Engram 记忆服务的插件侧 HTTP 客户端。
+
+插件进程只能依赖标准库，这里用 ``urllib.request`` 在工作者线程里发起请求，避免与
+Host 的依赖（httpx 等）耦合。
+
+作用域映射（Engram Scope）：
+- ``adapter`` 固定为 ``maibot``；
+- ``conversation`` 取聊天流 ID；
+- ``persona`` 取群 ID 或发言人 ID；
+- ``sender`` 取发言人 ``user_id``；
+- ``bot`` 取配置里的 bot 账号，缺省时由调用方用接收账号拼出 ``<platform>:<账号>``；
+- ``sender_account`` 取 ``<platform>:<user_id>``，供 Engram 共享组把同一人的多个平台账号归一。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Mapping, Optional, Sequence
+
+ADAPTER = "maibot"
+SEARCH_PATH = "/astrbot/search"
+RECENT_PATH = "/astrbot/recent"
+REMEMBER_PATH = "/astrbot/remember"
+MEMORIZE_PATH = "/astrbot/memorize"
+STATS_PATH = "/astrbot/stats"
+HEALTH_PATH = "/health"
+QUERY_MAX_CHARS = 1024
+#: `/astrbot/recent` 的条数上限，与 Engram `limits.list_limit` 默认值一致。
+RECENT_MAX_LIMIT = 50
+#: conversation / persona / sender 缺省时的保留身份，平台账号不会以 `~` 开头。
+UNSPECIFIED = "~any"
+
+
+class EngramError(RuntimeError):
+    """Engram 返回非 2xx、无法解析的响应，或连接失败。"""
+
+
+@dataclass(frozen=True)
+class EngramScope:
+    """Engram 作用域，adapter 固定为 maibot。"""
+
+    adapter: str = ADAPTER
+    conversation: str = ""
+    persona: str = ""
+    sender: str = ""
+    bot: str = ""
+    sender_account: str = ""
+
+    def to_payload(self) -> Dict[str, Any]:
+        """Engram 要求 adapter/conversation/persona/sender 四项都非空。
+
+        群聊摘要没有发言人、跨会话召回没有会话，这里统一用保留身份 ``~any``：既满足
+        协议，又让「不区分」这件事在命名空间里是一个稳定取值，而不是把不同含义的空串
+        混成同一个桶。
+        """
+        payload: Dict[str, Any] = {
+            "adapter": self.adapter,
+            "conversation": self.conversation or UNSPECIFIED,
+            "persona": self.persona or UNSPECIFIED,
+            "sender": self.sender or UNSPECIFIED,
+        }
+        if self.bot:
+            payload["bot"] = self.bot
+        if self.sender_account:
+            payload["sender_account"] = self.sender_account
+        return payload
+
+
+@dataclass(frozen=True)
+class EngramSettings:
+    """插件配置里 ``connection`` 段的连接设置。"""
+
+    base_url: str = "http://127.0.0.1:8765"
+    token: str = ""
+    timeout_seconds: float = 5.0
+
+
+@dataclass(frozen=True)
+class MemoryHit:
+    """一条命中的记忆及其证据片段。"""
+
+    id: str
+    content: str
+    score: float = 0.0
+    mem_type: str = ""
+    sources: Sequence[Mapping[str, Any]] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True)
+class RememberResult:
+    """写入结果：``created=False`` 表示幂等键命中了已有记忆。"""
+
+    id: str
+    created: bool
+    mem_type: str = ""
+
+
+class EngramClient:
+    """Engram HTTP 客户端；所有请求都是非阻塞的。"""
+
+    def __init__(self, settings: EngramSettings) -> None:
+        base_url = str(settings.base_url or "").strip()
+        if not base_url:
+            raise ValueError("Engram 客户端缺少服务地址")
+        self._settings = EngramSettings(
+            base_url=base_url.rstrip("/"),
+            token=str(settings.token or "").strip(),
+            timeout_seconds=max(0.1, float(settings.timeout_seconds)),
+        )
+        self._search_calls = 0
+        self._search_failures = 0
+        self._write_calls = 0
+        self._write_failures = 0
+        self._last_error = ""
+
+    @property
+    def settings(self) -> EngramSettings:
+        """当前连接设置。"""
+
+        return self._settings
+
+    @property
+    def counters(self) -> Dict[str, Any]:
+        """本进程的调用计数，供状态命令与日志对账。"""
+
+        return {
+            "search_calls": self._search_calls,
+            "search_failures": self._search_failures,
+            "write_calls": self._write_calls,
+            "write_failures": self._write_failures,
+            "last_error": self._last_error,
+        }
+
+    async def search(
+        self,
+        scope: EngramScope,
+        query: str,
+        *,
+        limit: int = 4,
+        channel: bool = False,
+    ) -> List[MemoryHit]:
+        """按 query 检索当前作用域的记忆。"""
+
+        clean_query = str(query or "").strip()
+        if not clean_query:
+            return []
+        self._search_calls += 1
+        payload = {
+            "scope": scope.to_payload(),
+            "channel": bool(channel),
+            "query": clean_query[-QUERY_MAX_CHARS:],
+            "limit": max(1, int(limit)),
+        }
+        try:
+            data = await self._request("POST", SEARCH_PATH, payload)
+        except EngramError as exc:
+            self._search_failures += 1
+            self._last_error = str(exc)
+            raise
+        if not isinstance(data, dict):
+            raise EngramError(f"{SEARCH_PATH} 返回的 JSON 不是对象")
+        return _hits_from_search(data)
+
+    async def remember(
+        self,
+        scope: EngramScope,
+        *,
+        batch_id: str,
+        summary: str,
+        messages: Sequence[Mapping[str, str]],
+        channel: bool = False,
+        mem_type: str = "episodic",
+    ) -> RememberResult:
+        """把一段消息窗口连同摘要写入 Engram，``batch_id`` 保证重放幂等。"""
+
+        clean_summary = str(summary or "").strip()
+        if not clean_summary:
+            raise ValueError("摘要内容为空，未写入 Engram")
+        self._write_calls += 1
+        payload: Dict[str, Any] = {
+            "scope": scope.to_payload(),
+            "channel": bool(channel),
+            "batch_id": str(batch_id)[:256],
+            "summary": clean_summary,
+            "messages": [dict(item) for item in messages],
+        }
+        if mem_type:
+            payload["mem_type"] = mem_type
+        try:
+            data = await self._request("POST", REMEMBER_PATH, payload)
+        except EngramError as exc:
+            self._write_failures += 1
+            self._last_error = str(exc)
+            raise
+        if not isinstance(data, dict) or not str(data.get("id") or "").strip():
+            raise EngramError(f"{REMEMBER_PATH} 未返回记忆 ID")
+        return RememberResult(
+            id=str(data.get("id")),
+            created=bool(data.get("created")),
+            mem_type=str(data.get("mem_type") or ""),
+        )
+
+    async def memorize(
+        self,
+        scope: EngramScope,
+        content: str,
+        *,
+        dedupe_key: str = "",
+        channel: bool = False,
+        mem_type: str = "factual",
+    ) -> RememberResult:
+        """写入一条事实记忆；``dedupe_key`` 重复提交时返回同一 ID。"""
+
+        clean_content = str(content or "").strip()
+        if not clean_content:
+            raise ValueError("内容为空，未写入 Engram")
+        self._write_calls += 1
+        payload: Dict[str, Any] = {
+            "scope": scope.to_payload(),
+            "channel": bool(channel),
+            "content": clean_content,
+            "mem_type": mem_type,
+        }
+        if dedupe_key:
+            payload["dedupe_key"] = str(dedupe_key)
+        try:
+            data = await self._request("POST", MEMORIZE_PATH, payload)
+        except EngramError as exc:
+            self._write_failures += 1
+            self._last_error = str(exc)
+            raise
+        if not isinstance(data, dict) or not str(data.get("id") or "").strip():
+            raise EngramError(f"{MEMORIZE_PATH} 未返回记忆 ID")
+        return RememberResult(
+            id=str(data.get("id")),
+            created=bool(data.get("created")),
+            mem_type=str(data.get("mem_type") or ""),
+        )
+
+    async def recent(
+        self,
+        scope: EngramScope,
+        *,
+        limit: int = 5,
+        kind: str = "",
+        channel: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """按作用域取最近的记忆，不做检索；画像这类「没有查询词」的读取走这里。"""
+
+        payload: Dict[str, Any] = {
+            "scope": scope.to_payload(),
+            "channel": bool(channel),
+            "limit": max(1, min(int(limit), RECENT_MAX_LIMIT)),
+        }
+        if kind:
+            payload["kind"] = kind
+        data = await self._request("POST", RECENT_PATH, payload)
+        if not isinstance(data, list):
+            raise EngramError(f"{RECENT_PATH} 返回的 JSON 不是数组")
+        return [item for item in data if isinstance(item, dict)]
+
+    async def describe_image(self, image: str, timeout: float) -> str:
+        result = await asyncio.to_thread(
+            self._blocking_request, "POST", "/astrbot/describe-image", {"image_base64": image}, timeout
+        )
+        description = result.get("description") if isinstance(result, dict) else None
+        if not isinstance(description, str) or not description.strip():
+            raise EngramError("没有返回图片描述")
+        return description.strip()
+
+    async def stats(self) -> Dict[str, Any]:
+        """读取服务端规模统计。"""
+
+        data = await self._request("POST", STATS_PATH, {})
+        if not isinstance(data, dict):
+            raise EngramError(f"{STATS_PATH} 返回的 JSON 不是对象")
+        return data
+
+    async def health(self) -> bool:
+        """探测服务是否可达；``/health`` 返回纯文本 ``ok``，只看状态码。"""
+
+        return await asyncio.to_thread(self._probe_health)
+
+    def _probe_health(self) -> bool:
+        request = urllib.request.Request(f"{self._settings.base_url}{HEALTH_PATH}", method="GET")
+        if self._settings.token:
+            request.add_header("Authorization", f"Bearer {self._settings.token}")
+        try:
+            with urllib.request.urlopen(request, timeout=self._settings.timeout_seconds) as response:
+                return response.status == 200
+        except (urllib.error.URLError, OSError):
+            return False
+
+    async def _request(self, method: str, path: str, payload: Optional[Dict[str, Any]]) -> Any:
+        return await asyncio.to_thread(self._blocking_request, method, path, payload)
+
+    def _blocking_request(self, method: str, path: str, payload: Optional[Dict[str, Any]], timeout: Optional[float] = None) -> Any:
+        url = f"{self._settings.base_url}{path}"
+        body = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        request = urllib.request.Request(url, data=body, method=method)
+        request.add_header("Accept", "application/json")
+        if body is not None:
+            request.add_header("Content-Type", "application/json")
+        if self._settings.token:
+            request.add_header("Authorization", f"Bearer {self._settings.token}")
+        try:
+            with urllib.request.urlopen(request, timeout=timeout or self._settings.timeout_seconds) as response:
+                raw = response.read()
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", "replace").strip()
+            raise EngramError(f"{path} 返回 HTTP {exc.code}：{_error_text(detail) or exc.reason}") from exc
+        except urllib.error.URLError as exc:
+            raise EngramError(f"{path} 连接失败：{exc.reason}") from exc
+        except (TimeoutError, OSError) as exc:
+            raise EngramError(f"{path} 连接失败：{exc}") from exc
+        if not raw:
+            return None
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except ValueError as exc:
+            raise EngramError(f"{path} 返回了非 JSON 响应：{exc}") from exc
+
+
+def _error_text(raw: str) -> str:
+    """从错误响应体里取出可读原因，取不到就返回原文前 200 字符。"""
+
+    if not raw:
+        return ""
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return raw[:200]
+    if isinstance(payload, dict):
+        for key in ("error", "detail", "message"):
+            value = payload.get(key)
+            if value:
+                return str(value)
+    return raw[:200]
+
+
+def _hits_from_search(data: Mapping[str, Any]) -> List[MemoryHit]:
+    """解析 `/astrbot/search` 的命中。
+
+    响应结构是 ``{"summaries": {"hits": [...]}, "sources": {"hits": [...]}}``：摘要命中带
+    ``memory`` 与 ``score``，证据片段按 ``memory_id`` 分组。
+    """
+
+    grouped: Dict[str, List[Mapping[str, Any]]] = {}
+    sources = data.get("sources")
+    raw_sources = sources.get("hits") if isinstance(sources, dict) else None
+    for item in raw_sources if isinstance(raw_sources, list) else []:
+        if not isinstance(item, dict):
+            continue
+        memory_id = str(item.get("memory_id") or "").strip()
+        if not memory_id:
+            continue
+        grouped.setdefault(memory_id, []).append(
+            {
+                "seq": item.get("source_seq"),
+                "content": str(item.get("snippet") or ""),
+                "role": str(item.get("role") or ""),
+            }
+        )
+
+    summaries = data.get("summaries")
+    raw_hits = summaries.get("hits") if isinstance(summaries, dict) else None
+
+    hits: List[MemoryHit] = []
+    for item in raw_hits if isinstance(raw_hits, list) else []:
+        if not isinstance(item, dict):
+            continue
+        memory = item.get("memory")
+        if not isinstance(memory, dict):
+            memory = item
+        memory_id = str(memory.get("id") or item.get("id") or "").strip()
+        content = str(memory.get("content") or "").strip() or str(item.get("snippet") or "").strip()
+        if not content:
+            continue
+        inline = item.get("sources")
+        hits.append(
+            MemoryHit(
+                id=memory_id,
+                content=content,
+                score=float(item.get("score") or 0.0),
+                mem_type=str(memory.get("mem_type") or ""),
+                sources=tuple(grouped.get(memory_id) or (inline if isinstance(inline, list) else ())),
+            )
+        )
+    return hits

@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Engram API 文档</title>
+<style>
+:root { color-scheme: light dark; --bg:#f6f5f1; --paper:#fff; --ink:#242623; --sub:#535951; --line:#d3d6cd; --accent:#285743; --soft:#ebf0ea; }
+@media (prefers-color-scheme:dark) { :root { --bg:#181b19; --paper:#242824; --ink:#eff1eb; --sub:#b9c1b7; --line:#464d45; --accent:#a8dbbd; --soft:#303b32; } }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.55 'Source Sans 3',system-ui,sans-serif; }
+main { max-width:920px; margin:auto; padding:clamp(16px,4vw,48px); }
+header { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:12px; border-bottom:2px solid var(--ink); }
+h1 { margin:0 0 12px; font-size:clamp(1.7rem,4vw,2.5rem); }
+h2 { margin:32px 0 12px; font-size:1.3rem; }
+h3 { margin:20px 0 8px; font-size:1rem; }
+a { color:var(--accent); text-underline-offset:3px; }
+label { display:block; margin:12px 0; font-weight:600; }
+small { display:block; color:var(--sub); font-weight:400; }
+input,select,textarea,button { font:inherit; }
+input,select,textarea { display:block; margin:5px 0; background:var(--paper); color:var(--ink); border:1px solid var(--line); border-radius:5px; padding:8px 10px; width:min(100%,28rem); }
+textarea,code,pre,.method { font-family:'IBM Plex Mono',Consolas,monospace; }
+textarea { width:100%; min-height:8em; resize:vertical; font-size:.9rem; }
+button { padding:8px 18px; border:0; border-radius:5px; font-weight:600; background:var(--accent); color:var(--paper); cursor:pointer; }
+button:disabled { opacity:.65; cursor:wait; }
+:focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
+details.operation { background:var(--paper); border:1px solid var(--line); border-radius:8px; margin:8px 0; }
+summary { cursor:pointer; overflow-wrap:anywhere; }
+.operation > summary { padding:14px; }
+.method { display:inline-block; width:4.8rem; margin-right:.5em; text-align:center; border-radius:4px; background:var(--soft); color:var(--accent); font-size:.83rem; padding:3px; font-weight:700; }
+.name { display:inline-block; margin-left:12px; font-size:.9rem; color:var(--sub); }
+.panel { padding:0 18px 18px; border-top:1px solid var(--line); }
+.schema, .responses { margin:10px 0; }
+pre { max-height:30rem; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; padding:12px; background:var(--bg); border-radius:4px; font-size:.85rem; }
+pre:empty { display:none; }
+.status { margin-left:12px; font-weight:600; }
+@media (max-width:600px) { .name { display:block; margin:4px 0 0 22px; } }
+</style>
+</head>
+<body>
+<main>
+<header><h1>Engram 记忆 API</h1><a href="/openapi.json">OpenAPI JSON</a></header>
+<section aria-labelledby="auth"><h2 id="auth">请求凭据</h2>
+<label>MCP Bearer 令牌<input id="token" type="password" autocomplete="off" spellcheck="false" aria-describedby="auth-note"></label>
+<small id="auth-note">使用服务配置的 MCP 令牌。仅回环监听且未配置令牌时可留空。令牌只保留在当前页面。</small></section>
+<section aria-labelledby="endpoints"><h2 id="endpoints">接口</h2><div id="operations">正在加载接口定义…</div></section>
+<section aria-labelledby="models"><h2 id="models">数据模型</h2><div id="schemas"></div></section>
+</main>
+<script>
+'use strict';
+const operations = document.getElementById('operations');
+const token = document.getElementById('token');
+const pretty = value => JSON.stringify(value, null, 2);
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+function disclosure(title, className) {
+  const node = element('details', undefined, className);
+  node.append(element('summary', title));
+  return node;
+}
+function resolve(spec, value) {
+  if (!value.$ref) return value;
+  return value.$ref.slice(2).split('/').reduce((current, key) => current[key], spec);
+}
+function parameterInput(form, param) {
+  const label = element('label', param.name + (param.required ? '（必填）' : ''));
+  const schema = param.schema;
+  let input;
+  if (schema.enum) {
+    input = element('select');
+    for (const choice of ['', ...schema.enum]) input.add(new Option(choice || '默认', choice));
+  } else {
+    input = element('input');
+    if (schema.type === 'integer') {
+      input.type = 'number';
+      input.step = '1';
+      if (schema.minimum !== undefined) input.min = schema.minimum;
+      if (schema.maximum !== undefined) input.max = schema.maximum;
+    } else if (schema.format === 'date') input.type = 'date';
+  }
+  input.name = param.name;
+  input.required = Boolean(param.required);
+  label.append(input);
+  if (param.description) label.append(element('small', param.description));
+  form.append(label);
+  return input;
+}
+function operationView(spec, path, method, operation, commonParameters) {
+  const box = disclosure('', 'operation');
+  box.firstChild.append(element('span', method.toUpperCase(), 'method'), element('code', path), element('span', operation.summary, 'name'));
+  const form = element('form', undefined, 'panel');
+  box.append(form);
+  if (operation.description) form.append(element('p', operation.description));
+  const parameters = [...commonParameters, ...(operation.parameters || [])].map(p => resolve(spec, p));
+  const fields = parameters.map(p => ({parameter:p, input:parameterInput(form, p)}));
+  let editor;
+  if (operation.requestBody) {
+    const media = operation.requestBody.content['application/json'];
+    const schema = resolve(spec, media.schema);
+    const label = element('label', '请求体 · application/json');
+    editor = element('textarea');
+    editor.required = true;
+    editor.spellcheck = false;
+    editor.value = pretty(media.example || {});
+    label.append(editor);
+    const model = disclosure('请求体结构', 'schema');
+    model.append(element('pre', pretty(schema)));
+    form.append(label, model);
+  }
+  const responses = disclosure('响应定义', 'responses');
+  for (const [status, value] of Object.entries(operation.responses)) {
+    const response = resolve(spec, value);
+    const schema = response.content?.['application/json']?.schema;
+    responses.append(element('h3', status + ' · ' + response.description));
+    if (schema) responses.append(element('pre', pretty(resolve(spec, schema))));
+  }
+  const send = element('button', '发送 ' + method.toUpperCase() + ' 请求');
+  send.type = 'submit';
+  const status = element('span', '', 'status');
+  status.setAttribute('role', 'status');
+  const output = element('pre');
+  form.append(responses, send, status, output);
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    let route = path;
+    const query = new URLSearchParams();
+    for (const {parameter, input} of fields) {
+      if (parameter.in === 'path') route = route.replace('{' + parameter.name + '}', encodeURIComponent(input.value));
+      else if (input.value) query.set(parameter.name, input.value);
+    }
+    const url = new URL(route, location.origin);
+    url.search = query.toString();
+    const options = {method:method.toUpperCase(), mode:'same-origin', redirect:'error', credentials:'omit', headers:{Accept:'application/json'}};
+    if (editor) {
+      try { JSON.parse(editor.value); } catch (error) {
+        status.textContent = '请求体 JSON 格式错误';
+        output.textContent = error.message;
+        editor.focus();
+        return;
+      }
+      options.body = editor.value;
+      options.headers['Content-Type'] = 'application/json';
+    }
+    if (method === 'delete' && !window.confirm('确认删除记忆 ' + fields.find(f => f.parameter.name === 'id').input.value + '？')) return;
+    if (token.value.trim()) options.headers.Authorization = 'Bearer ' + token.value.trim();
+    send.disabled = true;
+    status.textContent = '正在发送…';
+    output.textContent = '';
+    try {
+      const response = await fetch(url, options);
+      const text = await response.text();
+      status.textContent = 'HTTP ' + response.status;
+      try { output.textContent = pretty(JSON.parse(text)); } catch { output.textContent = text; }
+    } catch (error) {
+      status.textContent = '请求失败';
+      output.textContent = error.message;
+    } finally { send.disabled = false; }
+  });
+  return box;
+}
+async function init() {
+  const response = await fetch('/openapi.json', {mode:'same-origin', redirect:'error'});
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  const spec = await response.json();
+  operations.replaceChildren();
+  for (const [path, item] of Object.entries(spec.paths)) {
+    for (const method of ['get', 'post', 'patch', 'delete']) {
+      if (item[method]) operations.append(operationView(spec, path, method, item[method], item.parameters || []));
+    }
+  }
+  for (const [name, schema] of Object.entries(spec.components.schemas)) {
+    const model = disclosure(name, 'schema');
+    model.append(element('pre', pretty(schema)));
+    document.getElementById('schemas').append(model);
+  }
+}
+init().catch(error => { operations.textContent = '无法加载 OpenAPI 定义。' + error.message; });
+</script>
+</body>
+</html>

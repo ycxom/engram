@@ -1,0 +1,87 @@
+use anyhow::{Result, ensure};
+use rusqlite::{Connection, TransactionBehavior, params};
+
+const BASELINE: u32 = 14;
+const SCHEMA: &str = include_str!("schema.sql");
+// Position n - 1 upgrades v(n - 1) to vn. Append future steps after the baseline.
+const MIGRATIONS: &[&str] = &[
+    include_str!("migrations/legacy/v01.sql"),
+    include_str!("migrations/legacy/v02.sql"),
+    include_str!("migrations/legacy/v03.sql"),
+    include_str!("migrations/legacy/v04.sql"),
+    include_str!("migrations/legacy/v05.sql"),
+    include_str!("migrations/legacy/v06.sql"),
+    include_str!("migrations/legacy/v07.sql"),
+    include_str!("migrations/legacy/v08.sql"),
+    include_str!("migrations/legacy/v09.sql"),
+    include_str!("migrations/legacy/v10.sql"),
+    include_str!("migrations/legacy/v11.sql"),
+    include_str!("migrations/legacy/v12.sql"),
+    include_str!("migrations/legacy/v13.sql"),
+    include_str!("migrations/legacy/v14.sql"),
+];
+pub(crate) const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
+
+fn version(db: &Connection) -> Result<u32> {
+    Ok(db.pragma_query_value(None, "user_version", |row| row.get(0))?)
+}
+
+pub(crate) fn initialize(db: &mut Connection) -> Result<()> {
+    db.pragma_update(None, "foreign_keys", false)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut current = version(&tx)?;
+    ensure!(
+        current <= SCHEMA_VERSION,
+        "unsupported Engram database schema version {current}"
+    );
+    if current == 0 {
+        ensure!(
+            !tx.prepare("SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'")?
+                .exists([])?,
+            "cannot initialize a non-empty unversioned database"
+        );
+        tx.execute_batch(SCHEMA)?;
+        current = BASELINE;
+        ensure!(version(&tx)? == current, "unexpected baseline version");
+    }
+    apply(&tx, current, SCHEMA_VERSION)?;
+    tx.commit()?;
+    db.pragma_update(None, "foreign_keys", true)?;
+    Ok(())
+}
+
+// Reconstruct older backup schemas without ever executing SQL from the backup.
+pub(crate) fn reference_schema(db: &Connection, target: u32) -> Result<()> {
+    ensure!(
+        target <= SCHEMA_VERSION,
+        "unsupported schema version {target}"
+    );
+    db.pragma_update(None, "foreign_keys", false)?;
+    apply(db, 0, target)
+}
+
+fn apply(db: &Connection, from: u32, target: u32) -> Result<()> {
+    for next in from + 1..=target {
+        db.execute_batch(MIGRATIONS[(next - 1) as usize])?;
+        ensure!(version(db)? == next, "migration did not set version {next}");
+        match next {
+            4 => {
+                let mut sources = db.prepare("SELECT seq, content FROM astrbot_sources")?;
+                let mut insert =
+                    db.prepare("INSERT INTO astrbot_source_fts(rowid, terms) VALUES (?1, ?2)")?;
+                let mut rows = sources.query([])?;
+                while let Some(row) = rows.next()? {
+                    let seq: i64 = row.get(0)?;
+                    let content = row.get_ref(1)?.as_str()?;
+                    insert.execute(params![seq, crate::store::context_index(Some(content))])?;
+                }
+            }
+            5 => ensure!(
+                !db.prepare("PRAGMA foreign_key_check")?.exists([])?,
+                "foreign key violation during memory migration"
+            ),
+            _ => {}
+        }
+    }
+    Ok(())
+}

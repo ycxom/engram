@@ -1,0 +1,159 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Engram Memory API",
+    "version": "1.0.0",
+    "description": "在服务配置的命名空间中读写记忆。所有日期使用 UTC。配置了 http.mcp_token 时，每个 API 请求都须使用 Bearer 认证。仅回环监听允许不配置令牌。浏览器可通过同源 /docs 调用接口。"
+  },
+  "tags": [{"name": "Memories", "description": "记忆读写与检索"}],
+  "security": [{"McpBearer": []}, {}],
+  "paths": {
+    "/api/v1/memories": {
+      "get": {
+        "tags": ["Memories"], "operationId": "listMemories", "summary": "列出记忆",
+        "description": "按 ID 从大到小分页。将响应的 next_before_id 用作下一页的 before_id，直至返回 null。",
+        "parameters": [
+          {"name": "kind", "in": "query", "schema": {"type": "string", "enum": ["fact", "summary", "message"]}},
+          {"name": "limit", "in": "query", "description": "每页条数，受服务配置的 list_limit 限制。", "schema": {"type": "integer", "minimum": 1, "default": 10}},
+          {"name": "before_id", "in": "query", "description": "仅返回 ID 小于此值的记忆。", "schema": {"type": "integer", "format": "int64", "minimum": 1}},
+          {"$ref": "#/components/parameters/AsOf"}
+        ],
+        "responses": {
+          "200": {"description": "记忆分页", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Page"}}}},
+          "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "422": {"$ref": "#/components/responses/Invalid"}, "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      },
+      "post": {
+        "tags": ["Memories"], "operationId": "writeMemory", "summary": "写入记忆",
+        "description": "省略 key 时，相同规范化内容可强化已有记忆。指定 key 可创建或重放相同记录。设置 expected_revision 为 0 表示仅创建，为正整数表示按版本完整替换。",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/WriteMemory"}, "example": {"content": "项目例会安排在周二上午。", "kind": "fact"}}}},
+        "responses": {
+          "200": {"$ref": "#/components/responses/Memory"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"$ref": "#/components/responses/NotFound"}, "409": {"$ref": "#/components/responses/Conflict"}, "413": {"$ref": "#/components/responses/TooLarge"}, "415": {"$ref": "#/components/responses/UnsupportedMedia"}, "422": {"$ref": "#/components/responses/Invalid"}, "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/api/v1/memories/{id}": {
+      "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer", "format": "int64", "minimum": 1}}],
+      "get": {
+        "tags": ["Memories"], "operationId": "getMemory", "summary": "读取记忆",
+        "description": "读取指定日期有效的记忆。提供 session_id 时会记录一次显式读取。",
+        "parameters": [{"$ref": "#/components/parameters/AsOf"}, {"name": "session_id", "in": "query", "description": "记录本次读取的会话标识。", "schema": {"type": "string", "minLength": 1, "maxLength": 256}}],
+        "responses": {
+          "200": {"$ref": "#/components/responses/Memory"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"$ref": "#/components/responses/NotFound"}, "422": {"$ref": "#/components/responses/Invalid"}, "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      },
+      "patch": {
+        "tags": ["Memories"], "operationId": "updateMemory", "summary": "更新记忆",
+        "description": "使用最近读取的 revision 更新正文。若返回 409，请重新读取记忆并检查当前内容。",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/UpdateMemory"}, "example": {"expected_revision": 1, "content": "项目例会已改为周三上午。"}}}},
+        "responses": {
+          "200": {"$ref": "#/components/responses/Memory"}, "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"$ref": "#/components/responses/NotFound"}, "409": {"$ref": "#/components/responses/Conflict"}, "413": {"$ref": "#/components/responses/TooLarge"}, "415": {"$ref": "#/components/responses/UnsupportedMedia"}, "422": {"$ref": "#/components/responses/Invalid"}, "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      },
+      "delete": {
+        "tags": ["Memories"], "operationId": "deleteMemory", "summary": "删除记忆",
+        "description": "永久删除指定 ID 的记忆。",
+        "responses": {
+          "200": {"description": "删除成功", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeleteResult"}}}},
+          "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "404": {"$ref": "#/components/responses/NotFound"}, "422": {"$ref": "#/components/responses/Invalid"}, "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    },
+    "/api/v1/memories/search": {
+      "post": {
+        "tags": ["Memories"], "operationId": "searchMemories", "summary": "检索记忆",
+        "description": "在指定日期有效的记忆中检索正文和召回条件。compact 模式返回 ID、正文长度及摘录。",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SearchMemories"}, "example": {"query": "项目例会", "compact": true}}}},
+        "responses": {
+          "200": {"description": "按相关性排列的命中及字符预算使用情况", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SearchResult"}}}},
+          "401": {"$ref": "#/components/responses/Unauthorized"}, "403": {"$ref": "#/components/responses/Forbidden"}, "413": {"$ref": "#/components/responses/TooLarge"}, "415": {"$ref": "#/components/responses/UnsupportedMedia"}, "422": {"$ref": "#/components/responses/Invalid"}, "500": {"$ref": "#/components/responses/InternalError"}
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {"McpBearer": {"type": "http", "scheme": "bearer", "description": "http.mcp_token。仅回环监听且未配置令牌时可匿名调用。"}},
+    "parameters": {"AsOf": {"name": "as_of", "in": "query", "description": "有效日期（YYYY-MM-DD），默认今天（UTC）。", "schema": {"type": "string", "format": "date"}}},
+    "responses": {
+      "Memory": {"description": "记忆记录", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Memory"}}}},
+      "Unauthorized": {"description": "缺少有效的 MCP Bearer 令牌", "headers": {"WWW-Authenticate": {"schema": {"type": "string", "const": "Bearer"}}}},
+      "Forbidden": {"description": "服务拒绝当前 Host 或 Origin", "content": {"text/plain": {"schema": {"type": "string"}}}},
+      "Invalid": {"description": "请求参数或内容无效", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+      "NotFound": {"description": "找不到相应记忆", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+      "Conflict": {"description": "版本、键或内容冲突", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+      "TooLarge": {"description": "请求体超过配置的大小限制", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+      "UnsupportedMedia": {"description": "请求体须为 JSON", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}},
+      "InternalError": {"description": "服务内部错误", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
+    },
+    "schemas": {
+      "WriteMemory": {
+        "type": "object", "required": ["content"],
+        "properties": {
+          "content": {"type": "string", "minLength": 1, "description": "去除首尾空白后须有内容，不允许 NUL；长度上限为 limits.content_chars，默认 16000 字符。"},
+          "kind": {"type": ["string", "null"], "enum": ["fact", "summary", "message", null], "default": "fact"},
+          "importance": {"type": ["number", "null"], "minimum": 0, "maximum": 1, "default": 0.5},
+          "when_to_read": {"type": ["string", "null"], "minLength": 1, "maxLength": 500, "description": "召回条件，须含非空白字符，不允许 NUL。"},
+          "key": {"type": ["string", "null"], "minLength": 1, "maxLength": 256, "description": "命名空间内稳定的键。不得含控制字符或首尾空白，id/ 前缀保留。"},
+          "expected_revision": {"type": ["integer", "null"], "format": "int64", "minimum": 0, "description": "仅在指定 key 时设置。0 表示仅创建。"},
+          "valid_from": {"type": ["string", "null"], "format": "date", "description": "第一个有效日期（含）。"},
+          "valid_until": {"type": ["string", "null"], "format": "date", "description": "第一个无效日期。"},
+          "supersedes_id": {"type": ["integer", "null"], "format": "int64", "minimum": 1, "description": "被替代的记忆 ID。替代从 valid_from 起生效，默认今天（UTC）。"}
+        }
+      },
+      "UpdateMemory": {
+        "type": "object", "additionalProperties": false, "required": ["expected_revision", "content"],
+        "properties": {
+          "expected_revision": {"type": "integer", "format": "int64", "minimum": 1},
+          "content": {"type": "string", "minLength": 1, "description": "替换后的正文，长度受 limits.content_chars 限制。"},
+          "when_to_read": {"type": ["string", "null"], "minLength": 1, "maxLength": 500, "description": "省略保留原值，null 清除，字符串替换。字符串须含非空白字符，不允许 NUL。"}
+        }
+      },
+      "SearchMemories": {
+        "type": "object", "required": ["query"],
+        "properties": {
+          "query": {"type": "string", "minLength": 1, "description": "查询词，长度受 limits.query_chars 限制，默认上限 1024 字符。"},
+          "kind": {"type": ["string", "null"], "enum": ["fact", "summary", "message", null]},
+          "limit": {"type": ["integer", "null"], "minimum": 1, "default": 8, "description": "最多返回的命中数，受 limits.search_limit 限制。"},
+          "max_chars": {"type": ["integer", "null"], "minimum": 1, "default": 2000, "description": "字符预算，受 limits.search_max_chars 限制。"},
+          "compact": {"type": "boolean", "default": false},
+          "strict": {"type": "boolean", "default": false, "description": "仅返回匹配全部查询词的记忆。"},
+          "as_of": {"type": ["string", "null"], "format": "date", "description": "有效日期，默认今天（UTC）。"}
+        }
+      },
+      "Memory": {
+        "type": "object", "required": ["id", "kind", "content", "importance", "reinforcement", "created_at", "last_seen_at", "when_to_read", "key", "revision", "valid_from", "valid_until", "supersedes_id", "superseded_at"],
+        "properties": {
+          "id": {"type": "integer", "format": "int64"}, "kind": {"type": "string", "enum": ["fact", "summary", "message"]},
+          "content": {"type": "string"}, "importance": {"type": "number"}, "reinforcement": {"type": "integer", "format": "int64"},
+          "created_at": {"type": "integer", "format": "int64", "description": "Unix 时间戳（秒）。"}, "last_seen_at": {"type": "integer", "format": "int64", "description": "Unix 时间戳（秒）。"},
+          "when_to_read": {"type": ["string", "null"]}, "key": {"type": "string"}, "revision": {"type": "integer", "format": "int64"},
+          "valid_from": {"type": ["string", "null"], "format": "date"}, "valid_until": {"type": ["string", "null"], "format": "date"},
+          "supersedes_id": {"type": ["integer", "null"], "format": "int64"}, "superseded_at": {"type": ["string", "null"], "format": "date"}
+        }
+      },
+      "Page": {
+        "type": "object", "required": ["memories", "next_before_id"],
+        "properties": {"memories": {"type": "array", "items": {"$ref": "#/components/schemas/Memory"}}, "next_before_id": {"type": ["integer", "null"], "format": "int64"}}
+      },
+      "CompactMemory": {
+        "type": "object", "required": ["id", "content_chars"],
+        "properties": {"id": {"type": "integer", "format": "int64"}, "content_chars": {"type": "integer", "minimum": 0}}
+      },
+      "SearchHit": {
+        "type": "object", "required": ["memory", "score", "matched_field", "snippet"],
+        "properties": {
+          "memory": {"oneOf": [{"$ref": "#/components/schemas/Memory"}, {"$ref": "#/components/schemas/CompactMemory"}]},
+          "score": {"type": "number"}, "matched_field": {"type": "string", "enum": ["content", "when_to_read", "both", "graph"]},
+          "matched_terms": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "string"}}},
+          "snippet": {"type": "string"}, "truncated": {"type": "boolean"}
+        }
+      },
+      "SearchResult": {
+        "type": "object", "required": ["hits", "used_chars", "budget_truncated"],
+        "properties": {"hits": {"type": "array", "items": {"$ref": "#/components/schemas/SearchHit"}}, "used_chars": {"type": "integer", "minimum": 0}, "budget_truncated": {"type": "boolean"}}
+      },
+      "DeleteResult": {"type": "object", "required": ["deleted"], "properties": {"deleted": {"type": "boolean", "const": true}}},
+      "Error": {"type": "object", "required": ["detail"], "properties": {"detail": {"type": "string"}, "code": {"type": "string"}, "current_revision": {"type": "integer", "format": "int64"}}}
+    }
+  }
+}

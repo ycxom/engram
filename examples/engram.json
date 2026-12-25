@@ -1,0 +1,103 @@
+{
+  "db": "engram.sqlite3",
+  "namespace": "default",
+  "transport": "http",
+  "http": {
+    "bind": "127.0.0.1:8765",
+    "allowed_hosts": [],
+    "mcp_token": null,
+    "adapter_tokens": [{"name": "机器人接入", "token": "REPLACE_WITH_BOT_TOKEN"}],
+    "admin_login": null
+  },
+  "settings": {
+    "search": {
+      "weight_relevance": 0.5,
+      "weight_importance": 0.25,
+      "weight_freshness": 0.25,
+      "freshness_decay": 0.01,
+      "candidate_limit": 128
+    },
+    "limits": {
+      "content_chars": 16000,
+      "query_chars": 1024,
+      "search_limit": 20,
+      "search_max_chars": 16000,
+      "list_limit": 50
+    },
+    "astrbot": {
+      "recall_limit": 8,
+      "recall_max_chars": 2000,
+      "batch_messages": 120,
+      "message_chars": 4096,
+      "evidence_page_size": 4
+    },
+    "body": {
+      "mcp_bytes": 262144,
+      "astrbot_bytes": 4194304
+    },
+    "lifecycle": {
+      "enabled": true,
+      "planned_expiry_grace_days": 3,
+      "types": {
+        "episodic": { "decay_rate_per_day": 0.05 },
+        "planned": { "decay_rate_per_day": 0.1 },
+        "factual": { "decay_rate_per_day": 0.005 },
+        "relational": { "decay_rate_per_day": 0.01 },
+        "preference": { "decay_rate_per_day": 0.02 }
+      }
+    },
+    "vector": {
+      "enabled": false,
+      "base_url": "https://api.openai.com/v1",
+      "api_key": "",
+      "model": "text-embedding-3-small",
+      "dimensions": null,
+      "top_k": 30,
+      "min_cosine": 0.35,
+      "candidate_limit": 5000,
+      "timeout_seconds": 30,
+      "batch_size": 32,
+      "embed_on_write": true,
+      "route_weights": {
+        "lexical": 1.0,
+        "coverage": 1.0,
+        "vector": 1.0
+      }
+    },
+    "vision": {
+      "enabled": false,
+      "base_url": "https://api.openai.com/v1",
+      "api_key": "",
+      "model": "gpt-4o-mini",
+      "timeout_seconds": 30
+    },
+    "rerank": {
+      "enabled": false,
+      "base_url": "https://api.openai.com/v1",
+      "api_key": "",
+      "model": "gpt-4o-mini",
+      "top_n": 10,
+      "timeout_seconds": 30
+    },
+    "social": {
+      "enabled": false,
+      "bindings": [],
+      "grants": []
+    },
+    "accounts": {
+      "enabled": true,
+      "groups": [
+        {
+          "name": "main-bot",
+          "members": ["qq:123456789", "telegram:engram_bot", "wechat:wxid_bot"],
+          "share_across_chats": false
+        },
+        {
+          "name": "owner",
+          "members": ["qq:10001", "telegram:owner_tg"],
+          "share_across_chats": true
+        }
+      ]
+    }
+  }
+}

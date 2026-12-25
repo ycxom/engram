@@ -1,0 +1,68 @@
+name: engram
+x-runtime: &runtime
+  image: ${ENGRAM_IMAGE:-localhost/mig-base:v2}
+  pull_policy: never
+  user: "${ENGRAM_USER:-9950:9950}"
+  network_mode: host
+  restart: unless-stopped
+  stop_grace_period: 20s
+  working_dir: /
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+services:
+  embedding:
+    <<: *runtime
+    entrypoint: ["/opt/engram/llama/llama-b13171/bin/llama-server"]
+    environment:
+      LD_LIBRARY_PATH: /opt/engram/llama/llama-b13171/bin:/opt/engram/llama/llama-b13171/lib:/opt/engram/runtime/usr/lib/aarch64-linux-gnu
+    volumes:
+      - ${ENGRAM_HOME:-/opt/engram}/llama:/opt/engram/llama:ro
+      - ${ENGRAM_HOME:-/opt/engram}/runtime:/opt/engram/runtime:ro
+      - ${ENGRAM_HOME:-/opt/engram}/models:/opt/engram/models:ro
+    command:
+      - --host
+      - 127.0.0.1
+      - --port
+      - "${EMBED_PORT:-11434}"
+      - --model
+      - /opt/engram/models/blobs/${BGE_BLOB:-sha256-daec91ffb5dd0c27411bd71f29932917c49cf529a641d0168496c3a501e3062c}
+      - --alias
+      - bge-m3
+      - --embedding
+      - --ctx-size
+      - '4096'
+      - --batch-size
+      - '4096'
+      - --ubatch-size
+      - '4096'
+      - --parallel
+      - '1'
+      - --threads
+      - '4'
+      - --n-gpu-layers
+      - '0'
+  server:
+    <<: *runtime
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        umask 077
+        test -s /opt/engram/data/engram.json
+        test -s /opt/engram/data/engram.sqlite3
+        for i in $$(seq 1 60); do
+          if curl -fsS --max-time 2 http://127.0.0.1:${EMBED_PORT:-11434}/health >/dev/null 2>&1; then
+            exec /opt/engram/bin/engram --config /opt/engram/data/engram.json
+          fi
+          sleep 1
+        done
+        echo 'Embedding service did not start' >&2
+        exit 1
+    volumes:
+      - ${ENGRAM_HOME:-/opt/engram}/bin:/opt/engram/bin:ro
+      - ${ENGRAM_DATA:-/opt/engram/data}:/opt/engram/data:rw
+    depends_on:
+      embedding:
+        condition: service_started

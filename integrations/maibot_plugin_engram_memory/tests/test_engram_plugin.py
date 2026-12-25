@@ -1,0 +1,404 @@
+"""Engram 记忆插件的单元测试。
+
+客户端走真实 HTTP：用标准库起一个本地服务记录请求、按脚本返回响应，这样连
+``urllib`` 的请求头、超时与错误分支一起被覆盖，不需要给插件塞测试替身。
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import pytest
+
+_PLUGIN_PATH = Path(__file__).resolve().parents[1] / "plugin.py"
+
+
+def _import_plugin_module() -> Any:
+    """按文件路径加载待测插件模块，避免给宿主造 ``plugins`` 包。"""
+
+    module_name = "engram_plugin_under_test"
+    if module_name in sys.modules:
+        return sys.modules[module_name]
+    spec = importlib.util.spec_from_file_location(module_name, _PLUGIN_PATH)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"无法加载插件模块：{_PLUGIN_PATH}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+plugin_module = _import_plugin_module()
+EngramMemoryPlugin = plugin_module.EngramMemoryPlugin
+create_plugin = plugin_module.create_plugin
+EngramClient = plugin_module.EngramClient
+EngramError = plugin_module.EngramError
+EngramScope = plugin_module.EngramScope
+EngramSettings = plugin_module.EngramSettings
+MessageSpool = plugin_module.MessageSpool
+SpoolMessage = plugin_module.SpoolMessage
+
+
+class _Recorder:
+    """记录请求并按队列返回响应。"""
+
+    def __init__(self) -> None:
+        self.requests: List[Tuple[str, Dict[str, Any], Dict[str, str]]] = []
+        self.responses: List[Tuple[int, Any]] = []
+
+    def push(self, status: int, payload: Any) -> None:
+        self.responses.append((status, payload))
+
+
+class _Handler(BaseHTTPRequestHandler):
+    recorder: _Recorder
+
+    def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler 约定的方法名
+        self._serve(None)
+
+    def do_POST(self) -> None:  # noqa: N802
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length).decode("utf-8") if length else ""
+        self._serve(json.loads(body) if body else {})
+
+    def _serve(self, payload: Optional[Dict[str, Any]]) -> None:
+        recorder = self.recorder
+        recorder.requests.append((self.path, payload or {}, dict(self.headers)))
+        status, response = recorder.responses.pop(0) if recorder.responses else (200, {})
+        raw = json.dumps(response, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def log_message(self, *args: Any) -> None:
+        """静默访问日志。"""
+
+
+@pytest.fixture()
+def server() -> Any:
+    """本地 HTTP 桩服务。"""
+
+    recorder = _Recorder()
+    handler = type("_BoundHandler", (_Handler,), {"recorder": recorder})
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield recorder, f"http://127.0.0.1:{httpd.server_address[1]}"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=5)
+
+
+def _client(base_url: str) -> Any:
+    return EngramClient(EngramSettings(base_url=base_url, token="test-token", timeout_seconds=5.0))
+
+
+def _message(
+    *, text: str = "今晚我值夜班", user_id: str = "20000", group_id: str = "", session: str = "s-1"
+) -> Dict[str, Any]:
+    """构造宿主的序列化 SessionMessage。"""
+
+    return {
+        "message_id": f"m-{abs(hash((text, session, user_id))) % 10**8}",
+        "timestamp": str(time.time()),
+        "platform": "qq",
+        "account_id": "10000",
+        "session_id": session,
+        "processed_plain_text": text,
+        "message_info": {
+            "user_info": {"user_id": user_id, "user_nickname": "小林", "user_cardname": ""},
+            "group_info": {"group_id": group_id, "group_name": "值班群"} if group_id else None,
+        },
+    }
+
+
+def _scope(group_id: str = "") -> EngramScope:
+    return EngramScope(
+        adapter="maibot",
+        conversation="s-1",
+        persona=group_id or "20000",
+        sender="20000",
+        bot="qq:10000",
+        sender_account="qq:20000",
+    )
+
+
+@pytest.mark.asyncio
+async def test_search_sends_scope_and_parses_hits(server: Tuple[_Recorder, str]) -> None:
+    recorder, base_url = server
+    recorder.push(
+        200,
+        {
+            "summaries": {
+                "hits": [
+                    {
+                        "memory": {"id": "mem-1", "content": "小林值夜班", "mem_type": "episodic"},
+                        "score": 0.82,
+                        "matched_field": "content",
+                        "snippet": "小林值夜班",
+                    }
+                ]
+            },
+            "sources": {
+                "hits": [{"memory_id": "mem-1", "source_seq": 3, "snippet": "小林: 今晚我值夜班", "role": "user"}]
+            },
+        },
+    )
+    hits = await _client(base_url).search(_scope(), "值夜班", limit=4)
+
+    path, payload, headers = recorder.requests[0]
+    assert path == "/astrbot/search"
+    assert headers.get("Authorization") == "Bearer test-token"
+    assert payload["scope"] == {
+        "adapter": "maibot",
+        "conversation": "s-1",
+        "persona": "20000",
+        "sender": "20000",
+        "bot": "qq:10000",
+        "sender_account": "qq:20000",
+    }
+    assert payload["query"] == "值夜班"
+    assert payload["limit"] == 4
+    assert len(hits) == 1
+    assert hits[0].content == "小林值夜班"
+    assert hits[0].score == pytest.approx(0.82)
+    assert hits[0].mem_type == "episodic"
+    assert hits[0].sources[0]["content"] == "小林: 今晚我值夜班"
+
+
+@pytest.mark.asyncio
+async def test_remember_is_idempotent_by_batch(server: Tuple[_Recorder, str]) -> None:
+    recorder, base_url = server
+    recorder.push(200, {"id": "mem-7", "created": True, "mem_type": "episodic"})
+    recorder.push(200, {"id": "mem-7", "created": False, "mem_type": "episodic"})
+    client = _client(base_url)
+    payload = {
+        "batch_id": "batch-1",
+        "summary": "小林: 今晚我值夜班",
+        "messages": [{"id": "m-1", "role": "user", "content": "今晚我值夜班"}],
+    }
+
+    first = await client.remember(_scope(), **payload)
+    second = await client.remember(_scope(), **payload)
+
+    assert first.created is True
+    assert second.created is False
+    assert first.id == second.id == "mem-7"
+    assert recorder.requests[0][1]["batch_id"] == "batch-1"
+    assert recorder.requests[0][1]["scope"]["persona"] == "20000"
+
+
+@pytest.mark.asyncio
+async def test_http_error_is_reported_with_detail(server: Tuple[_Recorder, str]) -> None:
+    recorder, base_url = server
+    recorder.push(400, {"error": "scope.sender 不能为空"})
+
+    with pytest.raises(EngramError) as excinfo:
+        await _client(base_url).search(_scope(), "值夜班")
+
+    assert "/astrbot/search 返回 HTTP 400" in str(excinfo.value)
+    assert "scope.sender 不能为空" in str(excinfo.value)
+
+
+def test_scope_payload_uses_reserved_identity_for_empty_fields() -> None:
+    payload = EngramScope(adapter="maibot", conversation="s-9").to_payload()
+
+    assert payload["conversation"] == "s-9"
+    assert payload["persona"] == "~any"
+    assert payload["sender"] == "~any"
+    assert "bot" not in payload
+
+
+def test_spool_window_triggers_and_commits(tmp_path: Path) -> None:
+    spool = MessageSpool(tmp_path / "spool.json", window_messages=3, window_seconds=900.0, max_chars=2000)
+    for index in range(2):
+        spool.append(
+            "s-1",
+            SpoolMessage(role="user", name="小林", text=f"第{index}条", timestamp=1000.0 + index, message_id=f"m-{index}"),
+        )
+    assert spool.due("s-1", now=1001.0) is None
+
+    spool.append("s-1", SpoolMessage(role="assistant", name="", text="回复", timestamp=1002.0, message_id="m-2"))
+    window = spool.due("s-1", now=1003.0)
+
+    assert window is not None and len(window) == 3
+    spool.commit("s-1", 3)
+    assert spool.pending_count("s-1") == 0
+    assert spool.recent_lines("s-1", 2) == ["小林: 第1条", "assistant: 回复"]
+
+
+def test_spool_survives_reload(tmp_path: Path) -> None:
+    path = tmp_path / "spool.json"
+    spool = MessageSpool(path, window_messages=5)
+    spool.append("s-1", SpoolMessage(role="user", name="小林", text="未写回", timestamp=1.0, message_id="m-1"))
+    spool.save()
+
+    restored = MessageSpool(path, window_messages=5)
+    restored.load()
+
+    assert restored.pending_count("s-1") == 1
+    assert restored.recent_lines("s-1", 1) == ["小林: 未写回"]
+
+
+def _plugin(base_url: str, tmp_path: Path, **write_overrides: Any) -> EngramMemoryPlugin:
+    """构造已注入配置的插件实例，绕开 Runner 上下文。"""
+
+    plugin = create_plugin()
+    config = plugin.get_default_config()
+    config["connection"]["base_url"] = base_url
+    config["connection"]["token"] = "test-token"
+    config["write"].update(write_overrides)
+    plugin.set_plugin_config(config)
+    spool = MessageSpool(
+        tmp_path / "spool.json",
+        window_messages=int(config["write"]["window_messages"]),
+        window_seconds=float(config["write"]["window_seconds"]),
+        max_chars=int(config["write"]["max_chars"]),
+    )
+    plugin._client = _client(base_url)
+    plugin._spool = spool
+    return plugin
+
+
+@pytest.mark.asyncio
+async def test_only_missing_image_descriptions_are_requested(server: Tuple[_Recorder, str], tmp_path: Path) -> None:
+    recorder, url = server
+    plugin = _plugin(url, tmp_path, describe_images=True, window_messages=2)
+    recorder.push(200, {"description": "红蓝色块"})
+    recorder.push(200, {"id": "image-1", "created": True})
+    msg = _message(text="")
+    parts = [{"type": "image", "hash": h, "data": ""} for h in ("a", "b")]
+    await plugin.capture_images(message=dict(msg, raw_message=[dict(p, binary_data_base64=v) for p, v in zip(parts, ['YQ==', 'Yg=='])]))
+    parts[0]["data"] = "[图片：已有]"
+    await plugin.collect_incoming(message=dict(msg, raw_message=parts, processed_plain_text="[图片：已有]"))
+    await plugin.collect_incoming(message=_message(text="下一条"))
+    assert recorder.requests[0][:2] == ("/astrbot/describe-image", {"image_base64": "Yg=="})
+    assert recorder.requests[1][1]["messages"][0]["content"] == "[图片：已有] [图片：红蓝色块]"
+    assert not plugin._images
+
+
+@pytest.mark.asyncio
+async def test_image_failure_keeps_text_and_disabled_skips_upload(server: Tuple[_Recorder, str], tmp_path: Path) -> None:
+    recorder, url = server
+    msg = dict(_message(text="说明"), raw_message=[{"type": "image", "data": "", "hash": "a", "binary_data_base64": "YQ=="}])
+    disabled = _plugin(url, tmp_path)
+    await disabled.capture_images(message=msg)
+    assert not disabled._images
+    plugin = _plugin(url, tmp_path, describe_images=True)
+    recorder.push(502, {})
+    await plugin.capture_images(message=msg)
+    await plugin.collect_incoming(message=msg)
+    assert plugin._spool.recent_lines("s-1", 1) == ["小林: 说明"]
+    assert len(recorder.requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_plugin_flushes_window_and_keeps_scope(server: Tuple[_Recorder, str], tmp_path: Path) -> None:
+    recorder, base_url = server
+    recorder.push(200, {"id": "mem-9", "created": True, "mem_type": "episodic"})
+    plugin = _plugin(base_url, tmp_path, window_messages=2)
+
+    await plugin.collect_incoming(message=_message(text="今晚我值夜班", group_id="g-1"))
+    await plugin.collect_incoming(message=_message(text="明天换班", group_id="g-1"))
+
+    write_path, payload, _headers = recorder.requests[0]
+    assert write_path == "/astrbot/remember"
+    assert payload["scope"]["persona"] == "g-1"
+    assert payload["scope"]["sender"] == "20000"
+    assert payload["scope"]["bot"] == "qq:10000"
+    assert payload["scope"]["sender_account"] == "qq:20000"
+    assert payload["mem_type"] == "episodic"
+    assert payload["batch_id"]
+    assert "小林: 今晚我值夜班" in payload["summary"]
+    assert [item["content"] for item in payload["messages"]] == ["今晚我值夜班", "明天换班"]
+    assert plugin._spool.pending_count("s-1") == 0
+
+
+@pytest.mark.asyncio
+async def test_failed_write_keeps_messages_for_retry(server: Tuple[_Recorder, str], tmp_path: Path) -> None:
+    recorder, base_url = server
+    recorder.push(500, {"error": "磁盘满"})
+    plugin = _plugin(base_url, tmp_path, window_messages=2)
+
+    await plugin.collect_incoming(message=_message(text="今晚我值夜班"))
+    await plugin.collect_incoming(message=_message(text="明天换班"))
+
+    assert plugin._spool.pending_count("s-1") == 2
+    assert "磁盘满" in plugin._last_write_error
+
+
+@pytest.mark.asyncio
+async def test_inject_recall_appends_system_item(server: Tuple[_Recorder, str], tmp_path: Path) -> None:
+    recorder, base_url = server
+    recorder.push(
+        200,
+        {"summaries": {"hits": [{"memory": {"id": "mem-1", "content": "小林值夜班"}, "score": 0.9}]}},
+    )
+    plugin = _plugin(base_url, tmp_path, window_messages=50)
+    await plugin.collect_incoming(message=_message(text="今晚我值夜班"))
+
+    result = await plugin.inject_recall(
+        session_id="s-1",
+        items=[
+            {
+                "item_type": "UserMessageItem",
+                "meta": {"item_id": "u-1"},
+                "parts": [{"type": "text", "text": "谁值班"}],
+            }
+        ],
+        tool_definitions=[],
+        selected_history_count=1,
+        built_message_count=1,
+        selection_reason="test",
+        item_schema_version=1,
+    )
+
+    assert result is not None
+    assert result["action"] == "continue"
+    kwargs = result["modified_kwargs"]
+    assert kwargs["tool_definitions"] == []
+    assert kwargs["selection_reason"] == "test"
+    assert len(kwargs["items"]) == 2
+    injected = kwargs["items"][1]
+    assert injected["item_type"] == "SystemMessageItem"
+    assert injected["meta"]["item_id"].startswith("engram-memory-")
+    assert "小林值夜班" in injected["parts"][0]["text"]
+    # 注入不改写原有条目。
+    assert kwargs["items"][0]["meta"]["item_id"] == "u-1"
+
+
+@pytest.mark.asyncio
+async def test_inject_recall_without_hits_keeps_request_untouched(server: Tuple[_Recorder, str], tmp_path: Path) -> None:
+    recorder, base_url = server
+    recorder.push(200, {"summaries": {"hits": []}})
+    plugin = _plugin(base_url, tmp_path, window_messages=50)
+    await plugin.collect_incoming(message=_message(text="今晚我值夜班"))
+
+    result = await plugin.inject_recall(session_id="s-1", items=[{"item_type": "UserMessageItem"}])
+
+    assert result is None
+
+
+@pytest.mark.asyncio
+async def test_recall_disabled_skips_hook(server: Tuple[_Recorder, str], tmp_path: Path) -> None:
+    _recorder, base_url = server
+    plugin = create_plugin()
+    config = plugin.get_default_config()
+    config["connection"]["base_url"] = base_url
+    config["recall"]["enabled"] = False
+    plugin.set_plugin_config(config)
+    plugin._client = _client(base_url)
+    plugin._spool = MessageSpool(tmp_path / "spool.json")
+
+    assert await plugin.inject_recall(session_id="s-1", items=[]) is None

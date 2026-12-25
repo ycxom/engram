@@ -1,0 +1,7 @@
+name: astrbot_plugin_engram
+display_name: Engram
+author: Engram contributors
+version: 0.2.0
+desc: Scoped long-term conversation recall and summaries backed by an Engram service.
+category: ai_context
+astrbot_version: ">=4.24.2,<5"

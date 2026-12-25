@@ -1,0 +1,9 @@
+{
+  "transport": "streamable_http",
+  "url": "http://127.0.0.1:8765/mcp",
+  "headers": {
+    "Authorization": "Bearer REPLACE_WITH_ENGRAM_TOKEN"
+  },
+  "timeout": 30,
+  "sse_read_timeout": 300
+}

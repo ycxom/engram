@@ -1,0 +1,647 @@
+"""Exercise plugin hooks with AstrBot boundary doubles and real HTTP transport."""
+
+import asyncio
+import importlib
+import json
+import os
+import secrets
+import socket
+import sqlite3
+import sys
+import tempfile
+import unittest
+from dataclasses import dataclass
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+from uuid import uuid4
+
+from aiohttp import ClientError, ClientSession, ClientTimeout, web
+
+
+def hook():
+    return lambda method: method
+
+
+class Star:
+    def __init__(self, context):
+        self.context = context
+
+
+class TextPart:
+    def __init__(self, text):
+        self.text = text
+
+    def mark_as_temp(self):
+        self.temp = True
+        return self
+
+
+PACKAGE = Path(__file__).resolve().parent
+sys.path.insert(0, str(PACKAGE.parent))
+with patch.dict(sys.modules, {
+    "pydantic.dataclasses": SimpleNamespace(dataclass=dataclass),
+    "astrbot.api": SimpleNamespace(logger=__import__("logging").getLogger(__name__), FunctionTool=object),
+    "astrbot.api.event": SimpleNamespace(AstrMessageEvent=object, filter=SimpleNamespace(
+        on_llm_request=hook, on_agent_done=hook,
+    )),
+    "astrbot.api.provider": SimpleNamespace(LLMResponse=object, ProviderRequest=object),
+    "astrbot.api.star": SimpleNamespace(Context=object, Star=Star, StarTools=SimpleNamespace()),
+    "astrbot.core.agent.message": SimpleNamespace(TextPart=TextPart),
+}):
+    plugin_module = importlib.import_module(f"{PACKAGE.name}.main")
+
+
+class Event:
+    def __init__(self, message, sender="sender", conversation="bot:FriendMessage:sender", private=True,
+                 platform_name="fixture", platform_id="bot"):
+        self.message = message
+        self.sender = sender
+        self.unified_msg_origin = conversation
+        self.message_obj = SimpleNamespace(message_id=uuid4().hex)
+        self.private = private
+        self.extra = {}
+        self.platform_name = platform_name
+        self.platform_id = platform_id
+
+    def get_platform_id(self):
+        return self.platform_id
+
+    def get_platform_name(self):
+        return self.platform_name
+
+    def get_sender_id(self):
+        return self.sender
+
+    def get_group_id(self):
+        return "group"
+
+    def is_private_chat(self):
+        return self.private
+
+    def get_message_str(self):
+        return self.message
+
+    def get_extra(self, key):
+        return self.extra.get(key)
+
+    def set_extra(self, key, value):
+        self.extra[key] = value
+
+
+class Context:
+    def __init__(self, summary=None):
+        self.persona_manager = self
+        self.persona = "persona"
+        self.summary = summary
+        self.generated = []
+        self.provider_origins = []
+        self.tools = {}
+
+    async def resolve_selected_persona(self, *, umo, platform_name):
+        return self.persona, {}, None, False
+
+    async def get_current_chat_provider_id(self, *, umo):
+        self.provider_origins.append(umo)
+        return "fixture-provider"
+
+    async def llm_generate(self, *, chat_provider_id, system_prompt, prompt):
+        transcript = json.loads(prompt)
+        self.generated.append(transcript)
+        summary = self.summary if self.summary is not None else " ".join(msg["content"] for msg in transcript)
+        return SimpleNamespace(completion_text=summary)
+
+    def add_llm_tools(self, *tools):
+        self.tools.update((tool.name, tool) for tool in tools)
+
+
+async def turn(plugin, event, cid="conversation-id"):
+    request = SimpleNamespace(conversation=SimpleNamespace(cid=cid, persona_id=None), extra_user_content_parts=[])
+    await plugin.recall_before_model(event, request)
+    await plugin.record_after_model(event, None, SimpleNamespace(role="assistant", is_chunk=False, completion_text="fixture answer"))
+    return request.extra_user_content_parts
+
+
+class SpoolTest(unittest.TestCase):
+    def test_idle_window_survives_restart_and_freezes_membership_on_retry(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'queue.sqlite3'
+        spool = plugin_module.Spool(path)
+        with patch('time.time', return_value=100):
+            spool.append('quiet', 'one', 'first', 'answer')
+            spool.append('active', 'one', 'other', 'answer')
+        spool.db.close()
+        spool = plugin_module.Spool(path)
+        self.addCleanup(spool.db.close)
+        with patch('time.time', return_value=109):
+            spool.append('active', 'two', 'recent', 'answer')
+            self.assertIsNone(spool.next_batch(6, 10))
+        with patch('time.time', return_value=110):
+            self.assertIsNone(spool.next_batch(6, 0))
+            batch = spool.next_batch(6, 10)
+            self.assertEqual(batch['scope'], 'quiet')
+            spool.retry(batch['id'], 0)
+            spool.append('quiet', 'two', 'later', 'answer')
+            self.assertIsNone(spool.next_batch(6, 10))
+        with patch('time.time', return_value=115):
+            self.assertEqual(spool.next_batch(6, 10)['id'], batch['id'])
+            self.assertEqual([m['content'] for m in spool.messages(batch['id'])], ['first', 'answer'])
+            spool.finish(batch['id'])
+            self.assertIsNone(spool.next_batch(6, 10))
+        with patch('time.time', return_value=120):
+            spool.finish(spool.next_batch(6, 10)['id'])  # active became eligible at 119
+            later = spool.next_batch(6, 10)
+            self.assertEqual([m['content'] for m in spool.messages(later['id'])], ['later', 'answer'])
+            spool.finish(later['id'])
+            self.assertIsNone(spool.next_batch(6, 10))
+
+    def test_existing_queue_and_both_capacity_limits(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "queue.sqlite3"
+        old = sqlite3.connect(path)
+        old.executescript("""
+            CREATE TABLE turns (seq INTEGER PRIMARY KEY, scope TEXT NOT NULL, turn_id TEXT NOT NULL,
+                user_text TEXT, assistant_text TEXT, batch_id TEXT, received_at INTEGER NOT NULL, UNIQUE(scope,turn_id));
+            CREATE TABLE batches (id TEXT PRIMARY KEY, scope TEXT NOT NULL UNIQUE, summary TEXT,
+                attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0);
+            INSERT INTO batches VALUES ('legacy', 'scope', 'saved', 2, 0);
+            INSERT INTO turns VALUES (1, 'scope', 'old', 'question', 'answer', 'legacy', 1);
+        """)
+        old.close()
+        spool = plugin_module.Spool(path)
+        self.addCleanup(spool.db.close)
+        batch = spool.next_batch(1)
+        self.assertEqual((batch['id'], batch['summary'], batch['attempts']), ('legacy', 'saved', 2))
+        self.assertEqual(spool.messages('legacy')[0]['content'], 'question')
+        for i in range(239):
+            self.assertEqual(spool.append('scope', str(i), 'q', 'a'), 'accepted')
+        self.assertEqual(spool.append('scope', 'old', 'q', 'a'), 'duplicate')
+        self.assertEqual(spool.append('scope', 'next', 'q', 'a'), 'full')
+        with spool.db:
+            spool.db.executemany("INSERT INTO turns (scope, turn_id, user_text, assistant_text, received_at) VALUES (?, ?, 'q', 'a', 1)",
+                                 ((f'scope-{i // 240}', str(i)) for i in range(4096 - 241)))
+        self.assertEqual(spool.append('other', 'one', 'q', 'a'), 'accepted')
+        self.assertEqual(spool.append('other', 'two', 'q', 'a'), 'full')
+        self.assertEqual(spool.append('other', 'one', 'q', 'a'), 'duplicate')
+        self.assertEqual(spool.db.execute("SELECT count FROM queue_metrics WHERE name = 'rejected_full'").fetchone()[0], 2)
+        spool.finish('legacy')
+        self.assertEqual(spool.append('scope', 'old', 'q', 'a'), 'duplicate')
+        self.assertEqual(spool.append('scope', 'next', 'q', 'a'), 'accepted')
+
+
+class PluginTest(unittest.IsolatedAsyncioTestCase):
+    async def start_plugin(self, url, token, *, context=None, shared=False, tools=True, **options):
+        plugin = plugin_module.EngramPlugin(context or Context(), {
+            "enabled": True, "base_url": url, "adapter_token": token, "window_turns": 1,
+            "share_group_memory": shared, "enable_tools": tools,
+            **options,
+        })
+        with patch.object(plugin_module.StarTools, "get_data_dir", return_value=self.directory.name, create=True):
+            await plugin.initialize()
+        self.addAsyncCleanup(plugin.terminate)
+        self.assertIsNotNone(plugin.worker)
+        return plugin
+
+    async def asyncSetUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+
+    async def start_service(self, handler):
+        app = web.Application()
+        app.router.add_post("/astrbot/{kind}", handler)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        self.addAsyncCleanup(runner.cleanup)
+        await web.TCPSite(runner, "127.0.0.1", 0).start()
+        return f"http://127.0.0.1:{runner.addresses[0][1]}"
+
+    async def test_scope_reports_bot_and_aliased_sender_account(self):
+        scopes = []
+
+        async def handle(request):
+            payload = await request.json()
+            if request.match_info["kind"] == "recall":
+                scopes.append(payload["scope"])
+                return web.json_response({"hits": []})
+            return web.json_response({"id": 1, "created": True})
+
+        url = await self.start_service(handle)
+        plugin = await self.start_plugin(url, "fixture", bot_account="qq:123456")
+        await turn(plugin, Event("hello"))
+        self.assertEqual(scopes[-1]["bot"], "qq:123456")
+        self.assertEqual(scopes[-1]["sender_account"], "fixture:sender")
+        await turn(plugin, Event("hello", platform_name="aiocqhttp"))
+        self.assertEqual(scopes[-1]["sender_account"], "qq:sender")
+
+        scopes.clear()
+        plugin = await self.start_plugin(url, "fixture", bot_account="")
+        await turn(plugin, Event("hello"))
+        self.assertNotIn("bot", scopes[-1])
+        self.assertEqual(scopes[-1]["sender_account"], "fixture:sender")
+
+    async def test_sender_account_platform_alias_mapping_and_override(self):
+        scopes = []
+
+        async def handle(request):
+            payload = await request.json()
+            if request.match_info["kind"] == "recall":
+                scopes.append(payload["scope"])
+                return web.json_response({"hits": []})
+            return web.json_response({"id": 1, "created": True})
+
+        url = await self.start_service(handle)
+        plugin = await self.start_plugin(url, "fixture")
+        for platform, account in {
+            "aiocqhttp": "qq", "onebot": "qq", "QQ": "qq", "qq": "qq",
+            "telegram": "telegram", "TG": "telegram",
+            "wechat": "wechat", "wecom": "wechat", "gewechat": "wechat",
+            "mystery": "mystery",
+        }.items():
+            await turn(plugin, Event("hello", platform_name=platform))
+            self.assertEqual(scopes[-1]["sender_account"], f"{account}:sender", platform)
+
+        plugin = await self.start_plugin(url, "fixture", platform_alias="fixture=qq, aiocqhttp = telegram")
+        for platform, account in {
+            "fixture": "qq", "aiocqhttp": "telegram", "qq": "qq", "mystery": "mystery",
+        }.items():
+            await turn(plugin, Event("hello", platform_name=platform))
+            self.assertEqual(scopes[-1]["sender_account"], f"{account}:sender", platform)
+
+    async def test_remember_tool_registration_writes_and_fails_softly(self):
+        requests = []
+        flags = {"fail": False}
+
+        async def handle(request):
+            payload = await request.json()
+            kind = request.match_info["kind"]
+            requests.append((kind, payload))
+            if kind == "recall":
+                return web.json_response({"hits": []})
+            if kind == "memorize" and flags["fail"]:
+                return web.Response(status=500)
+            return web.json_response({"id": 7, "created": True})
+
+        def memorizes():
+            return [payload for kind, payload in requests if kind == "memorize"]
+
+        url = await self.start_service(handle)
+        plugin = await self.start_plugin(url, "fixture", tools=True)
+        self.assertEqual(set(plugin.context.tools), {
+            "engram_search_memory", "engram_search_context", "engram_search_sources",
+            "engram_read_evidence", "engram_get_memory", "engram_remember",
+        })
+        event = Event("remember fixture")
+        await turn(plugin, event)
+        wrapper = SimpleNamespace(context=SimpleNamespace(event=event))
+        tool = plugin.context.tools["engram_remember"]
+        access = event.get_extra(plugin_module.EVENT_STATE)["access"]
+        remembered = json.loads(await tool.call(
+            wrapper, " 我住在杭州 ", when_to_read=" 问住址时 ", mem_type="preference",
+        ))
+        self.assertEqual(remembered["id"], 7)
+        self.assertEqual(memorizes()[-1], {
+            **access, "content": "我住在杭州", "when_to_read": "问住址时", "mem_type": "preference",
+        })
+        self.assertIn("error", json.loads(await tool.call(wrapper, " ")))
+        self.assertIn("error", json.loads(await tool.call(
+            SimpleNamespace(context=SimpleNamespace(event=Event("no scope"))), "text",
+        )))
+        count = len(memorizes())
+        invalid = json.loads(await tool.call(wrapper, "非法类型", mem_type="someday"))
+        self.assertIn("error", invalid)
+        self.assertEqual(len(memorizes()), count)
+        flags["fail"] = True
+        failed = json.loads(await tool.call(wrapper, "服务异常"))
+        self.assertIn("error", failed)
+        self.assertEqual(len(memorizes()), count + 1)
+        flags["fail"] = False
+        await tool.call(wrapper, "默认事实")
+        self.assertEqual(memorizes()[-1]["mem_type"], "factual")
+        self.assertNotIn("when_to_read", memorizes()[-1])
+
+        plugin = await self.start_plugin(url, "fixture", tools=False)
+        self.assertFalse(plugin.context.tools)
+
+    async def test_full_hook_reports_rejection_and_can_retry(self):
+        plugin = plugin_module.EngramPlugin(Context(), {})
+        plugin.spool = plugin_module.Spool(Path(self.directory.name) / 'queue.sqlite3')
+        self.addAsyncCleanup(plugin.terminate)
+        event = Event('question')
+        state = {'umo': 'test', 'access': {}, 'id': 'new', 'user': 'question'}
+        event.set_extra(plugin_module.EVENT_STATE, state)
+        scope = json.dumps({'access': {}, 'umo': 'test'}, sort_keys=True)
+        with plugin.spool.db:
+            plugin.spool.db.executemany(
+                "INSERT INTO turns (scope, turn_id, user_text, assistant_text, received_at) VALUES (?, ?, 'q', 'a', 1)",
+                ((scope, str(i)) for i in range(240)),
+            )
+        answer = SimpleNamespace(role='assistant', is_chunk=False, completion_text='answer')
+        with self.assertLogs(plugin_module.logger, level='WARNING') as logs:
+            await plugin.record_after_model(event, None, answer)
+        self.assertIn('queue full', logs.output[0])
+        self.assertFalse(state['recorded'])
+        self.assertFalse(plugin.wake.is_set())
+        plugin.spool.finish(plugin.spool.next_batch(1)['id'])
+        await plugin.record_after_model(event, None, answer)
+        self.assertTrue(state['recorded'])
+        self.assertTrue(plugin.wake.is_set())
+        state.pop('recorded')
+        plugin.wake.clear()
+        await plugin.record_after_model(event, None, answer)
+        self.assertTrue(state['recorded'])
+        self.assertFalse(plugin.wake.is_set())
+
+    async def test_disconnect_then_rejection_preserves_evidence_and_releases_scope(self):
+        attempts = []
+
+        async def remember(request):
+            attempts.append(await request.json())
+            if len(attempts) == 1:
+                request.transport.close()
+            if len(attempts) == 2:
+                return web.Response(status=413)
+            return web.json_response({'id': 42})
+
+        app = web.Application()
+        app.router.add_post('/astrbot/remember', remember)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        self.addAsyncCleanup(runner.cleanup)
+        await web.TCPSite(runner, '127.0.0.1', 0).start()
+        url = f'http://127.0.0.1:{runner.addresses[0][1]}'
+        plugin = await self.start_plugin(url, 'fixture')
+        await turn(plugin, Event('first'))
+        await turn(plugin, Event('second'))
+        async with asyncio.timeout(3):
+            while not plugin.spool.db.execute('SELECT 1 FROM batches WHERE attempts = 1 AND retry_at > unixepoch()').fetchone():
+                await asyncio.sleep(0.01)
+        with plugin.spool.db:
+            plugin.spool.db.execute('UPDATE batches SET retry_at = 0')
+        plugin.wake.set()
+        async with asyncio.timeout(3):
+            while plugin.spool.db.execute('SELECT 1 FROM turns WHERE user_text IS NOT NULL').fetchone():
+                await asyncio.sleep(0.01)
+        await plugin.terminate()
+        plugin = await self.start_plugin(url, 'fixture')
+        failed, = plugin.spool.db.execute('SELECT * FROM failed_batches')
+        first, retry, following = attempts
+        self.assertEqual(first, retry)
+        self.assertEqual(following['scope'], first['scope'])
+        self.assertEqual(following['messages'][0]['content'], 'second')
+        self.assertEqual((failed['batch_id'], failed['http_status'], failed['attempts']), (first['batch_id'], 413, 2))
+        self.assertEqual(json.loads(failed['messages']), first['messages'])
+        self.assertEqual(failed['summary'], first['summary'])
+
+    async def test_hooks_retry_restart_and_tools(self):
+        requests = []
+        token = "test-token"
+        hit = {
+            "memory_id": 42, "source_seq": 5, "batch_id": "batch", "message_id": "msg",
+            "role": "user", "snippet": "source text",
+        }
+        message = {"batch_id": "batch", "id": "msg", "role": "user", "content": "complete source text"}
+
+        async def handle(request):
+            payload = await request.json()
+            self.assertEqual(request.headers["Authorization"], "Bearer test-token")
+            kind = request.match_info["kind"]
+            requests.append((kind, payload))
+            if kind == "recall":
+                if payload.get("compact"):
+                    return web.json_response({"hits": [{"memory": {"id": 42, "content_chars": 32},
+                                                        "snippet": "fixture", "truncated": True}],
+                                              "used_chars": 7, "budget_truncated": True})
+                return web.json_response({"hits": [{"memory": {"id": 42, "content": "INJECTED FIXTURE"},
+                                                    "matched_terms": {"content": ["fixture"]}}],
+                                          "budget_truncated": True})
+            if kind == "remember":
+                if sum(op == "remember" for op, _ in requests) == 1:
+                    return web.Response(status=502)
+                return web.json_response({"id": 42, "created": True})
+            if kind == "search_sources":
+                return web.json_response({"hits": [hit], "used_chars": len(hit["snippet"])})
+            if kind == "get":
+                return web.json_response({"id": 42, "content": "INJECTED FIXTURE"})
+            if kind == "search":
+                return web.json_response({"summaries": {"hits": [], "used_chars": 0},
+                                          "sources": {"hits": [hit], "used_chars": len(hit["snippet"])}})
+            messages = [message] if "source_seq" in payload else []
+            return web.json_response({"id": payload["id"], "messages": messages, "next_after": None})
+
+        app = web.Application()
+        app.router.add_post("/astrbot/{kind}", handle)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        self.addAsyncCleanup(runner.cleanup)
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        url = f"http://127.0.0.1:{runner.addresses[0][1]}"
+        plugin = await self.start_plugin(url, token)
+        await turn(plugin, Event("excluded group", private=False))
+        self.assertFalse(requests)
+        event = Event("user source text")
+        injected, = await turn(plugin, event)
+        guidance, excerpts = injected.text.split("\n", 1)
+        self.assertIn("engram_search_sources", guidance)
+        self.assertEqual(json.loads(excerpts), [{"memory_id": 42, "content": "INJECTED FIXTURE"}])
+        self.assertTrue(injected.temp)
+        wrapper = SimpleNamespace(context=SimpleNamespace(event=event))
+        recall = json.loads(await plugin.context.tools["engram_search_memory"].call(wrapper, "fixture"))
+        self.assertEqual(recall["hits"][0]["id"], 42)
+        self.assertEqual(recall["hits"][0]["matched_terms"], {"content": ["fixture"]})
+        self.assertIs(recall["budget_truncated"], True)
+        compact = json.loads(await plugin.context.tools["engram_search_memory"].call(wrapper, "fixture", compact=True))
+        self.assertEqual(compact["hits"][0], {"memory": {"id": 42, "content_chars": 32}, "snippet": "fixture", "truncated": True})
+        source_search = plugin.context.tools["engram_search_sources"]
+        evidence = plugin.context.tools["engram_read_evidence"]
+        self.assertEqual(json.loads(await evidence.call(wrapper, 42, after=4))["id"], 42)
+        self.assertEqual(requests[-1][1]["after"], 4)
+        source_hits = json.loads(await source_search.call(wrapper, " source text ", memory_id=42))["hits"]
+        self.assertEqual(source_hits, [hit])
+        access = event.get_extra(plugin_module.EVENT_STATE)["access"]
+        self.assertEqual(requests[-1], ("search_sources", {
+            **access, "query": "source text", "id": 42, "limit": plugin.recall_limit, "max_chars": plugin.recall_chars,
+        }))
+        context_search = plugin.context.tools["engram_search_context"]
+        joint = json.loads(await context_search.call(wrapper, " source text "))
+        self.assertEqual(joint["sources"]["hits"], [hit])
+        self.assertEqual(requests[-1], ("search", {
+            **access, "query": "source text", "summary_limit": plugin.recall_limit, "summary_max_chars": plugin.recall_chars,
+            "source_limit": plugin.recall_limit, "source_max_chars": plugin.recall_chars,
+        }))
+        await context_search.call(wrapper, "source text", compact=True)
+        self.assertIs(requests[-1][1]["compact"], True)
+        get_memory = plugin.context.tools["engram_get_memory"]
+        summary = json.loads(await get_memory.call(wrapper, compact["hits"][0]["memory"]["id"]))
+        self.assertEqual(summary["content"], "INJECTED FIXTURE")
+        self.assertEqual(requests[-1], ("get", {**access, "id": 42}))
+        exact = json.loads(await evidence.call(wrapper, 42, source_seq=5))
+        self.assertEqual(exact["messages"], [message])
+        self.assertIsNone(exact["next_after"])
+        self.assertEqual(requests[-1], ("evidence", {**access, "id": 42, "source_seq": 5}))
+        for tool in (context_search, source_search, plugin.context.tools["engram_search_memory"]):
+            await tool.call(wrapper, "source text", strict=True, as_of="2024-01-02")
+            self.assertIs(requests[-1][1]["strict"], True)
+            self.assertEqual(requests[-1][1]["as_of"], "2024-01-02")
+        for tool in (evidence, get_memory):
+            await tool.call(wrapper, 42, as_of="2024-01-02")
+            self.assertEqual(requests[-1][1]["as_of"], "2024-01-02")
+        request_count = len(requests)
+        unscoped = SimpleNamespace(context=SimpleNamespace(event=Event("no scope")))
+        for response in (
+            await context_search.call(unscoped, "source text"),
+            await get_memory.call(unscoped, 42),
+            await get_memory.call(wrapper, True),
+            await context_search.call(wrapper, " "),
+            await source_search.call(unscoped, "source text"),
+            await source_search.call(wrapper, " "),
+            await source_search.call(wrapper, "source text", memory_id=True),
+            await evidence.call(wrapper, 42, source_seq=0),
+            await evidence.call(wrapper, 42, after=4, source_seq=5),
+        ):
+            self.assertIn("error", json.loads(response))
+        self.assertEqual(len(requests), request_count)
+        async with asyncio.timeout(3):
+            while not plugin.spool.db.execute("SELECT attempts FROM batches WHERE attempts = 1").fetchone():
+                await asyncio.sleep(0.01)
+        self.assertEqual(plugin.context.generated, [[
+            {"role": "user", "content": "user source text"},
+            {"role": "assistant", "content": "fixture answer"},
+        ]])
+        self.assertEqual(plugin.context.provider_origins, [event.unified_msg_origin])
+        await plugin.terminate()
+        plugin = await self.start_plugin(url, token, shared=True, tools=False)
+        self.assertFalse(plugin.context.tools)
+        async with asyncio.timeout(7):
+            while plugin.spool.db.execute("SELECT 1 FROM batches").fetchone():
+                await asyncio.sleep(0.01)
+            first, second = [payload for kind, payload in requests if kind == "remember"]
+            self.assertEqual(first, second)
+            scope = first["scope"]
+        self.assertFalse(plugin.context.generated)
+        self.assertEqual(scope["sender"], "sender")
+        group_injected, = await turn(plugin, Event("group source", private=False))
+        self.assertNotIn("engram_search_sources", group_injected.text)
+        group_recall = requests[-1][1]
+        self.assertIs(group_recall["channel"], True)
+
+    async def test_rust_http_integration(self):
+        target = PACKAGE.parent.parent / "target"
+        binary = Path(os.environ.get("ENGRAM_TEST_BINARY", target / "debug" / ("engram.exe" if os.name == "nt" else "engram")))
+        if not binary.is_file():
+            self.skipTest("Run cargo build --locked to enable the Engram integration test")
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory(dir=target)))
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+        bind = f"127.0.0.1:{port}"
+        url = f"http://{bind}"
+        token = secrets.token_urlsafe(32)
+        config = directory / "engram.json"
+        config.write_text(json.dumps({
+            "transport": "http", "http": {"bind": bind, "astrbot_token": token},
+        }), encoding="utf-8")
+        process = await asyncio.create_subprocess_exec(str(binary), "--config", str(config))
+
+        async def stop_service():
+            if process.returncode is None:
+                process.kill()
+            await process.wait()
+
+        self.addAsyncCleanup(stop_service)
+        async with asyncio.timeout(10), ClientSession(timeout=ClientTimeout(total=1), trust_env=False) as client:
+            while process.returncode is None:
+                try:
+                    async with client.get(f"{url}/health") as response:
+                        if response.status == 200:
+                            break
+                except (ClientError, TimeoutError):
+                    pass
+                await asyncio.sleep(0.05)
+            else:
+                self.fail(f"Engram exited during startup with code {process.returncode}")
+        summary = "The user recorded an observatory visit."
+        plugin = await self.start_plugin(url, token, context=Context(summary=summary))
+        keyword = "ultramarine kiwi observatory"
+        source_text = f"{'background ' * 20}{keyword} {'notes ' * 25}end."
+        event = Event(source_text)
+        await turn(plugin, event)
+        async with asyncio.timeout(10):
+            while plugin.spool.db.execute("SELECT 1 FROM turns WHERE user_text IS NOT NULL").fetchone():
+                await asyncio.sleep(0.02)
+        state = event.get_extra(plugin_module.EVENT_STATE)
+        memories = await plugin.search(state["access"], "observatory")
+        self.assertEqual(memories[0]["content"], summary)
+        memory_id = memories[0]["id"]
+        result = await plugin.post("evidence", {**state["access"], "id": memory_id})
+        self.assertEqual([msg["content"] for msg in result["messages"]], [source_text, "fixture answer"])
+        wrapper = SimpleNamespace(context=SimpleNamespace(event=event))
+        source_search = plugin.context.tools["engram_search_sources"]
+        evidence = plugin.context.tools["engram_read_evidence"]
+        source_result = json.loads(await source_search.call(wrapper, "ultramarine", memory_id=memory_id))
+        source_hit, = source_result["hits"]
+        self.assertEqual(source_hit["memory_id"], memory_id)
+        self.assertIn("ultramarine", source_hit["snippet"])
+        self.assertLess(len(source_hit["snippet"]), len(source_text))
+        self.assertEqual(source_result["used_chars"], len(source_hit["snippet"]))
+        context_search = plugin.context.tools["engram_search_context"]
+        joint = json.loads(await context_search.call(wrapper, "observatory"))
+        compact = await plugin.post("recall", {
+            **state["access"], "query": "observatory", "compact": True, "max_chars": 1,
+        })
+        clipped, = compact["hits"]
+        self.assertEqual(clipped["snippet"], "o")
+        self.assertTrue(clipped["truncated"])
+        self.assertEqual(clipped["memory"], {"id": memory_id, "content_chars": len(summary)})
+        get_memory = plugin.context.tools["engram_get_memory"]
+        self.assertEqual(json.loads(await get_memory.call(wrapper, memory_id))["content"], summary)
+        ranked, = joint["ranked"]
+        self.assertEqual(ranked["memory_id"], memory_id)
+        self.assertIn("observatory", ranked["summary"]["snippet"].lower())
+        self.assertEqual(ranked["source"]["source_seq"], source_hit["source_seq"])
+        summary_hit, = joint["summaries"]["hits"]
+        self.assertEqual(summary_hit["memory"]["id"], memory_id)
+        self.assertEqual(joint["summaries"]["used_chars"], len(summary))
+        joint_source, = joint["sources"]["hits"]
+        self.assertEqual(joint_source["source_seq"], source_hit["source_seq"])
+        source_only = json.loads(await context_search.call(wrapper, "ultramarine"))
+        self.assertIsNone(source_only["ranked"][0]["summary"])
+        self.assertEqual(source_only["ranked"][0]["source"], source_hit)
+        self.assertEqual(
+            {key: source_only["summaries"][key] for key in ("hits", "used_chars", "budget_truncated")},
+            {"hits": [], "used_chars": 0, "budget_truncated": False},
+        )
+        self.assertEqual(source_only["sources"], source_result)
+        for summary_budget, source_budget in ((1, 7), (len(summary), 1)):
+            limited = await plugin.post("search", {
+                **state["access"], "query": "observatory",
+                "summary_max_chars": summary_budget, "source_max_chars": source_budget,
+            })
+            ids = [hit["memory"]["id"] for hit in limited["summaries"]["hits"]]
+            self.assertEqual(ids, [] if summary_budget == 1 else [memory_id])
+            self.assertEqual(limited["summaries"]["budget_truncated"], summary_budget == 1)
+            snippet = limited["sources"]["hits"][0]["snippet"]
+            self.assertTrue(0 < len(snippet) <= source_budget)
+            self.assertEqual(limited["sources"]["used_chars"], len(snippet))
+        exact = json.loads(await evidence.call(wrapper, memory_id, source_seq=source_hit["source_seq"]))
+        self.assertEqual(exact["messages"], result["messages"][:1])
+        self.assertIsNone(exact["next_after"])
+        switched = Event(keyword)
+        request = SimpleNamespace(conversation=SimpleNamespace(cid="new-cid"), extra_user_content_parts=[])
+        await plugin.recall_before_model(switched, request)
+        self.assertEqual(request.extra_user_content_parts, [])
+        self.assertNotEqual(switched.get_extra(plugin_module.EVENT_STATE)["access"], state["access"])
+        switched_wrapper = SimpleNamespace(context=SimpleNamespace(event=switched))
+        self.assertIn("error", json.loads(await get_memory.call(switched_wrapper, memory_id)))
+        isolated = json.loads(await context_search.call(switched_wrapper, "observatory"))
+        self.assertEqual(isolated["summaries"]["hits"], [])
+        self.assertEqual(isolated["summaries"]["used_chars"], 0)
+        self.assertFalse(isolated["summaries"]["budget_truncated"])
+        self.assertEqual(isolated["sources"], {"hits": [], "used_chars": 0})
+        self.assertEqual(isolated["ranked"], [])
+        self.assertEqual(json.loads(await source_search.call(switched_wrapper, "ultramarine"))["hits"], [])
+        self.assertIn("error", json.loads(await evidence.call(
+            switched_wrapper, memory_id, source_seq=source_hit["source_seq"],
+        )))
+        # 记忆按账号（sender_account）归属，只换 sender 仍在同一人名下。
+        for changes in ({"sender": "other", "sender_account": "fixture:other"}, {"conversation": "other"},
+                        {"persona": "other"}, {"adapter": "other"}):
+            self.assertFalse(await plugin.search({"scope": {**state["access"]["scope"], **changes}}, keyword))

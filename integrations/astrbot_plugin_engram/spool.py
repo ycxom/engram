@@ -1,0 +1,134 @@
+"""Local window and retry state for one plugin instance."""
+
+import hashlib
+import json
+import sqlite3
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Literal
+
+
+def digest(value: object) -> str:
+    encoded = json.dumps(value, ensure_ascii=True, sort_keys=True).encode("ascii")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+class Spool:
+    def __init__(self, path: Path):
+        self.db = sqlite3.connect(path)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS turns (
+                seq INTEGER PRIMARY KEY, scope TEXT NOT NULL, turn_id TEXT NOT NULL,
+                user_text TEXT, assistant_text TEXT, batch_id TEXT,
+                received_at INTEGER NOT NULL, UNIQUE(scope, turn_id)
+            );
+            CREATE INDEX IF NOT EXISTS turns_scope ON turns(scope, batch_id, seq);
+            CREATE TABLE IF NOT EXISTS batches (
+                id TEXT PRIMARY KEY, scope TEXT NOT NULL UNIQUE, summary TEXT,
+                attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS failed_batches (
+                batch_id TEXT NOT NULL, scope TEXT NOT NULL, summary TEXT NOT NULL,
+                messages TEXT NOT NULL, http_status INTEGER NOT NULL,
+                attempts INTEGER NOT NULL, failed_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS queue_metrics (
+                name TEXT PRIMARY KEY, count INTEGER NOT NULL
+            );
+        """)
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        self.db.execute("BEGIN IMMEDIATE")
+        with self.db:
+            yield
+
+    def append(self, scope: str, turn_id: str, user: str, assistant: str) -> Literal["accepted", "duplicate", "full"]:
+        now = int(time.time())
+        with self.transaction():
+            self.db.execute(
+                "DELETE FROM turns WHERE user_text IS NULL AND received_at < ?",
+                (now - 30 * 86400,),
+            )
+            if self.db.execute("SELECT 1 FROM turns WHERE scope = ? AND turn_id = ?", (scope, turn_id)).fetchone():
+                return "duplicate"
+            inserted = self.db.execute("""
+                INSERT INTO turns (scope, turn_id, user_text, assistant_text, received_at)
+                SELECT ?, ?, ?, ?, ?
+                WHERE (SELECT COUNT(*) FROM turns WHERE user_text IS NOT NULL) < 4096
+                  AND (SELECT COUNT(*) FROM turns WHERE scope = ? AND user_text IS NOT NULL) < 240
+                """, (scope, turn_id, user, assistant, now, scope))
+            if inserted.rowcount:
+                return "accepted"
+            self.db.execute("""
+                INSERT INTO queue_metrics (name, count) VALUES ('rejected_full', 1)
+                ON CONFLICT(name) DO UPDATE SET count = count + 1
+            """)
+            return "full"
+
+    def next_batch(self, size: int, idle_seconds: int = 0) -> sqlite3.Row | None:
+        with self.transaction():
+            now = int(time.time())
+            # Reselecting an existing batch never changes its window or ID.
+            existing = self.db.execute(
+                "SELECT * FROM batches WHERE retry_at <= ? ORDER BY retry_at LIMIT 1", (now,),
+            ).fetchone()
+            if existing:
+                return existing
+            row = self.db.execute("""
+                SELECT turns.scope FROM turns LEFT JOIN batches ON turns.scope = batches.scope
+                WHERE turns.user_text IS NOT NULL AND batches.id IS NULL
+                GROUP BY turns.scope
+                HAVING COUNT(*) >= ? OR (? > 0 AND MAX(turns.received_at) <= ?)
+                ORDER BY MIN(turns.seq) LIMIT 1
+                """, (size, idle_seconds, now - idle_seconds)).fetchone()
+            if row is None:
+                return None
+            scope = row["scope"]
+            turns = self.db.execute("""
+                SELECT seq, turn_id FROM turns WHERE scope = ? AND user_text IS NOT NULL
+                ORDER BY seq LIMIT ?
+                """, (scope, size)).fetchall()
+            batch_id = digest((scope, [turn["turn_id"] for turn in turns]))
+            self.db.execute("INSERT INTO batches (id, scope) VALUES (?, ?)", (batch_id, scope))
+            self.db.executemany(
+                "UPDATE turns SET batch_id = ? WHERE seq = ?",
+                [(batch_id, turn["seq"]) for turn in turns],
+            )
+            return self.db.execute("SELECT * FROM batches WHERE id = ?", (batch_id,)).fetchone()
+
+    def messages(self, batch_id: str) -> list[dict[str, str]]:
+        rows = self.db.execute("SELECT * FROM turns WHERE batch_id = ? ORDER BY seq", (batch_id,))
+        return [
+            {"id": f"{row['turn_id']}:{role}", "role": role, "content": row[column]}
+            for row in rows
+            for role, column in (("user", "user_text"), ("assistant", "assistant_text"))
+        ]
+
+    def save_summary(self, batch_id: str, summary: str) -> None:
+        with self.db:
+            self.db.execute("UPDATE batches SET summary = ? WHERE id = ?", (summary, batch_id))
+
+    def retry(self, batch_id: str, attempts: int) -> None:
+        retry_at = int(time.time()) + min(300, 5 * 2 ** min(attempts, 6))
+        with self.db:
+            self.db.execute(
+                "UPDATE batches SET attempts = ?, retry_at = ? WHERE id = ?",
+                (attempts + 1, retry_at, batch_id),
+            )
+
+    def finish(self, batch_id: str, *, failed_status: int | None = None) -> None:
+        with self.transaction():
+            if failed_status is not None:
+                self.db.execute("""
+                    INSERT INTO failed_batches (batch_id, scope, summary, messages, http_status, attempts, failed_at)
+                    SELECT id, scope, summary, ?, ?, attempts + 1, ? FROM batches WHERE id = ?
+                """, (json.dumps(self.messages(batch_id), ensure_ascii=False), failed_status, int(time.time()), batch_id))
+            self.db.execute("""
+                UPDATE turns SET user_text = NULL, assistant_text = NULL, batch_id = NULL,
+                    received_at = ? WHERE batch_id = ?
+                """, (int(time.time()), batch_id))
+            self.db.execute("DELETE FROM batches WHERE id = ?", (batch_id,))

@@ -676,6 +676,7 @@ async fn serve_http(
             http_routes.clone(),
             startup,
         )
+        .await?
         .layer(middleware::from_fn(diagnostics::log_request)),
         None => Router::new().route("/", get(|| async { StatusCode::NOT_FOUND })),
     }

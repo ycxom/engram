@@ -5,9 +5,8 @@
 
 use anyhow::Result;
 use rusqlite::params;
-use std::sync::Arc;
 
-use super::{Date, FIELDS, Memory, Store};
+use super::{Date, FIELDS, Memory, SearchQuery, Store};
 use crate::embedding::{cosine, decode_vector, encode_vector};
 
 /// 内存缓存的条目上限；超出时整体清空，避免无界增长（删除的记忆只会留下
@@ -40,7 +39,7 @@ impl Store {
             return memory;
         }
         let result = self.embed_text(&memory.content).and_then(|vector| {
-            self.store_vector(memory.id, &vector)?;
+            let version = self.store_vector(memory.id, &vector)?;
             if let Err(error) = self.index_similarity(&memory, &vector) {
                 crate::diagnostics::record(
                     "WARN",
@@ -48,6 +47,7 @@ impl Store {
                     format!("向量已保存，相似关系生成失败：{error}"),
                 );
             }
+            self.remember_vector(memory.id, version, vector);
             Ok(())
         });
         match result {
@@ -80,30 +80,26 @@ impl Store {
         }
     }
 
-    /// 写入（或更新）当前模型下的一条向量并刷新缓存。
-    fn store_vector(&self, memory_id: i64, vector: &[f32]) -> std::result::Result<(), String> {
-        let model = &self.settings.vector.model;
+    /// 写入当前模型下的一条向量，直接返回数据库记录的版本。
+    fn store_vector(&self, memory_id: i64, vector: &[f32]) -> std::result::Result<i64, String> {
         self.db
-            .execute(
+            .query_row(
                 "INSERT INTO memory_vectors (memory_id, model, dimensions, vector, updated_at)
                  VALUES (?1, ?2, ?3, ?4, unixepoch())
                  ON CONFLICT(memory_id, model) DO UPDATE SET
                      dimensions = excluded.dimensions,
                      vector = excluded.vector,
-                     updated_at = excluded.updated_at",
-                params![memory_id, model, vector.len() as i64, encode_vector(vector)],
-            )
-            .map_err(|error| format!("store vector: {error}"))?;
-        let version: i64 = self
-            .db
-            .query_row(
-                "SELECT updated_at FROM memory_vectors WHERE memory_id = ?1 AND model = ?2",
-                params![memory_id, model],
+                     updated_at = excluded.updated_at
+                 RETURNING updated_at",
+                params![
+                    memory_id,
+                    self.settings.vector.model,
+                    vector.len() as i64,
+                    encode_vector(vector)
+                ],
                 |row| row.get(0),
             )
-            .map_err(|error| format!("read vector version: {error}"))?;
-        self.remember_vector(model, memory_id, version, &Arc::new(vector.to_vec()));
-        Ok(())
+            .map_err(|error| format!("store vector: {error}"))
     }
 
     /// 删除一条记忆的向量（`all_models` 为真时删除所有模型，否则只删当前模型）。
@@ -124,10 +120,7 @@ impl Store {
             )
         };
         outcome.map_err(|error| format!("delete vector: {error}"))?;
-        let current = self.settings.vector.model.as_str();
-        self.vector_cache.borrow_mut().retain(|(model, id), _| {
-            *id != memory_id || (!all_models && model.as_str() != current)
-        });
+        self.vector_cache.borrow_mut().remove(&memory_id);
         Ok(())
     }
 
@@ -154,34 +147,37 @@ impl Store {
     ///
     /// 分三步，避免把整表向量 BLOB 卷进 SQLite 排序临时表（2048×384 的向量
     /// 若参与 ORDER BY，sorter 会先物化 3MB 以上数据）：
-    /// 1. 只取候选 `(id, updated_at)` 小键，在 Rust 里排序并截断到 candidate_limit；
+    /// 1. 只取候选 `(id, updated_at)` 小键，在 Rust 里选出最新的 candidate_limit 条；
     /// 2. 缓存命中直接复用，未命中才按块取 BLOB 解码（updated_at 作版本号）；
     /// 3. 只为 top_k 取正文与索引，供融合阶段计算覆盖度。
     pub(super) fn vector_route(
         &self,
         namespace: &str,
         kind: Option<&str>,
-        query: &str,
-        options: super::SearchOptions,
+        query: &SearchQuery<'_>,
     ) -> Result<VectorRoute> {
         if self.embedder.is_none() {
             return Ok(VectorRoute::Unavailable);
         }
-        let query_vector = match self.embed_text(query) {
-            Ok(vector) => vector,
-            Err(error) => {
-                crate::diagnostics::record(
-                    "WARN",
-                    "向量召回",
-                    format!(
-                        "已使用全文检索：{}",
-                        crate::diagnostics::provider_error(&error.to_string())
-                    ),
-                );
-                return Ok(VectorRoute::Unavailable);
-            }
+        // 失败也只处理一次，避免同一联合查询连续等待两次服务超时。
+        let Some(query_vector) = query.embedding.get_or_init(|| {
+            self.embed_text(query.text)
+                .inspect_err(|error| {
+                    crate::diagnostics::record(
+                        "WARN",
+                        "向量召回",
+                        format!(
+                            "已使用全文检索：{}",
+                            crate::diagnostics::provider_error(error)
+                        ),
+                    );
+                })
+                .ok()
+        }) else {
+            return Ok(VectorRoute::Unavailable);
         };
-        let model = self.settings.vector.model.clone();
+        let options = query.options;
+        let model = &self.settings.vector.model;
         let now: i64 = self
             .db
             .query_row("SELECT unixepoch()", [], |row| row.get(0))?;
@@ -193,7 +189,7 @@ impl Store {
         );
         let mut statement = self
             .db
-            .prepare(&sql)
+            .prepare_cached(&sql)
             .map_err(|error| anyhow::anyhow!("prepare vector candidates: {error}"))?;
         let mut rows = statement
             .query(params![
@@ -203,32 +199,41 @@ impl Store {
                 options.as_of.as_ref().map(Date::as_str)
             ])
             .map_err(|error| anyhow::anyhow!("query vector candidates: {error}"))?;
-        let mut ordered = Vec::new();
+        let mut keys = Vec::new();
         while let Some(row) = rows
             .next()
             .map_err(|error| anyhow::anyhow!("step vector candidates: {error}"))?
         {
-            ordered.push((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?));
+            keys.push((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?));
         }
         drop(rows);
         drop(statement);
-        // 等价于原来的 ORDER BY updated_at DESC, id DESC LIMIT candidate_limit，
-        // 但排序发生在 Rust 侧，SQLite 不再把候选键写进临时表。
-        ordered.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
-        ordered.truncate(self.settings.vector.candidate_limit as usize);
-        if ordered.is_empty() {
+        // 这里只需要候选集合。版本相同时优先较大的 ID，最终顺序由余弦和 ID 决定。
+        let limit = self.settings.vector.candidate_limit as usize;
+        if keys.len() > limit {
+            keys.select_nth_unstable_by(limit, |a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+            keys.truncate(limit);
+        }
+        if keys.is_empty() {
             return Ok(VectorRoute::Ranked(Vec::new()));
         }
-        // 第二步：缓存命中直接用，未命中才按块取 BLOB 并解码。
-        let mut vectors: std::collections::HashMap<i64, Arc<Vec<f32>>> =
-            std::collections::HashMap::with_capacity(ordered.len());
+        // 一次遍历就地打分，只保留分数和未命中的 ID，不为每个请求再建整批向量的映射表。
+        let mut ranked = Vec::with_capacity(keys.len());
+        let mut score = |memory_id, vector: &[f32]| {
+            let similarity = cosine(query_vector, vector);
+            if similarity < self.settings.vector.min_cosine as f32 {
+                return;
+            }
+            ranked.push((memory_id, similarity));
+        };
         let mut missing = Vec::new();
-        for &(memory_id, version) in &ordered {
-            match self.cached_vector(&model, memory_id, version) {
-                Some(vector) => {
-                    vectors.insert(memory_id, vector);
+        {
+            let cache = self.vector_cache.borrow();
+            for (memory_id, version) in keys {
+                match cache.get(&memory_id) {
+                    Some((cached, vector)) if *cached == version => score(memory_id, vector),
+                    _ => missing.push(memory_id),
                 }
-                None => missing.push(memory_id),
             }
         }
         for chunk in missing.chunks(FETCH_CHUNK) {
@@ -238,9 +243,9 @@ impl Store {
             );
             let mut statement = self
                 .db
-                .prepare(&sql)
+                .prepare_cached(&sql)
                 .map_err(|error| anyhow::anyhow!("prepare vector cache fill: {error}"))?;
-            let parameters = std::iter::once(&model as &dyn rusqlite::ToSql).chain(
+            let parameters = std::iter::once(model as &dyn rusqlite::ToSql).chain(
                 chunk
                     .iter()
                     .map(|memory_id| memory_id as &dyn rusqlite::ToSql),
@@ -254,25 +259,19 @@ impl Store {
             {
                 let memory_id: i64 = row.get(0)?;
                 let version: i64 = row.get(1)?;
-                let raw: Vec<u8> = row.get(2)?;
-                let vector = Arc::new(decode_vector(&raw));
-                self.remember_vector(&model, memory_id, version, &vector);
-                vectors.insert(memory_id, vector);
+                let vector = decode_vector(row.get_ref(2)?.as_blob()?);
+                score(memory_id, &vector);
+                self.remember_vector(memory_id, version, vector);
             }
         }
-        let mut ranked = Vec::with_capacity(ordered.len());
-        for &(memory_id, _) in &ordered {
-            let Some(vector) = vectors.get(&memory_id) else {
-                continue;
-            };
-            let similarity = cosine(&query_vector, vector);
-            if similarity < self.settings.vector.min_cosine as f32 {
-                continue;
-            }
-            ranked.push((memory_id, similarity));
+        let top_k = self.settings.vector.top_k as usize;
+        let by_similarity =
+            |a: &(i64, f32), b: &(i64, f32)| b.1.total_cmp(&a.1).then_with(|| b.0.cmp(&a.0));
+        if ranked.len() > top_k {
+            ranked.select_nth_unstable_by(top_k, by_similarity);
+            ranked.truncate(top_k);
         }
-        ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
-        ranked.truncate(self.settings.vector.top_k as usize);
+        ranked.sort_unstable_by(by_similarity);
         // 第三步只为 top_k 取记忆正文与索引，避免把 5000 条正文都读出来。
         let mut loaded: std::collections::HashMap<i64, (Memory, String, String)> =
             std::collections::HashMap::with_capacity(ranked.len());
@@ -283,7 +282,7 @@ impl Store {
             );
             let mut statement = self
                 .db
-                .prepare(&sql)
+                .prepare_cached(&sql)
                 .map_err(|error| anyhow::anyhow!("prepare vector memories: {error}"))?;
             let parameters = chunk.iter().map(|entry| &entry.0 as &dyn rusqlite::ToSql);
             let mut rows = statement
@@ -312,19 +311,12 @@ impl Store {
         Ok(VectorRoute::Ranked(candidates))
     }
 
-    /// 取缓存的向量；版本（updated_at 秒）不一致视为过期，重新解码。
-    fn cached_vector(&self, model: &str, memory_id: i64, version: i64) -> Option<Arc<Vec<f32>>> {
-        let cache = self.vector_cache.borrow();
-        let (cached_version, vector) = cache.get(&(model.to_owned(), memory_id))?;
-        (*cached_version == version).then(|| Arc::clone(vector))
-    }
-
     /// 记入内存缓存；超过上限时整体清空，避免无界增长。
-    fn remember_vector(&self, model: &str, memory_id: i64, version: i64, vector: &Arc<Vec<f32>>) {
+    fn remember_vector(&self, memory_id: i64, version: i64, vector: Vec<f32>) {
         let mut cache = self.vector_cache.borrow_mut();
         if cache.len() >= CACHE_LIMIT {
             cache.clear();
         }
-        cache.insert((model.to_owned(), memory_id), (version, Arc::clone(vector)));
+        cache.insert(memory_id, (version, vector));
     }
 }

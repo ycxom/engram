@@ -292,17 +292,17 @@ mod tests {
             let summaries =
                 store.search_in_mode("channel", "小林", Some("summary"), 1, 100, options)?;
             assert_eq!(summaries.hits.first().map(|h| h.memory.id()), expected);
-            let sources = store.search_sources("channel", None, "roster", 1, 100, options)?;
+            let query = crate::store::SearchQuery::new("roster", options);
+            let sources = store.search_sources("channel", None, &query, 1, 100)?;
             assert_eq!(sources.hits.first().map(|h| h.memory_id), expected);
             let summaries =
                 store.search_in_mode("channel", "roster", Some("summary"), 1, 100, options)?;
             let ranked = serde_json::to_value(store.ranked_memories(
                 "channel",
-                "roster",
+                &query,
                 &summaries,
                 (1, 100),
                 1,
-                options,
             )?)?;
             assert_eq!(
                 ranked.get(0).and_then(|r| r["memory_id"].as_i64()),

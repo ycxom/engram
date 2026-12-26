@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use anyhow::{Result, ensure};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, Transaction, params};
 use serde_json::{Value, json};
 
 use super::{Store, normalized_content};
@@ -47,8 +47,15 @@ impl Edge {
 }
 
 impl Store {
+    #[cfg(test)]
     pub(crate) fn graph_view(&self, q: &str, kind: Option<&str>, limit: usize) -> Result<Value> {
-        self.graph_in(self.namespace(), q, kind, limit)
+        self.graph_in(
+            self.db.unchecked_transaction()?,
+            self.namespace(),
+            q,
+            kind,
+            limit,
+        )
     }
 
     pub(crate) fn admin_graph(
@@ -59,11 +66,12 @@ impl Store {
         limit: usize,
     ) -> Result<Value> {
         let (low, high) = super::namespace_bounds(self.namespace())?;
+        let tx = self.db.unchecked_transaction()?;
         let mut stmt=self.db.prepare("SELECT a.node_id,a.namespace,n.label FROM actors a JOIN graph_nodes n ON n.id=a.node_id
             WHERE CAST(a.namespace AS BLOB)>=?1 AND CAST(a.namespace AS BLOB)<?2 ORDER BY n.label,a.node_id")?;
         let mut rows = stmt.query(params![low, high])?;
         let mut scopes = Vec::new();
-        let mut selected = None;
+        let mut selected = actor.is_none().then(|| self.namespace().to_owned());
         while let Some(row) = rows.next()? {
             let id: i64 = row.get(0)?;
             let ns = row.get_ref(1)?.as_str()?;
@@ -84,8 +92,7 @@ impl Store {
             scopes.push(json!({"id":id,"label":row.get::<_,String>(2)?,"adapter":adapter,"conversation":conversation,"persona":persona,"sender":sender}));
         }
         let mut graph = match selected {
-            Some(ns) => self.graph_in(&ns, q, kind, limit)?,
-            None if actor.is_none() => self.graph_view(q, kind, limit)?,
+            Some(ns) => self.graph_in(tx, &ns, q, kind, limit)?,
             None => json!({"nodes":[],"edges":[],"total_nodes":0,"total_edges":0}),
         };
         graph["actor_scopes"] = Value::Array(scopes);
@@ -94,6 +101,7 @@ impl Store {
 
     fn graph_in(
         &self,
+        tx: Transaction<'_>,
         namespace: &str,
         q: &str,
         kind: Option<&str>,
@@ -101,7 +109,6 @@ impl Store {
     ) -> Result<Value> {
         ensure!((1..=2000).contains(&limit), "limit must be 1–2000");
         let kind = kind.map(str::trim).filter(|s| !s.is_empty());
-        let tx = self.db.unchecked_transaction()?;
         let raw = q.trim();
         let q = normalized_content(raw);
         let mut nodes = self.graph_nodes(namespace, &q, raw)?;

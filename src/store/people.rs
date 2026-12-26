@@ -117,6 +117,7 @@ impl Store {
         let base = self.namespace();
         let (low, high) = namespace_bounds(base)?;
         let active = self.typed_active_on("m", "NULL", false);
+        // 先枚举人物，再按主键核实节点和有效证据，避免对每个话题和记忆节点都检查边。
         let mut stmt = self.db.prepare(&format!(
             "SELECT n.id,CASE WHEN ?4 THEN n.namespace ELSE '' END,CASE WHEN NOT ?4 THEN '' WHEN a.node_id IS NULL THEN n.label ELSE coalesce((
                  SELECT l.label FROM actor_labels l JOIN graph_edges e ON e.id=l.edge_id
@@ -127,12 +128,12 @@ impl Store {
                     CASE WHEN ?4 THEN EXISTS(SELECT 1 FROM actor_labels l JOIN graph_edges e ON e.id=l.edge_id
                       JOIN memories m ON m.id=e.memory_id AND m.revision=e.revision
                       WHERE l.node_id=n.id AND l.is_alias AND (e.expires_at IS NULL OR e.expires_at>unixepoch()) AND {active}) ELSE 0 END
-             FROM person_tokens t JOIN graph_nodes n ON n.id=t.node_id
+             FROM person_tokens t CROSS JOIN graph_nodes n ON n.id=t.node_id
              LEFT JOIN actors a ON a.node_id=n.id LEFT JOIN person_links p ON p.node_id=n.id
              WHERE (n.namespace=?1 OR (CAST(n.namespace AS BLOB)>=?2 AND CAST(n.namespace AS BLOB)<?3))
              AND EXISTS(SELECT 1 FROM graph_edges e JOIN memories m ON m.id=e.memory_id AND m.revision=e.revision
                  WHERE (e.source_id=n.id OR e.target_id=n.id) AND (e.expires_at IS NULL OR e.expires_at>unixepoch()) AND {active})
-             ORDER BY n.id"))?;
+             ORDER BY t.node_id"))?;
         let mut rows = stmt.query(params![base, low, high, display])?;
         let mut nodes = Vec::new();
         let mut graph = BTreeMap::<String, Vec<String>>::new();

@@ -39,6 +39,7 @@ const LOGIN_PAGE: &str = include_str!("login.html");
 #[derive(Clone)]
 struct AdminState {
     service: MemoryTools,
+    reader: Option<Arc<tokio::sync::Mutex<Store>>>,
     config_path: Arc<PathBuf>,
     config_write: Arc<Mutex<()>>,
     sessions: Arc<Sessions>,
@@ -47,15 +48,41 @@ struct AdminState {
     diagnostic_slot: Arc<tokio::sync::Semaphore>,
 }
 
-pub fn routes(
+impl AdminState {
+    /// 图谱、人物和统计等共用一个只读连接，排队等待时不占用阻塞线程或机器人服务的锁。
+    async fn report<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&Store) -> anyhow::Result<T> + Send + 'static,
+    ) -> anyhow::Result<T> {
+        let Some(reader) = &self.reader else {
+            return self.service.run_store(operation).await;
+        };
+        let mut reader = reader.clone().lock_owned().await;
+        let settings = self.service.settings();
+        tokio::task::spawn_blocking(move || {
+            if reader.settings() != settings.as_ref() {
+                reader.apply_settings((*settings).clone());
+            }
+            operation(&reader)
+        })
+        .await?
+    }
+}
+
+pub async fn routes(
     service: MemoryTools,
     config_path: PathBuf,
     login_config: AdminLogin,
     http: Arc<HttpRoutes>,
     startup: StartupConfig,
-) -> Router {
+) -> anyhow::Result<Router> {
+    let reader = service
+        .run_store(Store::open_report_reader)
+        .await?
+        .map(|store| Arc::new(tokio::sync::Mutex::new(store)));
     let state = AdminState {
         service,
+        reader,
         config_path: Arc::new(config_path),
         config_write: Arc::new(Mutex::new(())),
         sessions: Arc::new(Sessions::new(login_config)),
@@ -102,13 +129,13 @@ pub fn routes(
             state.clone(),
             require_session,
         ));
-    Router::new()
+    Ok(Router::new()
         .route("/", get(page))
         .route("/login", post(login).layer(DefaultBodyLimit::max(8192)))
         .route("/logout", post(logout))
         .merge(api)
         .layer(middleware::from_fn_with_state(state.clone(), guard_browser))
-        .with_state(state)
+        .with_state(state))
 }
 
 async fn page(State(state): State<AdminState>, headers: HeaderMap) -> Html<&'static str> {
@@ -298,7 +325,7 @@ struct MemoryView {
 }
 
 async fn stats(State(state): State<AdminState>) -> Result<Json<Stats>, ApiError> {
-    Ok(Json(state.service.run_store(Store::stats).await?))
+    Ok(Json(state.report(Store::stats).await?))
 }
 
 async fn list(
@@ -306,10 +333,7 @@ async fn list(
     Query(args): Query<ListArgs>,
 ) -> Result<Response, ApiError> {
     let kind = validated_kind(args.kind)?;
-    let list_limit = state
-        .service
-        .run_store(|store| Ok(store.settings().limits.list_limit as usize))
-        .await?;
+    let list_limit = state.service.settings().limits.list_limit as usize;
     if args.page.is_some() || args.page_size.is_some() {
         require(
             args.before_id.is_none(),
@@ -317,8 +341,7 @@ async fn list(
         )?;
         let (page, size) = pagination(args.page, args.page_size.or(args.limit))?;
         let result = state
-            .service
-            .run_store(move |store| {
+            .report(move |store| {
                 store.list_page(
                     page,
                     size.min(list_limit),
@@ -340,8 +363,7 @@ async fn list(
     )?;
     Ok(Json(
         state
-            .service
-            .run_store(move |store| {
+            .report(move |store| {
                 store.list_filtered(
                     limit,
                     args.before_id,
@@ -365,10 +387,7 @@ async fn create(
         kind_allowed(&args.kind),
         "kind must be one of fact, summary, message",
     )?;
-    let content_chars = state
-        .service
-        .run_store(|store| Ok(store.settings().limits.content_chars))
-        .await?;
+    let content_chars = state.service.settings().limits.content_chars;
     require(
         !args.content.trim().is_empty() && args.content.chars().count() <= content_chars,
         "content must contain 1–configured limit characters",
@@ -425,10 +444,7 @@ async fn update(
 ) -> Result<Json<Memory>, ApiError> {
     let args = body?;
     require(id > 0, "id must be positive")?;
-    let content_chars = state
-        .service
-        .run_store(|store| Ok(store.settings().limits.content_chars))
-        .await?;
+    let content_chars = state.service.settings().limits.content_chars;
     require(
         !args.content.trim().is_empty() && args.content.chars().count() <= content_chars,
         "content must contain 1–configured limit characters",
@@ -616,10 +632,7 @@ async fn search(
     Query(args): Query<SearchArgs>,
 ) -> Result<Json<SearchResult>, ApiError> {
     let kind = validated_kind(args.kind)?;
-    let limits = state
-        .service
-        .run_store(|store| Ok(store.settings().limits.clone()))
-        .await?;
+    let limits = state.service.settings().limits.clone();
     require(
         !args.q.trim().is_empty() && args.q.chars().count() <= limits.query_chars,
         "q must contain 1–configured limit characters",
@@ -722,8 +735,7 @@ async fn graph(
     )?;
     Ok(Json(
         state
-            .service
-            .run_store(move |store| {
+            .report(move |store| {
                 store.admin_graph(args.actor, q.trim(), args.kind.as_deref(), limit)
             })
             .await?,
@@ -739,8 +751,7 @@ async fn nebula(
     require((1..=4000).contains(&limit), "limit must be 1–4000")?;
     Ok(Json(
         state
-            .service
-            .run_store(move |store| store.nebula_graph(kind.as_deref(), limit))
+            .report(move |store| store.nebula_graph(kind.as_deref(), limit))
             .await?,
     ))
 }
@@ -798,7 +809,7 @@ async fn history_sources(State(state): State<AdminState>) -> Result<Json<Vec<Str
 }
 
 async fn people(State(state): State<AdminState>) -> Result<Json<Value>, ApiError> {
-    Ok(Json(state.service.run_store(Store::people_list).await?))
+    Ok(Json(state.report(Store::people_list).await?))
 }
 
 #[derive(Deserialize)]
@@ -1233,6 +1244,7 @@ mod tests {
             .expect("create HTTP router");
         AdminState {
             service,
+            reader: None,
             config_path: Arc::new(config_path),
             config_write: Arc::new(Mutex::new(())),
             sessions: Arc::new(Sessions::new(
@@ -1318,7 +1330,10 @@ mod tests {
             .expect("save accounts");
         let saved = read_config(&state.config_path).unwrap();
         assert_eq!(saved["http"]["adapter_tokens"], json!([entry]));
-        assert_eq!(saved["settings"]["social"]["bindings"][0]["client"], "client");
+        assert_eq!(
+            saved["settings"]["social"]["bindings"][0]["client"],
+            "client"
+        );
     }
 
     #[tokio::test]

@@ -18,6 +18,8 @@ impl Store {
     /// 与详情一样仅展示当前命名空间。优先保留重要度与强化次数高的记忆。
     pub fn nebula_graph(&self, kind: Option<&str>, limit: usize) -> Result<NebulaGraph> {
         ensure!((1..=NODE_LIMIT).contains(&limit), "limit must be 1–4000");
+        // 保证节点、边和投影向量来自同一版记忆。
+        let _snapshot = self.db.unchecked_transaction()?;
         let mut statement = self.db.prepare(
             "SELECT id, kind, content, importance * (1 + reinforcement) AS weight, mem_type, created_at
              FROM memories WHERE namespace = ?1 AND (?2 IS NULL OR kind = ?2)

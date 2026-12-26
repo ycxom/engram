@@ -202,7 +202,7 @@ pub(super) const ENTITY_MATCHES: &str = "
       JOIN graph_nodes t ON t.id=e.target_id AND t.memory_id=e.memory_id AND t.namespace=n.namespace
     WHERE ?12 IS NOT NULL AND n.memory_id IS NULL
       AND n.id IN (
-          SELECT id FROM graph_nodes WHERE namespace IN (?2,?7) AND memory_id IS NULL
+          SELECT id FROM graph_nodes INDEXED BY graph_entities WHERE namespace IN (?2,?7) AND memory_id IS NULL
            AND label COLLATE NOCASE IN (SELECT value FROM json_each(?12))
            AND node_key NOT GLOB 'actor:*'
           UNION ALL SELECT node_id FROM person_links WHERE normalized_alias IN (SELECT value FROM json_each(?12))
@@ -391,11 +391,10 @@ mod tests {
                     all_history_sources: false,
                     linked_scope: link,
                 },
-                "请问Nori的计划",
+                &SearchQuery::new("请问Nori的计划", SearchOptions::default()),
                 Some("summary"),
                 10,
                 100,
-                SearchOptions::default(),
             )
         };
         assert!(recall("Other", None)?.hits.is_empty());

@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     settings::{AccountsSettings, Settings},
     store::{
-        BatchRemoval, MemType, MemoryInput, MutationError, RankedMemory, SearchResult,
-        SourceSearchResult,
+        BatchRemoval, MemType, MemoryInput, MutationError, RankedMemory, SearchQuery, SearchResult,
+        SearchScope, SourceSearchResult,
         encounters::{Encounter, qq_bot, valid_group, valid_qq},
         valid_key,
     },
@@ -538,32 +538,29 @@ async fn search(
         service
             .run_store(move |store| {
                 let namespace = args.scoped.checked_namespace(store, &access)?;
-                let query = args.scoped.query.trim();
-                let summaries = store.search_in_mode(
-                    &namespace,
-                    query,
+                let query = SearchQuery::new(args.scoped.query.trim(), args.scoped.options);
+                let summaries = store.search_in_scope(
+                    SearchScope::local(&namespace),
+                    &query,
                     Some("summary"),
                     summary_limit,
                     summary_chars,
-                    args.scoped.options,
                 )?;
                 Ok(JointSearchResult {
                     ranked: store.ranked_memories(
                         &namespace,
-                        query,
+                        &query,
                         &summaries,
                         (source_limit, source_chars),
                         summary_limit.max(source_limit),
-                        args.scoped.options,
                     )?,
                     summaries,
                     sources: store.search_sources(
                         &namespace,
                         None,
-                        query,
+                        &query,
                         source_limit,
                         source_chars,
-                        args.scoped.options,
                     )?,
                 })
             })
@@ -640,7 +637,7 @@ async fn recall(
                     (None, None)
                 };
                 let result = store.search_in_scope(
-                    crate::store::SearchScope {
+                    SearchScope {
                         namespace: &namespace,
                         history_sources,
                         all_history_sources: access
@@ -648,11 +645,10 @@ async fn recall(
                             .is_some_and(|Extension(grant)| grant.all),
                         linked_scope: linked_scope.as_deref(),
                     },
-                    args.scoped.query.trim(),
+                    &SearchQuery::new(args.scoped.query.trim(), args.scoped.options),
                     Some("summary"),
                     limit,
                     max_chars,
-                    args.scoped.options,
                 )?;
                 Ok(RecallReply {
                     result,
@@ -685,10 +681,9 @@ async fn search_sources(
                 store.search_sources(
                     &namespace,
                     id,
-                    search.scoped.query.trim(),
+                    &SearchQuery::new(search.scoped.query.trim(), search.scoped.options),
                     limit,
                     max_chars,
-                    search.scoped.options,
                 )
             })
             .await
@@ -1279,6 +1274,61 @@ mod tests {
             qq.namespace("probe", false, &disabled),
             "\0astrbot:[\"probe\",\"qq:1\",\"conv\",\"PPP\",\"qq:10001\"]"
         );
+    }
+
+    #[tokio::test]
+    async fn joint_search_embeds_once_per_request_including_provider_failures() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        struct CountingProvider(AtomicUsize);
+
+        impl crate::embedding::EmbeddingProvider for CountingProvider {
+            fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
+                assert_eq!(texts, ["violet"]);
+                if self.0.fetch_add(1, Ordering::Relaxed) == 0 {
+                    Err("timeout".into())
+                } else {
+                    Ok(vec![vec![1.0, 0.0]])
+                }
+            }
+        }
+
+        let provider = Arc::new(CountingProvider(AtomicUsize::new(0)));
+        let mut settings = Settings::default();
+        settings.vector.enabled = true;
+        settings.vector.embed_on_write = false;
+        let mut store = Store::open_with(Path::new(":memory:"), "probe".into(), settings).unwrap();
+        store.set_providers(Some(provider.clone()), None);
+        let service = MemoryTools::new(store);
+        let (status, fact) = call(
+            &service,
+            "/astrbot/memorize",
+            json!({"scope":memorize_scope(),"content":"violet note"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        for (text, calls) in [("!!!", 0), ("violet", 1), ("violet", 2)] {
+            let (status, found) = call(
+                &service,
+                "/astrbot/search",
+                json!({"scope":memorize_scope(),"query":text}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(provider.0.load(Ordering::Relaxed), calls);
+            assert_eq!(found["summaries"]["vector_used"], calls == 2);
+            if calls == 0 {
+                assert_eq!(found["ranked"], json!([]));
+            } else {
+                assert_eq!(found["ranked"][0]["memory_id"], fact["id"]);
+            }
+            if calls == 1 {
+                assert_eq!(found["summaries"]["degraded"], "embedding_unavailable");
+            }
+        }
     }
 
     #[tokio::test]

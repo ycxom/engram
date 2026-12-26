@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use super::{
-    Date, MatchedTerms, SearchOptions, SearchResult, SourceHit, Store, is_identifier_term,
-    query_terms, source_hit,
+    Date, MatchedTerms, SearchQuery, SearchResult, SearchScope, SourceHit, Store,
+    is_identifier_term, source_hit,
 };
 use anyhow::Result;
 use rusqlite::params;
@@ -30,13 +30,13 @@ impl Store {
     pub fn ranked_memories(
         &self,
         namespace: &str,
-        query: &str,
+        query: &SearchQuery<'_>,
         summaries: &SearchResult,
         (source_limit, source_chars): (usize, usize),
         limit: usize,
-        options: SearchOptions,
     ) -> Result<Vec<RankedMemory>> {
-        let terms = query_terms(query, options.strict);
+        let terms = &query.terms;
+        let options = query.options;
         if terms.is_empty() {
             return Ok(Vec::new());
         }
@@ -64,13 +64,12 @@ impl Store {
         // 主动写入的 fact 没有摘要与消息来源。若不为它单独取一路，
         // /astrbot/memorize 写入的事实永远无法出现在联合搜索里；
         // 该分支与既有两路同样用 RRF 倒数排名融合，不改变既有排序。
-        let facts = self.search_in_mode(
-            namespace,
+        let facts = self.search_in_scope(
+            SearchScope::local(namespace),
             query,
             Some("fact"),
             source_limit,
             source_chars,
-            options,
         )?;
         for (index, hit) in facts.hits.iter().enumerate() {
             let memory_id = hit.memory.id();
@@ -141,7 +140,7 @@ impl Store {
                 break;
             }
             let Some(row) = rows.next()? else { break };
-            let source = source_hit(row, &terms, remaining, options.strict)?;
+            let source = source_hit(row, terms, remaining, options.strict)?;
             remaining -= source.snippet.chars().count();
             let group = groups
                 .entry(source.memory_id)
@@ -177,6 +176,7 @@ impl Store {
 mod tests {
     use super::*;
     use crate::astrbot::SourceMessage;
+    use crate::store::SearchOptions;
     use std::path::Path;
 
     #[test]
@@ -205,11 +205,10 @@ mod tests {
                 }
             }),
         );
-        let options = SearchOptions::default();
-        let summaries = store.search_in_mode("test", "violet note", None, 4, 200, options)?;
-        let sources = store.search_sources("test", None, "violet note", 4, 200, options)?;
-        let ranked =
-            store.ranked_memories("test", "violet note", &summaries, (4, 200), 4, options)?;
+        let query = SearchQuery::new("violet note", SearchOptions::default());
+        let summaries = store.search_in_scope(SearchScope::local("test"), &query, None, 4, 200)?;
+        let sources = store.search_sources("test", None, &query, 4, 200)?;
+        let ranked = store.ranked_memories("test", &query, &summaries, (4, 200), 4)?;
         assert_eq!(summaries.hits.len(), 3);
         assert_eq!(sources.hits.len(), 3);
         assert_eq!(ranked.len(), 3);
@@ -242,14 +241,14 @@ mod tests {
             strict: true,
             ..Default::default()
         };
-        let query = "ＡＭＢＥＲ violet amber";
-        let summaries = store.search_in_mode("test", query, None, 8, 200, opts)?;
+        let query = SearchQuery::new("ＡＭＢＥＲ violet amber", opts);
+        let summaries = store.search_in_scope(SearchScope::local("test"), &query, None, 8, 200)?;
         assert!(summaries.hits.is_empty());
-        let sources = store.search_sources("test", None, query, 1, 1, opts)?;
+        let sources = store.search_sources("test", None, &query, 1, 1)?;
         assert_eq!(sources.hits.len(), 1);
         assert_eq!(sources.hits[0].memory_id, valid);
         assert_eq!(sources.hits[0].matched_terms["source"], ["amber", "violet"]);
-        let ranked = store.ranked_memories("test", query, &summaries, (1, 1), 1, opts)?;
+        let ranked = store.ranked_memories("test", &query, &summaries, (1, 1), 1)?;
         assert_eq!(ranked.len(), 1);
         assert_eq!(
             ranked[0].source.as_ref().unwrap().source_seq,
@@ -287,16 +286,10 @@ mod tests {
         )?;
         remember("test", "three", "other", &["amber amber amber"])?;
         remember("outside", "one", "amber violet", &["amber violet"])?;
-        let query = "amber amber violet";
-        let summaries = store.search_in("test", query, Some("summary"), 2, 200)?;
-        let ranked = store.ranked_memories(
-            "test",
-            query,
-            &summaries,
-            (2, 200),
-            2,
-            SearchOptions::default(),
-        )?;
+        let query = SearchQuery::new("amber amber violet", SearchOptions::default());
+        let summaries =
+            store.search_in_scope(SearchScope::local("test"), &query, Some("summary"), 2, 200)?;
+        let ranked = store.ranked_memories("test", &query, &summaries, (2, 200), 2)?;
         assert_eq!(
             ranked.iter().map(|hit| hit.memory_id).collect::<Vec<_>>(),
             [both, source_only]
@@ -309,27 +302,20 @@ mod tests {
             .evidence_source("test", both, best.source_seq, None)?
             .unwrap();
         assert_eq!(evidence.messages[0].source.content, "amber violet");
-        let broad = store.ranked_memories(
-            "test",
-            query,
-            &summaries,
-            (8, 200),
-            8,
-            SearchOptions::default(),
-        )?;
+        let broad = store.ranked_memories("test", &query, &summaries, (8, 200), 8)?;
         assert_eq!(broad.len(), 2);
 
         let (ticket, _) = remember("test", "four", "attachment", &["amber fq9k119"])?;
         for (query, expected) in [("amber FQ9K119", Some(ticket)), ("amber FQ9K120", None)] {
-            let summaries = store.search_in("test", query, Some("summary"), 8, 200)?;
-            let ranked = store.ranked_memories(
-                "test",
-                query,
-                &summaries,
-                (8, 200),
+            let query = SearchQuery::new(query, SearchOptions::default());
+            let summaries = store.search_in_scope(
+                SearchScope::local("test"),
+                &query,
+                Some("summary"),
                 8,
-                SearchOptions::default(),
+                200,
             )?;
+            let ranked = store.ranked_memories("test", &query, &summaries, (8, 200), 8)?;
             assert_eq!(
                 ranked.iter().map(|item| item.memory_id).collect::<Vec<_>>(),
                 expected.into_iter().collect::<Vec<_>>()

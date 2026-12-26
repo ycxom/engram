@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     collections::{BTreeMap, HashMap, HashSet},
     path::Path,
     sync::Arc,
@@ -235,11 +235,42 @@ pub struct SearchOptions {
     pub include_expired: bool,
 }
 
+/// 单次请求内的查询输入。摘要、事实和来源共用分词，只有需要向量的分支才触发嵌入。
+/// 不跨请求保留文本或向量，也不缓存候选、授权或排序结果。
+pub(crate) struct SearchQuery<'a> {
+    text: &'a str,
+    options: SearchOptions,
+    terms: Vec<String>,
+    embedding: OnceCell<Option<Vec<f32>>>,
+}
+
+impl<'a> SearchQuery<'a> {
+    pub(crate) fn new(text: &'a str, options: SearchOptions) -> Self {
+        Self {
+            text,
+            options,
+            terms: query_terms(text, options.strict),
+            embedding: OnceCell::new(),
+        }
+    }
+}
+
 pub(crate) struct SearchScope<'a> {
     pub namespace: &'a str,
     pub history_sources: &'a [String],
     pub all_history_sources: bool,
     pub linked_scope: Option<&'a str>,
+}
+
+impl<'a> SearchScope<'a> {
+    pub(crate) fn local(namespace: &'a str) -> Self {
+        Self {
+            namespace,
+            history_sources: &[],
+            all_history_sources: false,
+            linked_scope: None,
+        }
+    }
 }
 
 const IMPORTED_KEY_PATTERN: &str = "livingmemory/*/?*";
@@ -390,30 +421,6 @@ fn namespace_bounds(namespace: &str) -> Result<(Vec<u8>, Vec<u8>)> {
 const ALL_SCOPES: &str =
     "(namespace = ?1 OR (CAST(namespace AS BLOB) >= ?2 AND CAST(namespace AS BLOB) < ?3))";
 
-/// 把按 `kind` 汇总的行摊平成 [`Stats`]；未出现的类型保持 0。
-fn assemble_stats(namespace: String, kinds: Vec<(String, i64, i64)>, batches: i64) -> Stats {
-    let mut stats = Stats {
-        namespace,
-        memories: 0,
-        characters: 0,
-        facts: 0,
-        summaries: 0,
-        messages: 0,
-        batches,
-    };
-    for (kind, count, characters) in kinds {
-        stats.memories += count;
-        stats.characters += characters;
-        match kind.as_str() {
-            "fact" => stats.facts = count,
-            "summary" => stats.summaries = count,
-            "message" => stats.messages = count,
-            _ => {}
-        }
-    }
-    stats
-}
-
 #[derive(Serialize)]
 pub struct Stats {
     pub namespace: String,
@@ -428,8 +435,8 @@ pub struct Stats {
 pub use crate::astrbot::{EvidenceMessage, SourceMessage};
 use crate::settings::Settings;
 
-/// 已解码向量的内存缓存：(model, memory_id) → (updated_at 版本, 向量)。
-type VectorCache = RefCell<HashMap<(String, i64), (i64, Arc<Vec<f32>>)>>;
+/// 只缓存当前模型，切换模型时由 apply_settings 清空。记忆 ID → (更新时间, 向量)。
+type VectorCache = RefCell<HashMap<i64, (i64, Vec<f32>)>>;
 
 pub struct Store {
     db: Connection,
@@ -457,10 +464,26 @@ impl Store {
                 && !namespace.chars().any(char::is_control),
             "namespace must contain 1–128 characters with no surrounding whitespace or control characters"
         );
-        let mut db = Connection::open(path)?;
+        let mut store = Self::from_connection(Connection::open(path)?, namespace, settings)?;
+        store.db.pragma_update(None, "journal_mode", "WAL")?;
+        crate::database::initialize(&mut store.db)?;
+        Ok(store)
+    }
+
+    /// 管理端统计和图谱独立读取 WAL。内存库和临时库没有可供第二个连接打开的文件。
+    pub(crate) fn open_report_reader(&self) -> Result<Option<Self>> {
+        let Some(path) = self.db.path().filter(|p| !p.is_empty()) else {
+            return Ok(None);
+        };
+        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        Self::from_connection(db, self.namespace.clone(), self.settings.clone()).map(Some)
+    }
+
+    fn from_connection(db: Connection, namespace: String, settings: Settings) -> Result<Self> {
         db.busy_timeout(Duration::from_secs(5))?;
-        db.pragma_update(None, "journal_mode", "WAL")?;
-        crate::database::initialize(&mut db)?;
+        // 大库的随机读可复用系统文件页。只限制映射的地址范围，物理页由系统按需调入和回收。
+        #[cfg(target_pointer_width = "64")]
+        db.pragma_update(None, "mmap_size", 256 * 1024 * 1024)?;
         Ok(Self {
             db,
             namespace,
@@ -744,12 +767,12 @@ impl Store {
         &self,
         namespace: &str,
         id: Option<i64>,
-        query: &str,
+        query: &SearchQuery<'_>,
         limit: usize,
         max_chars: usize,
-        options: SearchOptions,
     ) -> Result<SourceSearchResult> {
-        let terms = query_terms(query, options.strict);
+        let terms = &query.terms;
+        let options = query.options;
         let mut result = SourceSearchResult {
             hits: Vec::new(),
             used_chars: 0,
@@ -758,7 +781,7 @@ impl Store {
             return Ok(result);
         }
         let active = self.typed_active_on("memories", "?5", options.include_expired);
-        let mut statement = self.db.prepare(&format!(
+        let mut statement = self.db.prepare_cached(&format!(
             "SELECT batch.memory_id, source.seq, source.batch_id, source.message_id,
                     source.role, source.content
              FROM astrbot_source_fts
@@ -772,19 +795,19 @@ impl Store {
              ORDER BY bm25(astrbot_source_fts), source.seq DESC LIMIT ?4",
         ))?;
         let mut rows = statement.query(params![
-            fts_expression(&terms, options.strict),
+            fts_expression(terms, options.strict),
             namespace,
             id,
             limit as i64,
             options.as_of.as_ref().map(Date::as_str),
             options
                 .strict
-                .then(|| serde_json::to_string(&terms))
+                .then(|| serde_json::to_string(terms))
                 .transpose()?
         ])?;
         while result.used_chars < max_chars {
             let Some(row) = rows.next()? else { break };
-            let hit = source_hit(row, &terms, max_chars - result.used_chars, options.strict)?;
+            let hit = source_hit(row, terms, max_chars - result.used_chars, options.strict)?;
             result.used_chars += hit.snippet.chars().count();
             result.hits.push(hit);
         }
@@ -920,6 +943,8 @@ impl Store {
         include_expired: bool,
     ) -> Result<MemoryPage> {
         let offset = page_offset(page, page_size)?;
+        // 独立读连接上，总数和本页内容必须取自同一快照。
+        let _snapshot = self.db.unchecked_transaction()?;
         let visible = self.hide_expired_planned("memories", "NULL", include_expired);
         let filter = format!(
             "FROM memories WHERE namespace = ?1 AND (?2 IS NULL OR kind = ?2) AND ({visible})"
@@ -1498,29 +1523,40 @@ impl Store {
 
     /// 指定命名空间的记忆统计；`/astrbot/stats` 用它给调用方上报作用域内的规模。
     pub fn stats_in(&self, namespace: &str) -> Result<Stats> {
-        let kinds = self.kind_totals("namespace = ?1", params![namespace])?;
-        // 批次始终挂在作用域命名空间下，因此按前缀区间统计，与前置版本口径一致。
-        let (low, high) = namespace_bounds(namespace)?;
-        let batches = self.db.query_row(
-            "SELECT count(*) FROM astrbot_batches
-             WHERE CAST(namespace AS BLOB) >= ?1 AND CAST(namespace AS BLOB) < ?2",
-            params![low, high],
-            |row| row.get(0),
-        )?;
-        Ok(assemble_stats(namespace.to_owned(), kinds, batches))
+        self.stats_for(namespace, "namespace = ?1")
     }
 
     /// 本实例全部记忆的合计统计：基础命名空间本身加上它名下的全部 AstrBot 作用域。
     pub fn stats_all(&self) -> Result<Stats> {
-        let (low, high) = self.astrbot_bounds()?;
-        let kinds = self.kind_totals(ALL_SCOPES, params![self.namespace, low, high])?;
-        let batches = self.db.query_row(
-            "SELECT count(*) FROM astrbot_batches
-             WHERE CAST(namespace AS BLOB) >= ?1 AND CAST(namespace AS BLOB) < ?2",
-            params![low, high],
-            |row| row.get(0),
-        )?;
-        Ok(assemble_stats(self.namespace.clone(), kinds, batches))
+        self.stats_for(self.namespace(), ALL_SCOPES)
+    }
+
+    fn stats_for(&self, namespace: &str, filter: &str) -> Result<Stats> {
+        // 一次扫描直接计数，避免 GROUP BY 将所有正文写入临时排序表。
+        // 批次始终挂在作用域命名空间下，按前缀区间统计。
+        let (low, high) = namespace_bounds(namespace)?;
+        let sql = format!(
+            "SELECT count(*), coalesce(sum(length(content)), 0),
+                    count(*) FILTER (WHERE kind = 'fact'),
+                    count(*) FILTER (WHERE kind = 'summary'),
+                    count(*) FILTER (WHERE kind = 'message'),
+                    (SELECT count(*) FROM astrbot_batches
+                     WHERE CAST(namespace AS BLOB) >= ?2 AND CAST(namespace AS BLOB) < ?3)
+             FROM memories WHERE {filter}"
+        );
+        Ok(self
+            .db
+            .query_row(&sql, params![namespace, low, high], |row| {
+                Ok(Stats {
+                    namespace: namespace.to_owned(),
+                    memories: row.get(0)?,
+                    characters: row.get(1)?,
+                    facts: row.get(2)?,
+                    summaries: row.get(3)?,
+                    messages: row.get(4)?,
+                    batches: row.get(5)?,
+                })
+            })?)
     }
 
     /// 指定命名空间内按记忆类型分布的条数（五种类型全部出现，缺省为 0）。
@@ -1532,26 +1568,6 @@ impl Store {
     pub fn mem_type_counts_all(&self) -> Result<Vec<(MemType, i64)>> {
         let (low, high) = self.astrbot_bounds()?;
         self.mem_type_totals(ALL_SCOPES, params![self.namespace, low, high])
-    }
-
-    fn kind_totals(
-        &self,
-        filter: &str,
-        args: impl rusqlite::Params,
-    ) -> Result<Vec<(String, i64, i64)>> {
-        let sql = format!(
-            "SELECT kind, count(*), coalesce(sum(length(content)), 0) FROM memories
-             WHERE {filter} GROUP BY kind"
-        );
-        let mut statement = self.db.prepare(&sql)?;
-        let rows = statement.query_map(args, |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, i64>(2)?,
-            ))
-        })?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     fn mem_type_totals(
@@ -1618,17 +1634,11 @@ impl Store {
         options: SearchOptions,
     ) -> Result<SearchResult> {
         self.search_in_scope(
-            SearchScope {
-                namespace,
-                history_sources: &[],
-                all_history_sources: false,
-                linked_scope: None,
-            },
-            query,
+            SearchScope::local(namespace),
+            &SearchQuery::new(query, options),
             kind,
             limit,
             max_chars,
-            options,
         )
     }
 
@@ -1663,13 +1673,13 @@ impl Store {
             all_history_sources,
             linked_scope,
         }: SearchScope<'_>,
-        query: &str,
+        query: &SearchQuery<'_>,
         kind: Option<&str>,
         limit: usize,
         max_chars: usize,
-        options: SearchOptions,
     ) -> Result<SearchResult> {
-        let terms = query_terms(query, options.strict);
+        let terms = &query.terms;
+        let options = query.options;
         let compact = options.compact;
         let mut result = SearchResult {
             hits: Vec::new(),
@@ -1686,7 +1696,7 @@ impl Store {
             .iter()
             .filter(|term| options.strict || is_identifier_term(term))
             .collect();
-        let mut expression = format!("({})", fts_expression(&terms, options.strict));
+        let mut expression = format!("({})", fts_expression(terms, options.strict));
         if !options.strict {
             for term in &identifiers {
                 expression.push_str(&format!(" AND \"{term}\""));
@@ -1720,10 +1730,12 @@ impl Store {
                                    ' ' || identifier.value || ' ') = 0))"
         );
         let labels = (!options.strict && identifiers.is_empty())
-            .then(|| graph::query_labels(query))
+            .then(|| graph::query_labels(query.text))
             .filter(|names| !names.is_empty())
             .map(|names| serde_json::to_string(&names))
             .transpose()?;
+        // CROSS JOIN 固定由命中的证据驱动主键查找。否则 SQLite 可能先遍历权限条件
+        // 涉及的整个空间，再反查 matches，连没有匹配实体的请求也会扫完整个历史库。
         let sql = format!(
             "WITH lexical AS (
                  SELECT {FIELDS}, memories.terms, memories.context_terms, max(0, unixepoch() - last_seen_at), NULL AS strength
@@ -1732,7 +1744,7 @@ impl Store {
                  ORDER BY bm25(memory_fts, 1.0, 2.0), memories.id DESC LIMIT ?4
              ), matches AS ({matches}), by_entity AS (
                  SELECT {FIELDS}, NULL, NULL, max(0, unixepoch()-last_seen_at), strength
-                 FROM matches JOIN memories ON memories.id=evidence AND revision=evidence_version AND namespace=space
+                 FROM matches CROSS JOIN memories ON memories.id=evidence AND revision=evidence_version AND namespace=space
                  WHERE {eligible} ORDER BY strength DESC, importance DESC, id DESC LIMIT min(?4,64)
              ) SELECT * FROM lexical UNION ALL SELECT * FROM by_entity",
             matches = graph::ENTITY_MATCHES.replace("{active_name}", &self.typed_active_on("am", "?6", options.include_expired)),
@@ -1757,6 +1769,7 @@ impl Store {
         ])?;
         let mut candidates = Vec::new();
         let mut graph_hits = Vec::new();
+        let mut matcher = TermMatcher::new(terms);
         while let Some(row) = rows.next()? {
             let memory = Memory::from_row(row)?;
             let age_seconds: f64 = row.get(17)?;
@@ -1764,40 +1777,11 @@ impl Store {
                 graph_hits.push((memory, 0.7 * strength, age_seconds));
                 continue;
             }
-            let body_terms: String = row.get(15)?;
-            let context_terms: String = row.get(16)?;
-            let body: HashSet<_> = body_terms.split_whitespace().collect();
-            let context: HashSet<_> = context_terms.split_whitespace().collect();
-            let mut body_match = false;
-            let mut context_match = false;
-            let mut coverage = 0;
-            let mut matched_terms = MatchedTerms::new();
-            for term in &terms {
-                let in_body = body.contains(term.as_str());
-                let in_context = context.contains(term.as_str());
-                body_match |= in_body;
-                context_match |= in_context;
-                coverage += usize::from(in_body || in_context);
-                if options.strict {
-                    if in_body {
-                        matched_terms
-                            .entry("content")
-                            .or_default()
-                            .push(term.clone());
-                    }
-                    if in_context {
-                        matched_terms
-                            .entry("when_to_read")
-                            .or_default()
-                            .push(term.clone());
-                    }
-                }
-            }
-            let matched_field = match (body_match, context_match) {
-                (true, true) => "both",
-                (_, true) => "when_to_read",
-                _ => "content",
-            };
+            let (coverage, matched_field, matched_terms) = matcher.measure(
+                row.get_ref(15)?.as_str()?,
+                row.get_ref(16)?.as_str()?,
+                options.strict,
+            );
             // FTS5 can match a diacritic variant absent from the literal term sets.
             // Every row returned by MATCH therefore covers at least one query term.
             let coverage = coverage.max(1);
@@ -1825,41 +1809,32 @@ impl Store {
         // Archive recall uses the local index so model latency cannot delay the archive lookup.
         if self.settings.vector.enabled && !historical {
             match self
-                .vector_route(namespace, kind, query, options)
+                .vector_route(namespace, kind, query)
                 .map_err(|error| anyhow::anyhow!("vector route: {error}"))?
             {
                 vector::VectorRoute::Ranked(mut route) => {
                     vector_used = true;
+                    let known: HashSet<_> = candidates.iter().map(|row| row.0.id).collect();
+                    // 严格查询和包含编号的查询都只能重排已通过词法约束的候选。
                     if options.strict || !identifiers.is_empty() {
-                        // 严格查询和包含编号的查询都只能重排已通过词法约束的候选。
-                        let known: HashSet<i64> = candidates.iter().map(|row| row.0.id).collect();
                         route.retain(|candidate| known.contains(&candidate.memory.id));
-                    } else {
-                        let known: HashSet<i64> = candidates.iter().map(|row| row.0.id).collect();
-                        let base = candidates.len();
-                        for (offset, candidate) in route.iter().enumerate() {
-                            if known.contains(&candidate.memory.id) {
-                                continue;
-                            }
-                            let (coverage, body_match, context_match) =
-                                coverage_of(&candidate.terms, &candidate.context_terms, &terms);
-                            let matched_field = match (body_match, context_match) {
-                                (true, true) => "both",
-                                (_, true) => "when_to_read",
-                                _ => "content",
-                            };
-                            candidates.push((
-                                candidate.memory.clone(),
-                                base + offset,
-                                coverage,
-                                candidate.age_seconds,
-                                matched_field,
-                                MatchedTerms::new(),
-                            ));
-                        }
                     }
-                    for (rank, candidate) in route.iter().enumerate() {
+                    let base = candidates.len();
+                    for (rank, candidate) in route.into_iter().enumerate() {
                         vector_ranks.insert(candidate.memory.id, rank);
+                        if known.contains(&candidate.memory.id) {
+                            continue;
+                        }
+                        let (coverage, field, matched_terms) =
+                            matcher.measure(&candidate.terms, &candidate.context_terms, false);
+                        candidates.push((
+                            candidate.memory,
+                            base + rank,
+                            coverage,
+                            candidate.age_seconds,
+                            field,
+                            matched_terms,
+                        ));
                     }
                 }
                 vector::VectorRoute::Unavailable => {
@@ -1976,7 +1951,7 @@ impl Store {
                 .iter()
                 .map(|(memory, ..)| memory.content.clone())
                 .collect::<Vec<_>>();
-            if let Ok(order) = reranker.rerank(query, &docs)
+            if let Ok(order) = reranker.rerank(query.text, &docs)
                 && is_permutation(&order, cap)
             {
                 let mut taken: Vec<Option<_>> = ranked.drain(..cap).map(Some).collect::<Vec<_>>();
@@ -2020,7 +1995,7 @@ impl Store {
                 let excerpt = if width == 0 {
                     String::new()
                 } else {
-                    snippet(source, &terms, width, false)
+                    snippet(source, terms, width, false)
                 };
                 result.used_chars += excerpt.chars().count();
                 result.budget_truncated |= remaining < source_chars.min(120);
@@ -2030,7 +2005,7 @@ impl Store {
                 };
                 (reference, excerpt, Some(source_chars > width))
             } else {
-                let excerpt = snippet(source, &terms, 120, true);
+                let excerpt = snippet(source, terms, 120, true);
                 result.used_chars += chars;
                 (SearchMemory::Full(Box::new(memory)), excerpt, None)
             };
@@ -2088,21 +2063,69 @@ fn evidence_message(row: &Row<'_>) -> rusqlite::Result<EvidenceMessage> {
     })
 }
 
-/// 覆盖度与命中字段：与 FTS 候选循环保持同一判定（正文/阅读时机任一处命中即计）。
-fn coverage_of(body_terms: &str, context_terms: &str, terms: &[String]) -> (usize, bool, bool) {
-    let body: HashSet<_> = body_terms.split_whitespace().collect();
-    let context: HashSet<_> = context_terms.split_whitespace().collect();
-    let mut coverage = 0;
-    let mut body_match = false;
-    let mut context_match = false;
-    for term in terms {
-        let in_body = body.contains(term.as_str());
-        let in_context = context.contains(term.as_str());
-        body_match |= in_body;
-        context_match |= in_context;
-        coverage += usize::from(in_body || in_context);
+/// 只为查询词建一次索引，逐条扫描候选，避免为每段正文和阅读时机分配两套词表。
+struct TermMatcher<'a> {
+    terms: &'a [String],
+    positions: HashMap<&'a str, usize>,
+    matched: Vec<(bool, bool)>,
+}
+
+impl<'a> TermMatcher<'a> {
+    fn new(terms: &'a [String]) -> Self {
+        Self {
+            terms,
+            positions: terms
+                .iter()
+                .enumerate()
+                .map(|(i, t)| (t.as_str(), i))
+                .collect(),
+            matched: vec![(false, false); terms.len()],
+        }
     }
-    (coverage, body_match, context_match)
+
+    fn measure(
+        &mut self,
+        body: &str,
+        context: &str,
+        explain: bool,
+    ) -> (usize, &'static str, MatchedTerms) {
+        self.matched.fill((false, false));
+        for word in body.split_whitespace() {
+            if let Some(&i) = self.positions.get(word) {
+                self.matched[i].0 = true;
+            }
+        }
+        for word in context.split_whitespace() {
+            if let Some(&i) = self.positions.get(word) {
+                self.matched[i].1 = true;
+            }
+        }
+        let mut coverage = 0;
+        let mut body_match = false;
+        let mut context_match = false;
+        let mut details = MatchedTerms::new();
+        // 按原查询顺序解释命中，同一词在两处出现只计一次覆盖度。
+        for (term, &(in_body, in_context)) in self.terms.iter().zip(&self.matched) {
+            coverage += usize::from(in_body || in_context);
+            body_match |= in_body;
+            context_match |= in_context;
+            if explain && in_body {
+                details.entry("content").or_default().push(term.clone());
+            }
+            if explain && in_context {
+                details
+                    .entry("when_to_read")
+                    .or_default()
+                    .push(term.clone());
+            }
+        }
+        let field = match (body_match, context_match) {
+            (true, true) => "both",
+            (_, true) => "when_to_read",
+            _ => "content",
+        };
+        (coverage, field, details)
+    }
 }
 
 /// 精排返回的索引必须是 `0..len` 的置换；否则视为非法返回并保持原序。
@@ -2696,7 +2719,13 @@ mod tests {
         assert_eq!(store.sources(id, None)?.len(), 1);
         assert_eq!(
             store
-                .search_sources(mine, None, "private", 10, 100, SearchOptions::default())?
+                .search_sources(
+                    mine,
+                    None,
+                    &SearchQuery::new("private", SearchOptions::default()),
+                    10,
+                    100
+                )?
                 .hits
                 .len(),
             0
@@ -3129,6 +3158,78 @@ mod tests {
         }
     }
 
+    #[test]
+    fn report_reader_is_read_only_and_sees_commits_between_snapshots() -> Result<()> {
+        let db = TempDatabase::new("report");
+        let writer = Store::open(&db.0, "test".into())?;
+        let reader = writer.open_report_reader()?.unwrap();
+        assert_eq!(reader.namespace(), writer.namespace());
+        assert!(reader.db.is_readonly(rusqlite::MAIN_DB)?);
+        let snapshot = reader.db.unchecked_transaction()?;
+        assert_eq!(reader.stats()?.memories, 0);
+        writer.write("茶🍵", "fact", 0.5)?;
+        writer.write("tea", "message", 0.5)?;
+        writer.remember(
+            "\0astrbot:[\"test\",\"a\",\"c\",\"p\",null]",
+            "b",
+            "note",
+            &[],
+        )?;
+        writer.remember("elsewhere", "x", "hidden", &[])?;
+        assert_eq!(reader.stats()?.memories, 0);
+        snapshot.commit()?;
+        let local = reader.stats()?;
+        assert_eq!((local.memories, local.characters, local.batches), (2, 5, 1));
+        let all = reader.stats_all()?;
+        assert_eq!((all.memories, all.characters, all.batches), (3, 9, 1));
+        assert_eq!((all.facts, all.summaries, all.messages), (1, 1, 1));
+        assert!(
+            Store::open(Path::new(":memory:"), "test".into())?
+                .open_report_reader()?
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn vector_limits_break_ties_by_id_and_cache_respects_model_changes() -> Result<()> {
+        let mut settings = vector_settings("model-a");
+        settings.vector.candidate_limit = 4;
+        settings.vector.top_k = 2;
+        let mut store = Store::open_with(Path::new(":memory:"), "test".into(), settings.clone())?;
+        store.set_providers(Some(Arc::new(FakeEmbedder)), None);
+        let mut ids = Vec::new();
+        for (i, updated) in [3, 3, 2, 2, 2, 1].into_iter().enumerate() {
+            let id = store.write(&format!("单车 {i}"), "fact", 0.5)?.id;
+            store.db.execute(
+                "UPDATE memory_vectors SET updated_at=?1 WHERE memory_id=?2",
+                params![updated, id],
+            )?;
+            ids.push(id);
+        }
+        let ranked = |store: &Store| -> Result<Vec<i64>> {
+            let query = SearchQuery::new("自行车", SearchOptions::default());
+            let vector::VectorRoute::Ranked(hits) = store.vector_route("test", None, &query)?
+            else {
+                panic!("expected vector search");
+            };
+            Ok(hits.iter().map(|hit| hit.memory.id).collect())
+        };
+        // 先选最新四条，等时取大 ID。再按余弦截断，等分也取大 ID。
+        assert_eq!(ranked(&store)?, [ids[4], ids[3]]);
+        assert_eq!(ranked(&store)?, [ids[4], ids[3]]);
+        store.db.execute(
+            "INSERT INTO memory_vectors(memory_id,model,dimensions,vector,updated_at)
+             SELECT memory_id,'model-b',dimensions,?1,updated_at FROM memory_vectors WHERE model='model-a'",
+            params![crate::embedding::encode_vector(&fake_vector("咖啡"))],
+        )?;
+        settings.vector.model = "model-b".into();
+        store.apply_settings(settings);
+        store.set_providers(Some(Arc::new(FakeEmbedder)), None);
+        assert!(ranked(&store)?.is_empty());
+        Ok(())
+    }
+
     /// ① 词面完全不重叠、但语义相近（假向量同义词）的记忆能被向量路由召回。
     #[test]
     fn vector_route_recalls_semantically_similar_memories() -> Result<()> {
@@ -3180,11 +3281,10 @@ mod tests {
                     all_history_sources: false,
                     linked_scope: None,
                 },
-                "单车",
+                &SearchQuery::new("单车", SearchOptions::default()),
                 Some("summary"),
                 8,
                 10_000,
-                SearchOptions::default(),
             )
         };
         assert!(recall(&[])?.hits.is_empty());
@@ -3544,14 +3644,17 @@ mod tests {
             settings.vector.model = "fake".into();
             let mut probe = Store::open_with(&db.0, "test".into(), settings)?;
             probe.set_providers(Some(Arc::new(BigEmbedder)), None);
-            let _ = probe.vector_route("test", None, "主题 3", SearchOptions::default())?;
+            let _ = probe.vector_route(
+                "test",
+                None,
+                &SearchQuery::new("主题 3", SearchOptions::default()),
+            )?;
             let start = Instant::now();
             for round in 0..20 {
                 let _ = probe.vector_route(
                     "test",
                     None,
-                    &format!("主题 {round}"),
-                    SearchOptions::default(),
+                    &SearchQuery::new(&format!("主题 {round}"), SearchOptions::default()),
                 )?;
             }
             println!(

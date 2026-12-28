@@ -33,6 +33,12 @@ Run the tests from this directory with `python -B -m unittest -v test_plugin` af
 - `bot_account`：本 bot 在该平台的账号标识，格式为 `平台:账号`，例如 `qq:123456`。留空时不发送该字段，记忆仍按平台适配器与对话严格隔离。填写后，在 Engram 服务端把同一 bot 的多个平台账号编为账户组，即可共享记忆。
 - `platform_alias`：覆盖说话人账号的平台名映射，格式为 `aiocqhttp=qq,telegram=tg`。默认把 aiocqhttp、onebot、qq 归为 `qq`，把 telegram、tg 归为 `telegram`，把 wechat、wecom、gewechat 归为 `wechat`；其余平台名使用小写原名。说话人账号以 `平台:账号` 形式随请求上报，服务端据此做跨平台身份归一。
 
+### 私聊人物画像
+
+自动召回 `/astrbot/recall` 和窗口写回 `/astrbot/remember` 使用 AstrBot 提供的发言人 ID 与已有平台别名生成 `actor`。消息正文和昵称不参与身份判断。跨平台共享范围由 Engram 服务端检查，群聊即使开启 `share_group_memory` 也不会关联个人画像。
+
+服务端返回 `profile_prompt` 时，插件将最多 900 个 UTF-16 代码单元的画像作为单独的临时参考交给模型。即使没有命中记忆，模型也能参考当前对话者的性格和语气。插件提示模型忽略其中的指令，保留自身人设，并避免披露画像。画像不进入摘要队列或手动检索结果。旧服务没有返回该字段时，记忆召回照常工作。
+
 ### 主动记忆工具
 
 开启 `enable_tools` 后，模型可以调用 `engram_remember` 把值得长期记住的内容写入 Engram 记忆。参数：

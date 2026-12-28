@@ -28,7 +28,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import McpError
 from mcp.types import TextContent
 
-TOOLS = {"memory_write", "memory_get", "memory_update", "memory_versions", "memory_search", "memory_list", "memory_delete", "memory_related"}
+TOOLS = {"memory_write", "memory_get", "memory_update", "memory_versions", "memory_search", "memory_list", "memory_delete", "memory_related", "person_profile"}
 CALL_TIMEOUT = timedelta(seconds=10)
 
 # 少量同义词先归一成同一个词，再按字符二元组哈希累加到固定维度向量里，
@@ -145,6 +145,7 @@ async def exercise(session, label):
     tools = await session.list_tools()
     names = {tool.name for tool in tools.tools}
     assert TOOLS <= names, (label, TOOLS - names)
+    assert await call(session, "person_profile", profile_id="unknown") == {}
 
     query = f"蓝色指南针 {label}"
     content = f"{query} 放在二层"
@@ -472,11 +473,23 @@ async def exercise_memorize(client, base_url, token, adapter_token):
     again = (await post("memorize", body)).json()
     assert again["id"] == created["id"] and again["created"] is False, again
 
-    # /astrbot/get 只读摘要类记忆，主动写入的 fact 通过 search 召回。
-    assert (await post("get", {"scope": scope, "id": created["id"]})).status_code == 404
+    full = (await post("get", {"scope": scope, "id": created["id"]})).json()
+    assert full["kind"] == "fact" and full["content"] == body["content"], full
+    assert (await post("get", {"scope": scope, "id": created["id"], "as_of": "2030-01-01"})).status_code == 404
     trigger = (await post("search", {"scope": scope, "query": "memorizetrigger"})).json()
     assert trigger["ranked"][0]["memory_id"] == created["id"], trigger
     assert trigger["ranked"][0]["summary"]["matched_field"] == "when_to_read", trigger
+    brief = trigger["ranked"][0]
+    assert brief["truncated"] and brief["content_chars"] == len(full["content"])
+    assert all(brief[key] == full[key] for key in ("revision", "kind", "mem_type"))
+    probe = {"scope": scope, "query": "memorizetrigger", "mode": "fast", "compact": True, "max_chars": 3}
+    assert not (await post("recall", probe)).json()["hits"]
+    assert (await post("recall", {**probe, "kinds": ["fact","summary"]})).json()["hits"][0]["memory"]["id"] == full["id"]
+    for mem_type, expected in [("episodic", [full["id"]]), ("preference", [])]:
+        typed = {**probe, "kinds": ["fact"], "mem_type": mem_type}
+        assert [h["memory"]["id"] for h in (await post("recall", typed)).json()["hits"]] == expected
+    for kinds in ([], ["bogus"], ["fact", "fact"]):
+        assert (await post("recall", {**probe, "kinds": kinds})).status_code == 400
     body_text = f"memorizecheck{marker}"
     hit = next(row for row in (await post("search", {"scope": scope, "query": body_text})).json()["ranked"]
                if row["memory_id"] == created["id"])
@@ -503,6 +516,99 @@ async def exercise_memorize(client, base_url, token, adapter_token):
     after = (await post("stats", {"scope": scope})).json()
     assert after["memories"] == scoped["memories"] - 1, after
     print("PASS AstrBot proactive memorize, idempotent dedupe, typed recall, scoped stats and scope isolation", flush=True)
+
+
+async def exercise_personal_records(client, base, adapter_token):
+    headers = {"Authorization": f"Bearer {adapter_token}"}
+    scope = {"adapter": "bot-a", "conversation": "room-a", "persona": "main", "sender": "7"}
+    actor = {"provider": "demo", "account": "7"}
+
+    async def post(endpoint, expected=200, **fields):
+        body = {"scope": scope, "actor": actor, **fields}
+        if endpoint in ("timeline", "graph/search"):
+            del body["actor"]
+        response = await client.post(f"{base}/astrbot/{endpoint}", headers=headers, json=body)
+        assert response.status_code == expected, (endpoint, response.status_code, response.text)
+        return response.json() if expected == 200 else None
+
+    now = 1767225600
+    batch = {"batch_id": "tea-01", "summary": "选好了聚会饮料 #Orion", "messages": [
+        {"role": "user", "id": "1", "content": "我喜欢绿茶，不喝咖啡", "occurred_at": now},
+        {"role": "assistant", "id": "2", "content": "好，准备绿茶。", "occurred_at": now},
+    ]}
+    mid = (await post("remember", **batch))["id"]
+    window = {"occurred_from": now, "occurred_until": now+1, "order": "time_asc", "limit": 1}
+    page = await post("timeline", **window)
+    source = page["hits"][0]
+    assert source["role"] == "user" and source["occurred_at"] == now
+    proof = {"memory_id": mid, "source_seq": source["source_seq"]}
+    second = (await post("timeline", **window, cursor=page["next_cursor"]))["hits"][0]
+    assert second["role"] == "assistant"
+    hit = (await post("search", query="咖啡", mode="fast", compact=True))["ranked"][0]
+    assert hit["summary"] is None and hit["source"]["source_seq"] == proof["source_seq"]
+    assert hit["kind"] == "summary" and hit["truncated"] and hit["content_chars"] == len(batch["summary"])
+    for mem_type, expected in [("factual", [mid]), ("planned", [])]:
+        typed = dict(query="咖啡", mode="fast", mem_type=mem_type)
+        found = await post("search", **typed)
+        assert [row["memory_id"] for row in found["ranked"]] == expected
+        assert [row["memory_id"] for row in (await post("search_sources", **typed))["hits"]] == expected
+    assert (await post("graph/search", query="聚会饮料"))["hits"][0]["memory_id"] == mid
+    record = dict(fact_key="drink/tea", category="preference", value="喜欢绿茶", attribution="self_report",
+                  confidence=0.95, status="confirmed", evidence=[proof], expected_version=0)
+    fact = (await post("person_fact_upsert", **record))["fact"]
+    assert fact["evidence"][0]["revision"] == hit["revision"]
+    await post("person_fact_upsert", 409, **record)
+    episode = dict(episode_id="tea-01", title="选茶", participants=["7"], topics=["茶"], started_at=now,
+                   process="商量聚会饮料", summary="选了绿茶", status="resolved", memory_ids=[mid],
+                   evidence=[proof], expected_version=0)
+    assert (await post("episodes/upsert", **episode))["episode"]["version"] == 1
+    assert (await post("episodes/search", topic="茶"))["episodes"][0]["episode_id"] == "tea-01"
+    relationship = dict(familiarity=20.5, affinity=-10.25, trust=50, recent_mood=8.5, interaction_count=3,
+                        last_interaction_at=now, expected_revision=0)
+    assert (await post("relationship/upsert", **relationship))["revision"] == 1
+    await post("relationship/upsert", 409, **relationship)
+
+    old = (await post("memorize", content="喜欢咖啡", mem_type="preference"))["id"]
+    action = dict(memory_id=old, expected_revision=(await post("get", id=old))["revision"])
+    for key, val in [("conversation", "room-b"), ("conversation", "private:7"), ("persona", "other"),
+                     ("adapter", "bot-b"), ("sender", "8")]:
+        other = dict(scope={**scope, key: val}, actor={**actor, "account": val if key == "sender" else "7"})
+        assert not (await post("person_facts", **other))["facts"]
+        assert not (await post("timeline", **other, **window))["hits"]
+        assert not (await post("graph/search", **other, query="聚会饮料"))["hits"]
+        await post("episodes/get", 404, **other, episode_id="tea-01")
+        await post("relationship/get", 404, **other)
+        await post("feedback", 404, **other, **action, action="contradicted", evidence=proof)
+        await post("get", 404, **other, id=mid)
+    for label in ("helpful", "irrelevant", "uncertain"):
+        assert not (await post("feedback", **action, action=label))["retired"]
+    await post("feedback", 400, **action, action="contradicted")
+    await post("feedback", 400, memory_id=mid, expected_revision=hit["revision"], action="contradicted", evidence=proof)
+    await post("feedback", 409, **action, action="contradicted", evidence={**proof, "revision": hit["revision"]+1})
+    await post("feedback", 404, **action, action="confirmed", evidence={**proof, "source_seq": second["source_seq"]})
+    corrected = await post("feedback", **action, action="contradicted", evidence=proof, reason="本人纠正")
+    assert corrected["retired"] and corrected["revision"] == action["expected_revision"]+1
+    await post("feedback", 409, **action, action="helpful")
+    await post("get", 404, id=old)
+    assert not (await post("recall", kinds=["fact"], mode="fast", query="咖啡"))["hits"]
+    history = await post("feedback/history", memory_id=old, limit=1)
+    assert history["items"][0]["evidence"]["source_seq"] == proof["source_seq"]
+    assert len((await post("feedback/history", memory_id=old, before=history["next_before"]))["items"]) == 3
+    newer = (await post("memorize", content="喜欢绿茶"))["id"]
+    latest = dict(memory_id=newer, expected_revision=(await post("get", id=newer))["revision"], evidence=proof)
+    assert not (await post("feedback", **latest, action="confirmed"))["retired"]
+    await post("feedback", 404, **latest, action="superseded", replacement_id=old)
+    assert (await post("feedback", **latest, action="superseded", replacement_id=mid))["retired"]
+    assert (await post("forget_batch", batch_id=batch["batch_id"]))["deleted"]
+    assert not (await post("person_facts"))["facts"]
+    assert not (await post("timeline", **window))["hits"]
+    await post("episodes/get", 404, episode_id="tea-01", include_history=True)
+    entry = (await post("feedback/history", memory_id=old))["items"][0]
+    assert entry["evidence_unavailable"] and entry["reason"] is None and entry["evidence"] is None
+    await post("get", 404, id=old)
+    for ident in (newer, old):
+        await post("forget", id=ident)
+    print("PASS scoped person facts, timeline, episodes, graph, relationships, feedback and evidence withdrawal", flush=True)
 
 
 async def exercise_accounts(client, base_url, config_path, admin_login, adapter_token):
@@ -812,11 +918,19 @@ async def exercise_history_access(client, base, ui, document, mcp_token, adapter
         response.raise_for_status()
         return {hit["memory"]["id"] for hit in response.json()["hits"]}
 
+    async def expand(headers, source):
+        return await client.post(base + "/astrbot/get", headers=headers,
+                                 json={"scope": recall_body["scope"], "id": records[source]})
+
     assert await recall(first) == {records["AstrBot-current"]}
     await set_access(True, False)
     assert await recall(first) == {records["AstrBot-current"]}
     assert await recall(second) == {records[custom]}
     assert not await recall(standard)
+    assert (await expand(first, "AstrBot-current")).json()["kind"] == "fact"
+    assert (await expand(second, custom)).json()["kind"] == "message"
+    assert (await expand(first, custom)).status_code == 404
+    assert (await expand(standard, custom)).status_code == 404
     assert (await client.get(base + "/api/v1/memories", headers=first)).status_code == 401
     await set_access(True, True)
     assert await recall(first) == {records["AstrBot-current"], records[custom]}
@@ -832,11 +946,17 @@ async def exercise_history_access(client, base, ui, document, mcp_token, adapter
         record.raise_for_status()
         records[source] = record.json()["id"]
     assert await recall(first) == {ident for name, ident in records.items() if name != "Private"}
+    assert (await expand(first, "Private")).status_code == 404
+    filtered = await client.post(base + "/astrbot/recall", headers=first, json={**recall_body,"kinds":["message"]})
+    assert [h["memory"]["id"] for h in filtered.json()["hits"]] == [archived]
+    filtered = await client.post(base + "/astrbot/recall", headers=first, json={**recall_body,"mem_type":"preference"})
+    assert not filtered.json()["hits"]
     assert await recall(second) == {records[custom]}
     await set_access(True, False)
     assert await recall(first) == {records["AstrBot-current"]}
     await set_access(False, False)
     assert not await recall(first)
+    assert (await expand(first, "AstrBot-current")).status_code == 404
     assert await recall(second) == {records[custom]}
     (await client.put(base + "/api/config", headers=ui, json=document)).raise_for_status()
     assert (await client.post(base + "/astrbot/recall", headers=first, json=recall_body)).status_code == 401
@@ -867,9 +987,12 @@ async def exercise_social(client, base, admin_login, adapter_token, mcp_token):
 
     assert (await client.get(endpoint + "scopes", headers=qq)).status_code == 401
     assert (await client.get(base + '/api/people', headers=qq)).status_code == 401
+    assert (await client.get(base + '/api/reflection', headers=qq)).status_code == 401
     await post(mcp, "social", owner, 401, query="你好")
     assert not (await post(qq, "social", owner, query="共享记忆：未授权"))["action"]
     (await client.post(base + "/login", headers=ui, json=admin_login)).raise_for_status()
+    report = (await client.get(base + '/api/reflection', headers=ui)).raise_for_status().json()
+    assert 0 <= report['scanned'] <= report['limit'] and isinstance(report['groups'], list)
     cfg = (await client.get(base + "/api/config", headers=ui)).json()
     first = cfg["http"]["adapter_tokens"][0]["name"]
     tokens = [*cfg["http"]["adapter_tokens"], {"name": "VPet", "token": secret}]
@@ -987,11 +1110,54 @@ async def exercise_social(client, base, admin_login, adapter_token, mcp_token):
     person, = [p for p in profiles if node in p['nodes']]
     other, = [p for p in profiles if 'desktop' in p['bindings']]
     assert {'青苹果','薄荷糖'} <= set(person['aliases']) and len(person['accounts']) == 1
+    endpoint_profile = base + '/api/people/profile'
+    target_id = person['profile_targets'][0]['id']
+    target = dict(person_id=person['id'],target_id=target_id)
+    edit = dict(target, revision=None, personality='喜欢直说', tone='先给结论', clients=[first], mcp=False)
+    assert (await client.put(endpoint_profile, headers=ui, json=dict(edit,tone='字'*301))).status_code == 400
+    (await client.put(endpoint_profile, headers=ui, json=edit)).raise_for_status()
+    saved = next(t['profile'] for p in await directory() for t in p['profile_targets'] if t['id'] == target_id)
+    assert saved['learning'] is False and saved['learned_count'] == 0
+    assert (await client.put(endpoint_profile, headers=ui, json=edit)).status_code == 409
+    profile = (await post(qq,'recall',elsewhere,**query))['profile_prompt']
+    assert '喜欢直说' in profile and '先给结论' in profile and alice['sender'] not in profile
+    assert (await post(qq,'search',elsewhere,**query))['profile_prompt'] == profile
+    assert 'profile_prompt' not in await post(pet,'recall',elsewhere,**query)
+    assert 'profile_prompt' not in await post(qq,'search',elsewhere,channel=True,**query)
+    assert 'profile_prompt' not in await post(qq,'search',bob,**query)
+    assert 'profile_prompt' not in await post(qq,'search',alice,query='primary')
+    wrong = dict(alice, sender_account='other:' + alice['sender'])
+    await post(qq,'remember',wrong,400,actor=actor,**incoming)
+    await post(qq,'recall',wrong,400,**query)
+    assert 'profile_prompt' not in await post(qq,'search',wrong,**query)
+    scoped = dict(elsewhere, sender_account='fixture:' + alice['sender'], bot='fixture:bot')
+    assert (await post(qq,'search',scoped,**query))['profile_prompt'] == profile
+    for key, share in [('sender_account', False), ('bot', True)]:
+        accounts = dict(enabled=True,groups=[dict(name='shared',members=[scoped[key],'other:peer'],share_across_chats=share)])
+        (await client.put(base+'/api/admin/accounts',headers=ui,json=accounts)).raise_for_status()
+        assert 'profile_prompt' not in await post(qq,'search',scoped,**query)
+    (await client.put(base+'/api/admin/accounts',headers=ui,json=cfg['settings']['accounts'])).raise_for_status()
+    assert (await post(qq,'recall',scoped,**query))['profile_prompt'] == profile
+    rest_url = base + '/api/v1/memories/search'
+    args = dict(query='uniquemissingtoken',profile_id=target_id)
+    assert 'profile_prompt' not in (await client.post(rest_url,headers=mcp,json=args)).raise_for_status().json()
+    async def revision():
+        return next(t['profile']['revision'] for p in await directory() for t in p['profile_targets'] if t['id']==target_id)
+    old_rev = await revision()
+    (await client.put(endpoint_profile,headers=ui,json=dict(edit,revision=old_rev,mcp=True))).raise_for_status()
+    assert (await client.post(rest_url,headers=mcp,json=args)).raise_for_status().json()['profile_prompt'] == profile
+    async with httpx.AsyncClient(trust_env=False,headers=mcp) as transport:
+        async with connect(streamable_http_client(base+'/mcp',http_client=transport)) as session:
+            assert await call(session,'person_profile',profile_id=target_id) == {'profile_prompt':profile}
+            result = await call(session,'memory_search',**args)
+            assert result['hits']==[] and result['profile_prompt']==profile
     pair = dict(left=person['id'],right=other['id'])
     (await client.post(base+'/api/people/link',headers=ui,json=pair)).raise_for_status()
     assert (await client.post(base+'/api/people/link',headers=ui,json=pair)).status_code == 409
     merged, = [p for p in await directory() if node in p['nodes']]
     assert 'desktop' in merged['bindings']
+    assert 'profile_prompt' not in await post(pet,'search',desktop,query='你好')
+    assert sum(bool(t['profile']) for t in merged['profile_targets']) == 1
     context = (await post(pet,'social',desktop,query='你好'))['context']
     assert '熟人' in context and '带了伞' not in context and '青苹果' not in context
     await post(pet,'get',desktop,404,id=first_id)
@@ -999,6 +1165,23 @@ async def exercise_social(client, base, admin_login, adapter_token, mcp_token):
     (await client.post(base+'/api/people/unlink',headers=ui,json=link)).raise_for_status()
     assert (await client.post(base+'/api/people/unlink',headers=ui,json=link)).status_code == 409
     assert '熟人' not in (await post(pet,'social',desktop,query='你好'))['context']
+    assert (await client.request('DELETE',endpoint_profile,headers=ui,json=dict(target,revision=old_rev))).status_code == 409
+    (await client.request('DELETE',endpoint_profile,headers=ui,json=dict(target,revision=await revision()))).raise_for_status()
+    assert 'profile_prompt' not in await post(qq,'recall',elsewhere,**query)
+    assert 'profile_prompt' not in (await client.post(rest_url,headers=mcp,json=args)).raise_for_status().json()
+    binding, = [t for t in other['profile_targets'] if t['clients']==['VPet']]
+    bound = dict(person_id=other['id'],target_id=binding['id'])
+    bound_edit = dict(bound,revision=None,personality='',tone='轻松地聊天',clients=['VPet'],mcp=False)
+    assert (await client.put(endpoint_profile,headers=ui,json=dict(bound_edit,clients=[first]))).status_code == 409
+    (await client.put(endpoint_profile,headers=ui,json=bound_edit)).raise_for_status()
+    assert '轻松地聊天' in (await post(pet,'search',desktop,query='你好'))['profile_prompt']
+    assert 'profile_prompt' not in await post(qq,'recall',owner,query='你好')
+    assert 'profile_prompt' not in await post(pet,'search',dict(desktop,persona='other'),query='你好')
+    assert 'profile_prompt' not in await post(pet,'search',desktop,channel=True,query='你好')
+    bound_rev = next(t['profile']['revision'] for p in await directory() for t in p['profile_targets'] if t['id']==binding['id'])
+    (await client.put(endpoint_profile,headers=ui,json=dict(bound_edit,clients=[],revision=bound_rev))).raise_for_status()
+    assert 'profile_prompt' not in await post(pet,'search',desktop,query='你好')
+    print('PASS profile editing, grants, zero-hit MCP/REST and scoped prompt isolation',flush=True)
     remote = dict(group, adapter='other', sender='opaque-a')
     peer = dict(provider='other', account='opaque-a', display_name='薄荷糖')
     await post(qq,'remember',remote,actor=peer,**incoming)
@@ -1060,6 +1243,7 @@ async def smoke(binary, db):
             await verify_auth(client, base_url)
             scope, query, shared_id = await exercise_astrbot(client, base_url, token, adapter_token)
             await exercise_memorize(client, base_url, token, adapter_token)
+            await exercise_personal_records(client, base_url, adapter_token)
             await exercise_admin(client, base_url, token, adapter_token, admin_login, shared_id, config_path, keys)
             client.headers.update(headers)
             # AstrBot's WebUI tests Streamable HTTP before opening its SDK session.

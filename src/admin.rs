@@ -26,7 +26,7 @@ use crate::{
     settings::AccountsSettings,
     store::{
         BatchRemoval, EvidenceMessage, Memory, MutationError, NebulaGraph, RelatedPage,
-        SearchResult, Stats, Store, VersionPage,
+        SearchResult, Stats, Store, VersionPage, people::profile,
     },
     tools::{
         MemoryTools, SESSION_ID_ERROR, WHEN_TO_READ_ERROR, valid_session_id, valid_when_to_read,
@@ -90,8 +90,14 @@ pub async fn routes(
         startup: Arc::new(startup),
         diagnostic_slot: Arc::new(tokio::sync::Semaphore::new(1)),
     };
+    tokio::spawn(learn_profiles(
+        state.service.clone(),
+        Arc::downgrade(&state.diagnostic_slot),
+    ));
     let api = Router::new()
         .route("/api/stats", get(stats))
+        .route("/api/vector/stats", get(vector_stats))
+        .route("/api/reflection", get(reflection))
         .route("/api/memories", get(list).post(create))
         .route("/api/memories/{id}", get(show).put(update).delete(remove))
         .route("/api/memories/{id}/sources", get(sources))
@@ -117,6 +123,11 @@ pub async fn routes(
         .route("/api/admin/social/scopes", get(social_scopes))
         .route("/api/admin/social/preview", post(social_preview))
         .route("/api/people", get(people))
+        .route(
+            "/api/people/profile",
+            axum::routing::put(save_profile).delete(delete_profile),
+        )
+        .route("/api/people/profile/draft", post(draft_profile))
         .route("/api/people/link", post(link_people))
         .route("/api/people/unlink", post(unlink_people))
         .route("/api/admin/social/reset", post(social_reset))
@@ -422,7 +433,7 @@ async fn show(
     require(id > 0, "id must be positive")?;
     let view = state
         .service
-        .run_store(move |store| {
+        .run_read(move |store| {
             let Some(memory) = store.get(id)? else {
                 return Ok(None);
             };
@@ -501,12 +512,12 @@ async fn sources(
     require(id > 0, "id must be positive")?;
     let messages = state
         .service
-        .run_store(move |store| store.sources(id, filter.batch_id.as_deref()))
+        .run_read(move |store| store.sources(id, filter.batch_id.as_deref()))
         .await?;
     if messages.is_empty() {
         let exists = state
             .service
-            .run_store(move |store| store.get(id).map(|memory| memory.is_some()))
+            .run_read(move |store| store.get(id).map(|memory| memory.is_some()))
             .await?;
         if !exists {
             return Err(not_found());
@@ -533,7 +544,7 @@ async fn versions(
     )?;
     state
         .service
-        .run_store(move |store| store.list_versions(id, limit, args.before_id))
+        .run_read(move |store| store.list_versions(id, limit, args.before_id))
         .await?
         .map(Json)
         .ok_or_else(not_found)
@@ -585,7 +596,7 @@ async fn related(
     )?;
     state
         .service
-        .run_store(move |store| store.related(id, limit))
+        .run_read(move |store| store.related(id, limit))
         .await?
         .map(Json)
         .ok_or_else(not_found)
@@ -640,7 +651,7 @@ async fn search(
     Ok(Json(
         state
             .service
-            .run_store(move |store| {
+            .run_search(true, move |store| {
                 store.search_in_mode(
                     store.namespace(),
                     args.q.trim(),
@@ -684,13 +695,12 @@ async fn batches(
         && args.q.is_none()
         && args.memory_id.is_none()
     {
-        return Ok(Json(state.service.run_store(Store::batches).await?).into_response());
+        return Ok(Json(state.report(Store::batches).await?).into_response());
     }
     let (page, size) = pagination(args.page, args.page_size)?;
     let q = args.q.unwrap_or_default();
     let result = state
-        .service
-        .run_store(move |store| store.batches_page(page, size, q.trim(), args.memory_id))
+        .report(move |store| store.batches_page(page, size, q.trim(), args.memory_id))
         .await?;
     Ok(Json(result).into_response())
 }
@@ -805,11 +815,172 @@ async fn revoke_batch(
 }
 
 async fn history_sources(State(state): State<AdminState>) -> Result<Json<Vec<String>>, ApiError> {
-    Ok(Json(state.service.run_store(Store::history_sources).await?))
+    Ok(Json(state.report(Store::history_sources).await?))
+}
+
+async fn vector_stats(State(state): State<AdminState>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(
+        state.service.run_read(|s| Ok(s.vector_stats())).await?,
+    ))
 }
 
 async fn people(State(state): State<AdminState>) -> Result<Json<Value>, ApiError> {
-    Ok(Json(state.report(Store::people_list).await?))
+    let clients = state.http.active.read().unwrap().profile_clients.clone();
+    Ok(Json(
+        state
+            .report(move |store| store.people_with_profiles(&clients))
+            .await?,
+    ))
+}
+
+async fn reflection(State(state): State<AdminState>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(state.report(Store::reflection).await?))
+}
+
+// One worker per HTTP admin service. A slow model never holds the database lock,
+// and missed ticks don't build up a queue behind a busy provider.
+async fn learn_profiles(service: MemoryTools, slot: std::sync::Weak<tokio::sync::Semaphore>) {
+    use tokio::time::{Duration, sleep};
+    sleep(Duration::from_secs(8)).await;
+    while let Some(slot) = slot.upgrade() {
+        if service.settings().rerank.enabled
+            && let Ok(_permit) = slot.try_acquire_owned()
+            && learn_one_profile(&service).await.is_err()
+        {
+            diagnostics::record(
+                "WARN",
+                "画像学习",
+                "后台任务失败，将在后续轮次重试。".into(),
+            );
+        }
+        sleep(Duration::from_secs(60)).await;
+    }
+}
+
+async fn learn_one_profile(service: &MemoryTools) -> anyhow::Result<()> {
+    let pending = service
+        .run_store(|store| {
+            let model = &store.settings().rerank;
+            if !model.enabled {
+                return Ok(None);
+            }
+            Ok(store
+                .next_profile_learning()?
+                .map(|job| (job, model.clone())))
+        })
+        .await?;
+    let Some((job, model)) = pending else {
+        return Ok(());
+    };
+    // The model may take up to ten minutes. Keep that HTTP call outside the
+    // runtime's blocking pool so shutdown never waits for a background draft.
+    // Only the async task owns the store. A stopped job's lease expires by itself.
+    let (send, receive) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new().spawn(move || {
+        let response = crate::rerank::profile_draft(&model, &job.samples);
+        let _ = send.send((job, model, response));
+    })?;
+    let (job, model, response) = receive.await?;
+    let failure = response.as_ref().err().copied();
+    let updated = service
+        .run_store(move |store| {
+            let draft = response.ok().filter(|_| store.settings().rerank == model);
+            store.finish_profile_learning(job, draft)
+        })
+        .await?;
+    if updated {
+        diagnostics::record("INFO", "画像学习", "已更新一份画像补充。".into());
+    } else if let Some(reason) = failure {
+        diagnostics::record("WARN", "画像学习", reason.into());
+    }
+    Ok(())
+}
+
+fn profile_changed(changed: bool) -> Result<Json<Value>, ApiError> {
+    if !changed {
+        return Err(conflict("画像已被修改或删除，请刷新后核对。"));
+    }
+    Ok(Json(json!({"ok":true})))
+}
+
+async fn save_profile(
+    State(state): State<AdminState>,
+    Json(mut edit): Json<profile::Edit>,
+) -> Result<Json<Value>, ApiError> {
+    require(
+        profile::valid_text(&edit.personality, &edit.tone),
+        "请至少填写一项，每项限 300 字，不能含非法控制字符。",
+    )?;
+    edit.clients.sort();
+    edit.clients.dedup();
+    profile_changed(
+        state
+            .service
+            .run_store(move |store| {
+                let clients = state.http.active.read().unwrap().profile_clients.clone();
+                store.save_profile(edit, &clients)
+            })
+            .await?,
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProfileDeletion {
+    #[serde(flatten)]
+    target: profile::Target,
+    revision: String,
+}
+
+async fn delete_profile(
+    State(state): State<AdminState>,
+    Json(args): Json<ProfileDeletion>,
+) -> Result<Json<Value>, ApiError> {
+    profile_changed(
+        state
+            .service
+            .run_store(move |store| store.delete_profile(args.target, &args.revision))
+            .await?,
+    )
+}
+
+async fn draft_profile(
+    State(state): State<AdminState>,
+    Json(target): Json<profile::Target>,
+) -> Result<Json<Value>, ApiError> {
+    let permit = state
+        .diagnostic_slot
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| {
+            ApiError::Static(
+                StatusCode::TOO_MANY_REQUESTS,
+                "模型正在处理其他测试或草稿，请稍后重试。",
+            )
+        })?;
+    let model = state.service.settings().rerank.clone();
+    require(
+        model.enabled,
+        "请先在服务设置中配置并启用重排聊天模型，或手动填写画像。",
+    )?;
+    let samples = state
+        .report(move |store| store.profile_samples(target))
+        .await?;
+    require(
+        !samples.is_empty(),
+        "没有可用的本人发言，不能根据他人的提及推断性格，请手动填写。",
+    )?;
+    let count = samples.len();
+    let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        crate::rerank::profile_draft(&model, &samples)
+    })
+    .await
+    .map_err(|_| ApiError::Static(StatusCode::INTERNAL_SERVER_ERROR, "生成画像失败。"))?
+    .map_err(|message| ApiError::Static(StatusCode::BAD_GATEWAY, message))?;
+    Ok(Json(
+        json!({"personality":result.0,"tone":result.1,"count":count}),
+    ))
 }
 
 #[derive(Deserialize)]

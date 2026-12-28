@@ -512,13 +512,25 @@ pub struct VectorSettings {
     pub top_k: u32,
     /// Minimum cosine similarity for a vector candidate.
     pub min_cosine: f64,
-    /// Most recently updated vectors considered per query.
+    /// Maximum vectors per batch for an exact scan above the cache budget.
+    /// All eligible vectors are scored, regardless of update time.
     pub candidate_limit: u32,
+    /// Minimum number of vectors for HNSW search. Zero disables HNSW.
+    pub hnsw_threshold: u32,
+    /// HNSW search breadth.
+    pub hnsw_ef: u32,
+    /// Use i8 scores during HNSW search, then rescore candidates with f32.
+    pub quantize: bool,
+    /// Vector cache budget in MiB. Larger sets use batched exact scans.
+    pub cache_mb: u32,
     pub timeout_seconds: u64,
     /// Texts per embeddings request when embedding batches.
     pub batch_size: u32,
     /// Embed memories on write and refresh them on update.
     pub embed_on_write: bool,
+    /// Queue write-time embeddings instead of waiting for the model. Neither
+    /// mode holds the write lock during the model call.
+    pub async_write: bool,
     pub route_weights: RouteWeights,
 }
 
@@ -533,9 +545,14 @@ impl Default for VectorSettings {
             top_k: 30,
             min_cosine: 0.35,
             candidate_limit: 5_000,
+            hnsw_threshold: 100_000,
+            hnsw_ef: 128,
+            quantize: false,
+            cache_mb: 256,
             timeout_seconds: 30,
             batch_size: 32,
             embed_on_write: true,
+            async_write: false,
             route_weights: RouteWeights::default(),
         }
     }
@@ -560,6 +577,9 @@ impl VectorSettings {
         check(self.top_k, 1..=200, "vector.top_k")?;
         check(self.min_cosine, 0.0..=1.0, "vector.min_cosine")?;
         check(self.candidate_limit, 1..=200_000, "vector.candidate_limit")?;
+        check(self.hnsw_threshold, 0..=10_000_000, "vector.hnsw_threshold")?;
+        check(self.hnsw_ef, 1..=4_096, "vector.hnsw_ef")?;
+        check(self.cache_mb, 1..=8_192, "vector.cache_mb")?;
         check(self.timeout_seconds, 1..=600, "vector.timeout_seconds")?;
         check(self.batch_size, 1..=256, "vector.batch_size")?;
         self.route_weights.validate()
@@ -772,10 +792,43 @@ mod tests {
         assert_eq!(settings.vector.top_k, 30);
         assert_eq!(settings.vector.min_cosine, 0.35);
         assert_eq!(settings.vector.candidate_limit, 5_000);
+        assert_eq!(settings.vector.hnsw_threshold, 100_000);
+        assert_eq!(settings.vector.hnsw_ef, 128);
+        assert!(!settings.vector.quantize);
+        assert_eq!(settings.vector.cache_mb, 256);
         assert_eq!(settings.vector.batch_size, 32);
         assert!(settings.vector.embed_on_write);
+        assert!(!settings.vector.async_write);
         assert_eq!(settings.vector.route_weights, RouteWeights::default());
         assert_eq!(settings.rerank.top_n, 10);
+    }
+
+    #[test]
+    fn vector_search_bounds_and_write_options() {
+        let mut vector: VectorSettings = serde_json::from_str(
+            r#"{"hnsw_threshold":0,"hnsw_ef":1,"cache_mb":1,"quantize":true,"async_write":true}"#,
+        )
+        .unwrap();
+        vector.validate().unwrap();
+        assert_eq!(vector.hnsw_threshold, 0);
+        assert!(vector.quantize && vector.async_write);
+        vector.hnsw_threshold = 10_000_000;
+        vector.hnsw_ef = 4_096;
+        vector.cache_mb = 8_192;
+        vector.validate().unwrap();
+
+        for (key, value) in [
+            ("hnsw_threshold", 10_000_001),
+            ("hnsw_ef", 0),
+            ("hnsw_ef", 4_097),
+            ("cache_mb", 0),
+            ("cache_mb", 8_193),
+        ] {
+            let invalid: VectorSettings =
+                serde_json::from_value(serde_json::json!({(key): value})).unwrap();
+            let error = invalid.validate().unwrap_err();
+            assert!(error.starts_with(&format!("vector.{key} ")), "{error}");
+        }
     }
 
     #[test]

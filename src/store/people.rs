@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 mod inference;
+pub(crate) mod profile;
 
 #[derive(Debug)]
 pub(crate) struct PersonConflict;
@@ -65,6 +66,7 @@ struct Person {
     scopes: BTreeSet<String>,
     memories: Vec<Value>,
     links: Vec<Link>,
+    profile_targets: Vec<Value>,
     #[serde(skip)]
     priority: u8,
 }
@@ -84,6 +86,7 @@ impl Person {
 struct Directory {
     roots: HashMap<String, String>,
     people: BTreeMap<String, Person>,
+    labels: HashMap<String, String>,
 }
 
 // Only connect endpoints that still exist. Rebuild components from the surviving
@@ -244,7 +247,11 @@ impl Store {
                 .insert(format!("{} · {}", b.adapter, b.conversation));
         }
         if !display {
-            return Ok(Directory { roots, people });
+            return Ok(Directory {
+                roots,
+                people,
+                labels,
+            });
         }
         for link in links {
             if let (Some(l), Some(r)) = (roots.get(&link.left), roots.get(&link.right))
@@ -268,7 +275,11 @@ impl Store {
                 p.label = format!("{} #{}", p.label, &id[2..end]);
             }
         }
-        Ok(Directory { roots, people })
+        Ok(Directory {
+            roots,
+            people,
+            labels,
+        })
     }
 
     pub(crate) fn person_map(&self) -> Result<HashMap<i64, (String, String)>> {
@@ -494,9 +505,16 @@ impl Store {
             .0)
     }
 
-    pub(crate) fn people_list(&self) -> Result<Value> {
+    #[cfg(test)]
+    fn people_list(&self) -> Result<Value> {
+        self.people_with_profiles(&[])
+    }
+
+    pub(crate) fn people_with_profiles(&self, clients: &[String]) -> Result<Value> {
         let tx = self.db.unchecked_transaction()?;
-        let mut people = self.directory()?.people;
+        let mut directory = self.directory()?;
+        self.populate_profiles(&mut directory, clients)?;
+        let mut people = directory.people;
         let (nodes, senders) = self.evidence_keys(people.values())?;
         // Rank metadata first. Fetch a bounded preview only for the newest
         // memories per person, and keep all surviving name observations.
@@ -534,7 +552,7 @@ impl Store {
         tx.commit()?;
         let mut profiles = people.into_values().collect::<Vec<_>>();
         profiles.sort_by_key(|p| std::cmp::Reverse(p.last_seen));
-        Ok(json!({"people":profiles}))
+        Ok(json!({"people":profiles,"profile_clients":clients}))
     }
 }
 
@@ -557,6 +575,7 @@ mod tests {
                 text,
                 text,
                 &[SourceMessage {
+                    occurred_at: None,
                     id: text.into(),
                     role: "user".into(),
                     content: text.into(),

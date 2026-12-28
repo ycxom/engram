@@ -15,15 +15,23 @@ use unicode_normalization::UnicodeNormalization;
 pub(crate) mod actors;
 mod author_import;
 pub(crate) mod encounters;
+pub(crate) mod feedback;
 mod graph;
 mod graph_view;
 mod joint;
 mod keyed;
 mod nebula;
 pub(crate) mod people;
+pub(crate) mod records;
+mod reflection;
+pub(crate) mod relationship;
 mod social;
 mod temporal;
+pub(crate) mod timeline;
 mod vector;
+use vector::VectorJob;
+pub(crate) use vector::finish_vector_jobs;
+pub(crate) mod walk;
 pub use joint::RankedMemory;
 pub use keyed::{MutationError, valid_key};
 pub use temporal::{Date, InvalidValidity, Validity, active_on, planned_expired, typed_active};
@@ -134,12 +142,9 @@ pub struct Memory {
     pub supersedes_id: Option<i64>,
     pub superseded_at: Option<String>,
     pub mem_type: MemType,
-    /// 本次写入是否成功落库向量；仅写入/更新/恢复结果携带，检索与列表不返回。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub vector_embedded: Option<bool>,
-    /// 向量化失败原因；写入本身仍然成功。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub vector_error: Option<String>,
+    /// 写入响应在释放写锁后补全，读取已有记忆不携带本次任务的状态。
+    #[serde(flatten)]
+    vector_write: Option<vector::WriteStatus>,
 }
 
 impl Memory {
@@ -167,8 +172,7 @@ impl Memory {
                     rusqlite::types::Type::Text,
                 )
             })?,
-            vector_embedded: None,
-            vector_error: None,
+            vector_write: None,
         })
     }
 }
@@ -208,6 +212,8 @@ impl SearchMemory {
 pub struct Hit {
     pub memory: SearchMemory,
     #[serde(skip)]
+    metadata: joint::RankedMetadata,
+    #[serde(skip)]
     pub coverage: usize,
     pub score: f64,
     pub matched_field: &'static str,
@@ -220,8 +226,23 @@ pub struct Hit {
 
 type MatchedTerms = BTreeMap<&'static str, Vec<String>>;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchMode {
+    Fast,
+    Semantic,
+    Deep,
+    // Locally equivalent to deep, but never opts into historical embeddings.
+    #[default]
+    #[serde(skip)]
+    Implicit,
+}
+
 #[derive(Clone, Copy, Default, serde::Deserialize, schemars::JsonSchema)]
 pub struct SearchOptions {
+    /// Fast uses local text and graph. Semantic allows embeddings. Deep also allows configured reranking.
+    #[serde(default)]
+    pub mode: SearchMode,
     /// Return IDs and excerpts within the summary character budget.
     #[serde(default)]
     pub compact: bool,
@@ -239,6 +260,9 @@ pub struct SearchOptions {
 /// 不跨请求保留文本或向量，也不缓存候选、授权或排序结果。
 pub(crate) struct SearchQuery<'a> {
     text: &'a str,
+    pub(crate) history_semantic: bool,
+    pub(crate) kinds: Option<&'a [String]>,
+    pub(crate) mem_type: Option<MemType>,
     options: SearchOptions,
     terms: Vec<String>,
     embedding: OnceCell<Option<Vec<f32>>>,
@@ -248,13 +272,38 @@ impl<'a> SearchQuery<'a> {
     pub(crate) fn new(text: &'a str, options: SearchOptions) -> Self {
         Self {
             text,
+            history_semantic: false,
+            kinds: None,
+            mem_type: None,
             options,
             terms: query_terms(text, options.strict),
             embedding: OnceCell::new(),
         }
     }
+
+    /// Match identifiers within the same evidence row, even for a broad query.
+    /// FTS narrows the candidates. SQL checks the literal terms before LIMIT.
+    fn text_filter(&self) -> Result<(String, Option<String>)> {
+        let strict = self.options.strict;
+        let mut expression = format!("({})", fts_expression(&self.terms, strict));
+        let required: Vec<_> = self
+            .terms
+            .iter()
+            .filter(|term| strict || is_identifier_term(term))
+            .collect();
+        if required.is_empty() {
+            return Ok((expression, None));
+        }
+        if !strict {
+            for term in &required {
+                expression.push_str(&format!(" AND \"{term}\""));
+            }
+        }
+        Ok((expression, Some(serde_json::to_string(&required)?)))
+    }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct SearchScope<'a> {
     pub namespace: &'a str,
     pub history_sources: &'a [String],
@@ -271,9 +320,25 @@ impl<'a> SearchScope<'a> {
             linked_scope: None,
         }
     }
+
+    fn grants(&self) -> Result<Option<String>> {
+        Ok(
+            (!self.all_history_sources && !self.history_sources.is_empty())
+                .then(|| serde_json::to_string(self.history_sources))
+                .transpose()?,
+        )
+    }
 }
 
 const IMPORTED_KEY_PATTERN: &str = "livingmemory/*/?*";
+
+// Identical ACL for discovery and expansion. Bind the history source list as data, never as a glob.
+const GRANTED_HISTORY: &str = "((:all_sources OR :grants IS NOT NULL) AND namespace = :base
+    AND logical_key GLOB :pattern AND instr(substr(logical_key, length('livingmemory/') + 1), '/') > 1
+    AND (:linked IS NULL OR EXISTS (SELECT 1 FROM history_scope_links link
+        WHERE link.scope_key = :linked AND link.memory_id = memories.id AND link.memory_revision = memories.revision))
+    AND (:all_sources OR EXISTS (SELECT 1 FROM json_each(:grants) grant_source
+        WHERE instr(logical_key, 'livingmemory/' || grant_source.value || '/') = 1)))";
 
 pub(crate) fn valid_history_source(name: &str) -> bool {
     !name.is_empty() && !name.contains('/') && !name.chars().any(char::is_control)
@@ -306,6 +371,8 @@ pub struct SourceHit {
     batch_id: String,
     message_id: String,
     role: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    occurred_at: Option<i64>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     matched_terms: MatchedTerms,
     snippet: String,
@@ -435,9 +502,6 @@ pub struct Stats {
 pub use crate::astrbot::{EvidenceMessage, SourceMessage};
 use crate::settings::Settings;
 
-/// 只缓存当前模型，切换模型时由 apply_settings 清空。记忆 ID → (更新时间, 向量)。
-type VectorCache = RefCell<HashMap<i64, (i64, Vec<f32>)>>;
-
 pub struct Store {
     db: Connection,
     namespace: String,
@@ -446,8 +510,8 @@ pub struct Store {
     embedder: Option<Arc<dyn EmbeddingProvider>>,
     /// 可注入的精排提供者；未配置时跳过精排。
     reranker: Option<Arc<dyn RerankProvider>>,
-    /// 已解码向量的内存缓存，写入时刷新。
-    vector_cache: VectorCache,
+    vectors: Arc<vector::Runtime>,
+    vector_jobs: Option<RefCell<Vec<VectorJob>>>,
 }
 
 impl Store {
@@ -470,13 +534,16 @@ impl Store {
         Ok(store)
     }
 
-    /// 管理端统计和图谱独立读取 WAL。内存库和临时库没有可供第二个连接打开的文件。
+    /// 文件库通过独立只读连接读取 WAL，各连接共享向量缓存。内存库和临时库使用原连接。
     pub(crate) fn open_report_reader(&self) -> Result<Option<Self>> {
         let Some(path) = self.db.path().filter(|p| !p.is_empty()) else {
             return Ok(None);
         };
         let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        Self::from_connection(db, self.namespace.clone(), self.settings.clone()).map(Some)
+        let mut reader = Self::from_connection(db, self.namespace.clone(), self.settings.clone())?;
+        reader.vectors = self.vectors.clone();
+        reader.set_providers(self.embedder.clone(), self.reranker.clone());
+        Ok(Some(reader))
     }
 
     fn from_connection(db: Connection, namespace: String, settings: Settings) -> Result<Self> {
@@ -490,7 +557,8 @@ impl Store {
             settings,
             embedder: None,
             reranker: None,
-            vector_cache: RefCell::new(std::collections::HashMap::new()),
+            vectors: Arc::default(),
+            vector_jobs: None,
         })
     }
 
@@ -501,7 +569,9 @@ impl Store {
     pub fn apply_settings(&mut self, settings: Settings) {
         if self.settings.vector != settings.vector {
             self.embedder = crate::embedding_provider(&settings.vector);
-            self.vector_cache.get_mut().clear();
+            if self.vector_jobs.is_some() {
+                self.vectors.clear();
+            }
         }
         if self.settings.rerank != settings.rerank {
             self.reranker = crate::rerank_provider(&settings.rerank);
@@ -551,6 +621,40 @@ impl Store {
 
     pub fn namespace(&self) -> &str {
         &self.namespace
+    }
+
+    pub(crate) fn check_personal_actor(
+        &self,
+        namespace: &str,
+        actor: &actors::Actor,
+    ) -> Result<()> {
+        if self
+            .db
+            .prepare_cached(
+                "SELECT 1 FROM actors WHERE namespace=?1 AND (provider<>?2 OR account<>?3)",
+            )?
+            .exists(params![namespace, actor.provider, actor.account])?
+        {
+            return Err(crate::social::Forbidden.into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn get_granted(
+        &self,
+        scope: SearchScope<'_>,
+        id: i64,
+        as_of: Option<Date>,
+    ) -> Result<Option<Memory>> {
+        let active = self.typed_active_on("memories", ":day", false);
+        let mut stmt = self.db.prepare_cached(&format!(
+            "SELECT {FIELDS} FROM memories WHERE id=:id AND {active} AND (namespace=:local OR {GRANTED_HISTORY})"
+        ))?;
+        Ok(stmt.query_row(rusqlite::named_params! {
+            ":id": id, ":day": as_of.as_ref().map(Date::as_str), ":local": scope.namespace,
+            ":all_sources": scope.all_history_sources, ":grants": scope.grants()?, ":base": self.namespace(),
+            ":pattern": IMPORTED_KEY_PATTERN, ":linked": scope.linked_scope,
+        }, Memory::from_row).optional()?)
     }
 
     fn write_in(
@@ -684,17 +788,17 @@ impl Store {
             },
             batch_key.as_deref(),
         )?;
-        if let Some(actor) = actor {
-            actors::attach(&transaction, namespace, &memory, actor)?;
-        }
+        let actor_node = actor
+            .map(|a| actors::attach(&transaction, namespace, &memory, a))
+            .transpose()?;
         transaction.execute(
             "INSERT INTO astrbot_batches(namespace,batch_id,memory_id) VALUES (?1,?2,?3)",
             params![namespace, batch_id, memory.id],
         )?;
         {
             let mut insert = transaction.prepare(
-                "INSERT INTO astrbot_sources(namespace,batch_id,message_id,role,content)
-                 VALUES (?1,?2,?3,?4,?5)",
+                "INSERT INTO astrbot_sources(namespace,batch_id,message_id,role,content,occurred_at,actor_node_id)
+                 VALUES (?1,?2,?3,?4,?5,?6,CASE WHEN ?4='user' THEN ?7 END)",
             )?;
             let mut index = transaction
                 .prepare("INSERT INTO astrbot_source_fts(rowid, terms) VALUES (?1, ?2)")?;
@@ -704,7 +808,9 @@ impl Store {
                     batch_id,
                     message.id,
                     message.role,
-                    message.content
+                    message.content,
+                    message.occurred_at,
+                    actor_node
                 ])?;
                 index.execute(params![
                     transaction.last_insert_rowid(),
@@ -752,10 +858,6 @@ impl Store {
             )?;
         }
         tx.commit()?;
-        if summary_deleted {
-            // 外键级联已删除向量；这里只负责让内存缓存同步失效。
-            self.delete_vectors(id, true).map_err(anyhow::Error::msg)?;
-        }
         Ok(BatchRemoval {
             deleted: true,
             memory_id,
@@ -780,30 +882,30 @@ impl Store {
         if terms.is_empty() {
             return Ok(result);
         }
+        let (expression, required) = query.text_filter()?;
         let active = self.typed_active_on("memories", "?5", options.include_expired);
         let mut statement = self.db.prepare_cached(&format!(
             "SELECT batch.memory_id, source.seq, source.batch_id, source.message_id,
-                    source.role, source.content
+                    source.role, source.content, source.occurred_at
              FROM astrbot_source_fts
              JOIN astrbot_sources AS source ON source.seq = astrbot_source_fts.rowid
              JOIN astrbot_batches AS batch USING (namespace,batch_id)
              JOIN memories ON memories.id = batch.memory_id AND memories.namespace = batch.namespace
              WHERE astrbot_source_fts MATCH ?1 AND source.namespace = ?2
                    AND (?3 IS NULL OR batch.memory_id = ?3)
+                   AND (?7 IS NULL OR memories.mem_type = ?7)
                    AND {active} AND (?6 IS NULL OR NOT EXISTS (
                       SELECT 1 FROM json_each(?6) term WHERE instr(' ' || astrbot_source_fts.terms || ' ', ' ' || term.value || ' ') = 0))
              ORDER BY bm25(astrbot_source_fts), source.seq DESC LIMIT ?4",
         ))?;
         let mut rows = statement.query(params![
-            fts_expression(terms, options.strict),
+            expression,
             namespace,
             id,
             limit as i64,
             options.as_of.as_ref().map(Date::as_str),
-            options
-                .strict
-                .then(|| serde_json::to_string(terms))
-                .transpose()?
+            required,
+            query.mem_type.map(MemType::as_str)
         ])?;
         while result.used_chars < max_chars {
             let Some(row) = rows.next()? else { break };
@@ -824,10 +926,10 @@ impl Store {
         let message = self
             .db
             .query_row(
-                &format!("SELECT source.seq, source.batch_id, source.message_id, source.role, source.content
+                &format!("SELECT source.seq, source.batch_id, source.message_id, source.role, source.content, source.occurred_at
              FROM astrbot_batches AS batch JOIN astrbot_sources AS source USING (namespace,batch_id)
              JOIN memories m ON m.id=batch.memory_id AND m.namespace=batch.namespace
-             WHERE batch.memory_id = ?1 AND batch.namespace = ?2 AND source.seq = ?3 AND {}", active_on("m","?4")),
+             WHERE batch.memory_id = ?1 AND batch.namespace = ?2 AND source.seq = ?3 AND {}", self.typed_active_on("m","?4",false)),
                 params![id, namespace, seq, as_of.as_ref().map(Date::as_str)],
                 evidence_message,
             )
@@ -850,12 +952,12 @@ impl Store {
         let page_size = self.settings.astrbot.evidence_page_size as usize;
         let date = as_of.as_ref().map(Date::as_str);
         let mut statement = self.db.prepare(&format!(
-            "SELECT source.seq, source.batch_id, source.message_id, source.role, source.content
+            "SELECT source.seq, source.batch_id, source.message_id, source.role, source.content, source.occurred_at
              FROM astrbot_batches AS batch JOIN astrbot_sources AS source USING (namespace,batch_id)
              JOIN memories m ON m.id=batch.memory_id AND m.namespace=batch.namespace
              WHERE batch.memory_id = ?1 AND batch.namespace = ?2 AND source.seq > ?3 AND {}
              ORDER BY source.seq LIMIT ?4",
-            active_on("m", "?5")
+            self.typed_active_on("m", "?5", false)
         ))?;
         let mut rows =
             statement.query(params![id, namespace, after, (page_size + 1) as i64, date])?;
@@ -873,7 +975,7 @@ impl Store {
             messages.push(evidence_message(row)?);
         }
         if messages.is_empty() && !self.db.query_row(
-            &format!("SELECT EXISTS(SELECT 1 FROM astrbot_batches b JOIN memories m ON m.id=b.memory_id AND m.namespace=b.namespace WHERE b.memory_id = ?1 AND b.namespace = ?2 AND {})",active_on("m","?3")),
+            &format!("SELECT EXISTS(SELECT 1 FROM astrbot_batches b JOIN memories m ON m.id=b.memory_id AND m.namespace=b.namespace WHERE b.memory_id = ?1 AND b.namespace = ?2 AND {})",self.typed_active_on("m","?3",false)),
             params![id, namespace, date],
             |row| row.get::<_, bool>(0),
         )? {
@@ -1051,14 +1153,11 @@ impl Store {
     }
 
     pub fn delete_in(&self, namespace: &str, id: i64) -> Result<bool> {
+        // 外键级联删除向量，vector_remove 在同一事务中同步索引变更。
         let deleted = self.db.execute(
             "DELETE FROM memories WHERE namespace = ?1 AND id = ?2",
             params![namespace, id],
         )? == 1;
-        if deleted {
-            // 外键级联已清理 memory_vectors；显式删除同时让内存缓存失效。
-            self.delete_vectors(id, true).map_err(anyhow::Error::msg)?;
-        }
         Ok(deleted)
     }
 
@@ -1487,9 +1586,6 @@ impl Store {
              AND (SELECT count(*) FROM astrbot_batches WHERE memory_id = ?1) = ?4 AND ?4 > 0",
             params![id, low, high, expected_batches],
         )? == 1;
-        if deleted {
-            self.delete_vectors(id, true).map_err(anyhow::Error::msg)?;
-        }
         Ok(deleted)
     }
 
@@ -1497,7 +1593,7 @@ impl Store {
     pub fn sources(&self, id: i64, batch_id: Option<&str>) -> Result<Vec<EvidenceMessage>> {
         let (low, high) = self.astrbot_bounds()?;
         let mut statement = self.db.prepare(
-            "SELECT source.batch_id, source.message_id, source.role, source.content
+            "SELECT source.batch_id, source.message_id, source.role, source.content, source.occurred_at
              FROM astrbot_batches AS batch JOIN astrbot_sources AS source USING (namespace, batch_id)
              WHERE batch.memory_id = ?1
                AND CAST(batch.namespace AS BLOB) >= ?2 AND CAST(batch.namespace AS BLOB) < ?3
@@ -1511,6 +1607,7 @@ impl Store {
                     id: row.get(1)?,
                     role: row.get(2)?,
                     content: row.get(3)?,
+                    occurred_at: row.get(4)?,
                 },
             })
         })?;
@@ -1667,12 +1764,7 @@ impl Store {
 
     pub(crate) fn search_in_scope(
         &self,
-        SearchScope {
-            namespace,
-            history_sources,
-            all_history_sources,
-            linked_scope,
-        }: SearchScope<'_>,
+        scope: SearchScope<'_>,
         query: &SearchQuery<'_>,
         kind: Option<&str>,
         limit: usize,
@@ -1692,44 +1784,37 @@ impl Store {
         if terms.is_empty() {
             return Ok(result);
         }
-        let identifiers: Vec<_> = terms
-            .iter()
-            .filter(|term| options.strict || is_identifier_term(term))
-            .collect();
-        let mut expression = format!("({})", fts_expression(terms, options.strict));
-        if !options.strict {
-            for term in &identifiers {
-                expression.push_str(&format!(" AND \"{term}\""));
-            }
+        let (expression, required_ids) = query.text_filter()?;
+        let active = self.typed_active_on("memories", ":day", options.include_expired);
+        let namespace = scope.namespace;
+        let historical = scope.all_history_sources || !scope.history_sources.is_empty();
+        let weights = &self.settings.vector.route_weights;
+        let allow_vectors = options.mode != SearchMode::Fast
+            && self.settings.vector.enabled
+            && (!historical || query.history_semantic);
+        // Network calls must not pin the WAL snapshot. Read grants and candidate
+        // bodies together only after the query embedding has arrived.
+        let use_vector_route = allow_vectors && weights.vector > 0.0;
+        if use_vector_route {
+            self.prepare_embedding(query);
         }
-        let required_ids = if identifiers.is_empty() {
-            None
-        } else {
-            Some(serde_json::to_string(&identifiers)?)
-        };
-        let active = self.typed_active_on("memories", "?6", options.include_expired);
-        let historical = all_history_sources || !history_sources.is_empty();
-        let history_sources = (!all_history_sources && historical)
-            .then(|| serde_json::to_string(history_sources))
+        // The single FTS + graph statement already has its own SQLite snapshot.
+        let snapshot = (use_vector_route && self.db.is_autocommit())
+            .then(|| self.db.unchecked_transaction())
             .transpose()?;
         // Both recall routes must check the exact same memory row and grants.
         let eligible = format!(
             "{active}
-               AND ((namespace = ?2 AND (?3 IS NULL OR kind = ?3)) OR
-                     ((?10 OR ?8 IS NOT NULL) AND namespace = ?7 AND logical_key GLOB ?9
-                        AND instr(substr(logical_key, length('livingmemory/') + 1), '/') > 1
-                        AND (?11 IS NULL OR EXISTS (
-                          SELECT 1 FROM history_scope_links link WHERE link.scope_key = ?11
-                            AND link.memory_id = memories.id AND link.memory_revision = memories.revision))
-                       AND (?10 OR EXISTS (
-                         SELECT 1 FROM json_each(?8) grant_source
-                         WHERE instr(logical_key, 'livingmemory/' || grant_source.value || '/') = 1))))
-                   AND (?5 IS NULL OR NOT EXISTS (
-                       SELECT 1 FROM json_each(?5) identifier
+               AND ((namespace = :local AND (:kind IS NULL OR kind = :kind)) OR {GRANTED_HISTORY})
+               AND (:kinds IS NULL OR kind IN (SELECT value FROM json_each(:kinds)))
+               AND (:mem_type IS NULL OR memories.mem_type = :mem_type)
+                   AND (:required IS NULL OR NOT EXISTS (
+                       SELECT 1 FROM json_each(:required) identifier
                        WHERE instr(' ' || memories.terms || ' ' || memories.context_terms || ' ',
                                    ' ' || identifier.value || ' ') = 0))"
         );
-        let labels = (!options.strict && identifiers.is_empty())
+        let labels = required_ids
+            .is_none()
             .then(|| graph::query_labels(query.text))
             .filter(|names| !names.is_empty())
             .map(|names| serde_json::to_string(&names))
@@ -1738,35 +1823,29 @@ impl Store {
         // 涉及的整个空间，再反查 matches，连没有匹配实体的请求也会扫完整个历史库。
         let sql = format!(
             "WITH lexical AS (
-                 SELECT {FIELDS}, memories.terms, memories.context_terms, max(0, unixepoch() - last_seen_at), NULL AS strength
+                 SELECT {FIELDS}, memories.terms, memories.context_terms, max(0, unixepoch() - last_seen_at), NULL AS strength, NULL AS labels_matched
                  FROM memory_fts JOIN memories ON memories.id = memory_fts.rowid
-                 WHERE memory_fts MATCH ?1 AND {eligible}
-                 ORDER BY bm25(memory_fts, 1.0, 2.0), memories.id DESC LIMIT ?4
+                  WHERE memory_fts MATCH :terms AND {eligible}
+                  ORDER BY bm25(memory_fts, 1.0, 2.0), memories.id DESC LIMIT :cap
              ), matches AS ({matches}), by_entity AS (
-                 SELECT {FIELDS}, NULL, NULL, max(0, unixepoch()-last_seen_at), strength
+                 SELECT {FIELDS}, NULL, NULL, max(0, unixepoch()-last_seen_at), strength, labels_matched
                  FROM matches CROSS JOIN memories ON memories.id=evidence AND revision=evidence_version AND namespace=space
-                 WHERE {eligible} ORDER BY strength DESC, importance DESC, id DESC LIMIT min(?4,64)
-             ) SELECT * FROM lexical UNION ALL SELECT * FROM by_entity",
-            matches = graph::ENTITY_MATCHES.replace("{active_name}", &self.typed_active_on("am", "?6", options.include_expired)),
+                  WHERE {eligible} ORDER BY strength DESC, importance DESC, id DESC LIMIT min(:cap,64)
+              ) SELECT * FROM lexical UNION ALL SELECT * FROM by_entity",
+            matches = graph::ENTITY_MATCHES.replace("{active_name}", &self.typed_active_on("am", ":day", options.include_expired)),
         );
         let mut stmt = self.db.prepare_cached(&sql)?;
         let candidate_limit = i64::from(self.settings.search.candidate_limit);
         let date = options.as_of.as_ref().map(Date::as_str);
         let base = self.namespace();
-        let mut rows = stmt.query(params![
-            expression,
-            namespace,
-            kind,
-            candidate_limit,
-            required_ids,
-            date,
-            base,
-            history_sources,
-            IMPORTED_KEY_PATTERN,
-            all_history_sources,
-            linked_scope,
-            labels,
-        ])?;
+        let mut rows = stmt.query(rusqlite::named_params! {
+            ":terms": expression, ":local": namespace, ":kind": kind, ":cap": candidate_limit,
+            ":required": required_ids, ":day": date, ":base": base, ":grants": scope.grants()?,
+            ":pattern": IMPORTED_KEY_PATTERN, ":all_sources": scope.all_history_sources,
+            ":linked": scope.linked_scope, ":labels": labels,
+            ":kinds": query.kinds.map(serde_json::to_string).transpose()?,
+            ":mem_type": query.mem_type.map(MemType::as_str),
+        })?;
         let mut candidates = Vec::new();
         let mut graph_hits = Vec::new();
         let mut matcher = TermMatcher::new(terms);
@@ -1774,7 +1853,7 @@ impl Store {
             let memory = Memory::from_row(row)?;
             let age_seconds: f64 = row.get(17)?;
             if let Some(strength) = row.get::<_, Option<f64>>(18)? {
-                graph_hits.push((memory, 0.7 * strength, age_seconds));
+                graph_hits.push((memory, strength, age_seconds, row.get::<_, i64>(19)?));
                 continue;
             }
             let (coverage, matched_field, matched_terms) = matcher.measure(
@@ -1794,6 +1873,8 @@ impl Store {
                 matched_terms,
             ));
         }
+        drop(rows);
+        drop(stmt);
         candidates
             .sort_by_key(|(_, bm25_rank, coverage, ..)| (std::cmp::Reverse(*coverage), *bm25_rank));
         // A full match makes hits covering half the query or less weak evidence.
@@ -1801,25 +1882,23 @@ impl Store {
         if candidates.first().is_some_and(|row| row.2 == terms.len()) {
             candidates.retain(|row| row.2 * 2 > terms.len());
         }
-        // 三路 RRF 融合：词法（BM25 排名）、覆盖度（覆盖度排名）、向量（余弦排名）。
-        // 未启用向量时完全走下方既有公式，打分与排序保持一分不变。
+        // 只有通过全文候选筛选的记录才有 BM25 和覆盖度排名。
+        let lexical_count = candidates.len();
         let mut degraded = None;
         let mut vector_used = false;
-        let mut vector_ranks = std::collections::HashMap::new();
-        // Archive recall uses the local index so model latency cannot delay the archive lookup.
-        if self.settings.vector.enabled && !historical {
+        let mut vector_ranks = HashMap::new();
+        if use_vector_route {
             match self
-                .vector_route(namespace, kind, query)
+                .vector_route(scope, kind, query)
                 .map_err(|error| anyhow::anyhow!("vector route: {error}"))?
             {
                 vector::VectorRoute::Ranked(mut route) => {
                     vector_used = true;
                     let known: HashSet<_> = candidates.iter().map(|row| row.0.id).collect();
                     // 严格查询和包含编号的查询都只能重排已通过词法约束的候选。
-                    if options.strict || !identifiers.is_empty() {
+                    if required_ids.is_some() {
                         route.retain(|candidate| known.contains(&candidate.memory.id));
                     }
-                    let base = candidates.len();
                     for (rank, candidate) in route.into_iter().enumerate() {
                         vector_ranks.insert(candidate.memory.id, rank);
                         if known.contains(&candidate.memory.id) {
@@ -1829,10 +1908,11 @@ impl Store {
                             matcher.measure(&candidate.terms, &candidate.context_terms, false);
                         candidates.push((
                             candidate.memory,
-                            base + rank,
+                            // No BM25 rank. Only the lexical prefix participates in text scoring.
+                            0,
                             coverage,
                             candidate.age_seconds,
-                            field,
+                            if coverage == 0 { "vector" } else { field },
                             matched_terms,
                         ));
                     }
@@ -1842,24 +1922,32 @@ impl Store {
                 }
             }
         }
+        drop(snapshot);
         let (w_relevance, w_importance, w_freshness) = self.settings.search.weights();
         // 先得到相关度分量（0–1），再套用既有最终公式。
         let mut items: Vec<(Memory, f64, usize, f64, &'static str, MatchedTerms)> =
             Vec::with_capacity(candidates.len());
-        if vector_used {
-            let weights = &self.settings.vector.route_weights;
-            let mut raw = Vec::with_capacity(candidates.len());
+        if allow_vectors && degraded.is_none() {
+            let scale = weights.lexical.max(weights.coverage).max(weights.vector);
+            let mut max = 0.0_f64;
             for (
                 coverage_rank,
                 (memory, bm25_rank, coverage, age_seconds, matched_field, matched_terms),
             ) in candidates.into_iter().enumerate()
             {
-                let mut rrf = weights.lexical / (60.0 + bm25_rank as f64)
-                    + weights.coverage / (60.0 + coverage_rank as f64);
-                if let Some(rank) = vector_ranks.get(&memory.id) {
-                    rrf += weights.vector / (60.0 + *rank as f64);
+                let mut rrf = 0.0;
+                if coverage_rank < lexical_count {
+                    rrf += (weights.lexical / scale) / (60.0 + bm25_rank as f64)
+                        + (weights.coverage / scale) / (60.0 + coverage_rank as f64);
                 }
-                raw.push((
+                if let Some(rank) = vector_ranks.get(&memory.id) {
+                    rrf += (weights.vector / scale) / (60.0 + *rank as f64);
+                }
+                if rrf == 0.0 {
+                    continue;
+                }
+                max = max.max(rrf);
+                items.push((
                     memory,
                     rrf,
                     coverage,
@@ -1868,20 +1956,9 @@ impl Store {
                     matched_terms,
                 ));
             }
-            let max = raw.iter().map(|item| item.1).fold(0.0_f64, f64::max);
-            items.extend(raw.into_iter().map(
-                |(memory, rrf, coverage, age_seconds, matched_field, matched_terms)| {
-                    let relevance = if max > 0.0 { rrf / max } else { 0.0 };
-                    (
-                        memory,
-                        relevance,
-                        coverage,
-                        age_seconds,
-                        matched_field,
-                        matched_terms,
-                    )
-                },
-            ));
+            for (_, relevance, ..) in &mut items {
+                *relevance /= max;
+            }
         } else {
             for (
                 coverage_rank,
@@ -1906,10 +1983,12 @@ impl Store {
         if !graph_hits.is_empty() {
             let positions: HashMap<_, _> =
                 items.iter().enumerate().map(|(i, r)| (r.0.id, i)).collect();
-            for (memory, relevance, age) in graph_hits {
+            for (memory, relevance, age, labels) in graph_hits {
                 if let Some(&i) = positions.get(&memory.id) {
-                    if items[i].2 == 0 {
+                    if items[i].2 == 0 || labels > 1 {
                         items[i].1 = items[i].1.max(relevance);
+                    }
+                    if items[i].2 == 0 {
                         items[i].2 = 1;
                         items[i].4 = "graph";
                     }
@@ -1941,7 +2020,8 @@ impl Store {
         });
         // 可选精排：只改写前 top_n 条的内部顺序，失败或非法返回时保持融合顺序。
         let mut reranked = false;
-        if self.settings.rerank.enabled
+        if matches!(options.mode, SearchMode::Deep | SearchMode::Implicit)
+            && self.settings.rerank.enabled
             && !historical
             && ranked.len() >= 2
             && let Some(reranker) = &self.reranker
@@ -1984,11 +2064,14 @@ impl Store {
             if let Some(key) = identity {
                 emitted.insert(key);
             }
-            let source = if matches!(matched_field, "content" | "graph") {
+            let source = if matches!(matched_field, "content" | "graph" | "vector") {
                 &memory.content
             } else {
                 memory.when_to_read.as_ref().unwrap_or(&memory.content)
             };
+            let mut metadata = joint::RankedMetadata::new(&memory, chars);
+            metadata.truncated =
+                source != &memory.content || chars > if compact { remaining.min(120) } else { 120 };
             let (memory, snippet, truncated) = if compact {
                 let source_chars = source.chars().count();
                 let width = remaining.min(120);
@@ -2011,6 +2094,7 @@ impl Store {
             };
             result.hits.push(Hit {
                 memory,
+                metadata,
                 coverage,
                 score,
                 matched_field,
@@ -2043,6 +2127,7 @@ fn source_hit(
         batch_id: row.get(2)?,
         message_id: row.get(3)?,
         role: row.get(4)?,
+        occurred_at: row.get(6)?,
         matched_terms: if strict {
             BTreeMap::from([("source", terms.to_vec())])
         } else {
@@ -2059,6 +2144,7 @@ fn evidence_message(row: &Row<'_>) -> rusqlite::Result<EvidenceMessage> {
             id: row.get(2)?,
             role: row.get(3)?,
             content: row.get(4)?,
+            occurred_at: row.get(5)?,
         },
     })
 }
@@ -2680,6 +2766,7 @@ mod tests {
         let mine = "\0astrbot:[\"base\",\"a\",\"c\",\"p\",null]";
         let other = "\0astrbot:[\"other\",\"a\",\"c\",\"p\",null]";
         let message = |content: &str| SourceMessage {
+            occurred_at: None,
             id: "1".into(),
             role: "user".into(),
             content: content.into(),
@@ -2753,11 +2840,13 @@ mod tests {
         let store = Store::open(Path::new(":memory:"), "base".into())?;
         let messages = [
             SourceMessage {
+                occurred_at: None,
                 id: "m1".into(),
                 role: "user".into(),
                 content: "你好".into(),
             },
             SourceMessage {
+                occurred_at: None,
                 id: "m2".into(),
                 role: "assistant".into(),
                 content: "你好".into(),
@@ -2799,16 +2888,19 @@ mod tests {
         assert!((hits[0].score - 0.9).abs() < 1e-9);
         let messages = [
             SourceMessage {
+                occurred_at: None,
                 id: "m1".into(),
                 role: "user".into(),
                 content: "一".into(),
             },
             SourceMessage {
+                occurred_at: None,
                 id: "m2".into(),
                 role: "user".into(),
                 content: "二".into(),
             },
             SourceMessage {
+                occurred_at: None,
                 id: "m3".into(),
                 role: "user".into(),
                 content: "三".into(),
@@ -3209,15 +3301,16 @@ mod tests {
         }
         let ranked = |store: &Store| -> Result<Vec<i64>> {
             let query = SearchQuery::new("自行车", SearchOptions::default());
-            let vector::VectorRoute::Ranked(hits) = store.vector_route("test", None, &query)?
+            let vector::VectorRoute::Ranked(hits) =
+                store.vector_route(SearchScope::local("test"), None, &query)?
             else {
                 panic!("expected vector search");
             };
             Ok(hits.iter().map(|hit| hit.memory.id).collect())
         };
-        // 先选最新四条，等时取大 ID。再按余弦截断，等分也取大 ID。
-        assert_eq!(ranked(&store)?, [ids[4], ids[3]]);
-        assert_eq!(ranked(&store)?, [ids[4], ids[3]]);
+        // 最旧的向量也参与全量比较，等分取大 ID。
+        assert_eq!(ranked(&store)?, [ids[5], ids[4]]);
+        assert_eq!(ranked(&store)?, [ids[5], ids[4]]);
         store.db.execute(
             "INSERT INTO memory_vectors(memory_id,model,dimensions,vector,updated_at)
              SELECT memory_id,'model-b',dimensions,?1,updated_at FROM memory_vectors WHERE model='model-a'",
@@ -3245,6 +3338,37 @@ mod tests {
         let result = store.search("自行车 气压", None, 8, 10_000)?;
         assert!(result.vector_used);
         assert_eq!(result_ids(&result), [target.id]);
+        Ok(())
+    }
+
+    #[test]
+    fn only_matching_routes_contribute_to_hybrid_ranking() -> Result<()> {
+        let mut settings = vector_settings("fake");
+        let mut store = Store::open_with(Path::new(":memory:"), "test".into(), settings.clone())?;
+        store.set_providers(Some(Arc::new(FakeEmbedder)), None);
+        let exact = store.write("咖啡 豆子", "fact", 0.5)?;
+        let synonym = store.write("拿铁 配方", "fact", 0.9)?;
+        let lexical = store.write("豆子 烘焙", "fact", 0.5)?;
+        let result = store.search("咖啡", None, 8, 1000)?;
+        assert_eq!(result_ids(&result), [exact.id, synonym.id]);
+        assert_eq!(result.hits[1].coverage, 0);
+        assert_eq!(result.hits[1].matched_field, "vector");
+
+        settings.vector.route_weights.vector = 0.0;
+        store.apply_settings(settings.clone());
+        store.set_providers(Some(Arc::new(FailingEmbedder)), None);
+        let result = store.search("咖啡", None, 8, 1000)?;
+        assert_eq!(result_ids(&result), [exact.id]);
+        assert!(!result.vector_used && result.degraded.is_none());
+
+        settings.vector.route_weights.vector = 1.0;
+        settings.vector.route_weights.lexical = 0.0;
+        settings.vector.route_weights.coverage = 0.0;
+        store.apply_settings(settings);
+        store.set_providers(Some(Arc::new(FakeEmbedder)), None);
+        let result = store.search("咖啡 豆子 烘焙", None, 8, 1000)?;
+        assert_eq!(result_ids(&result), [synonym.id, exact.id]);
+        assert!(!result_ids(&result).contains(&lexical.id));
         Ok(())
     }
 
@@ -3337,8 +3461,9 @@ mod tests {
         let mut store = Store::open_with(&db.0, "test".into(), vector_settings("fake"))?;
         store.set_providers(Some(Arc::new(FailingEmbedder)), None);
         let memory = store.write("alpha 记忆", "fact", 0.5)?;
-        assert_eq!(memory.vector_embedded, Some(false));
-        assert!(memory.vector_error.is_some());
+        let status = serde_json::to_value(&memory)?;
+        assert_eq!(status["vector_embedded"], false);
+        assert!(status["vector_error"].is_string());
         assert!(store.get(memory.id)?.is_some());
         let result = store.search("alpha", None, 8, 10_000)?;
         assert_eq!(result.degraded.as_deref(), Some("embedding_unavailable"));
@@ -3468,7 +3593,7 @@ mod tests {
         let updated = store
             .update(memory.id, "合同 模板")?
             .expect("updated memory");
-        assert_eq!(updated.vector_embedded, Some(true));
+        assert_eq!(serde_json::to_value(&updated)?["vector_embedded"], true);
         assert_eq!(vector_row_count(&store)?, 1);
         assert!(store.search("自行车", None, 8, 10_000)?.hits.is_empty());
         assert_eq!(store.search("协议", None, 8, 10_000)?.hits.len(), 1);
@@ -3645,14 +3770,14 @@ mod tests {
             let mut probe = Store::open_with(&db.0, "test".into(), settings)?;
             probe.set_providers(Some(Arc::new(BigEmbedder)), None);
             let _ = probe.vector_route(
-                "test",
+                SearchScope::local("test"),
                 None,
                 &SearchQuery::new("主题 3", SearchOptions::default()),
             )?;
             let start = Instant::now();
             for round in 0..20 {
                 let _ = probe.vector_route(
-                    "test",
+                    SearchScope::local("test"),
                     None,
                     &SearchQuery::new(&format!("主题 {round}"), SearchOptions::default()),
                 )?;

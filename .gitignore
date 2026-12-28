@@ -44,6 +44,7 @@ engram.*.json
 *.db
 *.db-*
 *.db3
+*.hnsw-*
 *.log
 *.log.*
 *.bak

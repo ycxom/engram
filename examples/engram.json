@@ -6,7 +6,7 @@
     "bind": "127.0.0.1:8765",
     "allowed_hosts": [],
     "mcp_token": null,
-    "adapter_tokens": [{"name": "机器人接入", "token": "REPLACE_WITH_BOT_TOKEN"}],
+    "adapter_tokens": [{"name": "机器人接入", "token": "REPLACE_WITH_BOT_TOKEN", "history_semantic": false}],
     "admin_login": null
   },
   "settings": {
@@ -55,9 +55,14 @@
       "top_k": 30,
       "min_cosine": 0.35,
       "candidate_limit": 5000,
+      "hnsw_threshold": 100000,
+      "hnsw_ef": 128,
+      "quantize": false,
+      "cache_mb": 256,
       "timeout_seconds": 30,
       "batch_size": 32,
       "embed_on_write": true,
+      "async_write": false,
       "route_weights": {
         "lexical": 1.0,
         "coverage": 1.0,

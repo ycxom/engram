@@ -52,7 +52,7 @@ pub(crate) fn attach(
     namespace: &str,
     memory: &Memory,
     actor: &Actor,
-) -> Result<()> {
+) -> Result<i64> {
     check_scope(db, namespace, actor)?;
     let node: Option<i64> = db
         .query_row(
@@ -103,7 +103,7 @@ pub(crate) fn attach(
          ORDER BY is_alias DESC,id DESC LIMIT 1),'用户') WHERE id=?1",
         [node],
     )?;
-    Ok(())
+    Ok(node)
 }
 
 #[cfg(test)]

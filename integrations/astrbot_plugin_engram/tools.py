@@ -125,6 +125,7 @@ class ContextSearch(FunctionTool):
                 **({"strict": True} if strict is True else {}),
                 **({"as_of": as_of} if as_of is not None else {}),
             })
+            result.pop("profile_prompt", None)
             return json.dumps(result, ensure_ascii=False)
         except Exception:
             return '{"error":"Engram context search is currently unavailable."}'

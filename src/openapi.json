@@ -112,10 +112,12 @@
         "type": "object", "required": ["query"],
         "properties": {
           "query": {"type": "string", "minLength": 1, "description": "查询词，长度受 limits.query_chars 限制，默认上限 1024 字符。"},
+          "profile_id": {"type": ["string", "null"], "pattern": "^[a-zA-Z0-9_]{1,128}$", "description": "由宿主提供的当前对话者画像 ID。仅返回已允许 MCP/REST 读取的画像。"},
           "kind": {"type": ["string", "null"], "enum": ["fact", "summary", "message", null]},
           "limit": {"type": ["integer", "null"], "minimum": 1, "default": 8, "description": "最多返回的命中数，受 limits.search_limit 限制。"},
           "max_chars": {"type": ["integer", "null"], "minimum": 1, "default": 2000, "description": "字符预算，受 limits.search_max_chars 限制。"},
           "compact": {"type": "boolean", "default": false},
+          "mode": {"type": "string", "enum": ["fast", "semantic", "deep"], "default": "deep", "description": "fast 仅用本地全文和直接图谱，semantic 允许向量，deep 还允许精排。受服务端配置限制。"},
           "strict": {"type": "boolean", "default": false, "description": "仅返回匹配全部查询词的记忆。"},
           "as_of": {"type": ["string", "null"], "format": "date", "description": "有效日期，默认今天（UTC）。"}
         }
@@ -128,7 +130,10 @@
           "created_at": {"type": "integer", "format": "int64", "description": "Unix 时间戳（秒）。"}, "last_seen_at": {"type": "integer", "format": "int64", "description": "Unix 时间戳（秒）。"},
           "when_to_read": {"type": ["string", "null"]}, "key": {"type": "string"}, "revision": {"type": "integer", "format": "int64"},
           "valid_from": {"type": ["string", "null"], "format": "date"}, "valid_until": {"type": ["string", "null"], "format": "date"},
-          "supersedes_id": {"type": ["integer", "null"], "format": "int64"}, "superseded_at": {"type": ["string", "null"], "format": "date"}
+          "supersedes_id": {"type": ["integer", "null"], "format": "int64"}, "superseded_at": {"type": ["string", "null"], "format": "date"},
+          "vector_pending": {"type":"boolean", "const":true, "description":"记忆已提交，当前写入的向量化任务尚未完成。"},
+          "vector_embedded": {"type":"boolean", "description":"当前写入的向量化任务是否成功。未尝试或仍在等待时省略。"},
+          "vector_error": {"type":"string", "description":"向量化失败原因，正文仍已保存。"}
         }
       },
       "Page": {
@@ -143,14 +148,21 @@
         "type": "object", "required": ["memory", "score", "matched_field", "snippet"],
         "properties": {
           "memory": {"oneOf": [{"$ref": "#/components/schemas/Memory"}, {"$ref": "#/components/schemas/CompactMemory"}]},
-          "score": {"type": "number"}, "matched_field": {"type": "string", "enum": ["content", "when_to_read", "both", "graph"]},
+          "score": {"type": "number"}, "matched_field": {"type": "string", "enum": ["content", "when_to_read", "both", "graph", "vector"]},
           "matched_terms": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "string"}}},
           "snippet": {"type": "string"}, "truncated": {"type": "boolean"}
         }
       },
       "SearchResult": {
         "type": "object", "required": ["hits", "used_chars", "budget_truncated"],
-        "properties": {"hits": {"type": "array", "items": {"$ref": "#/components/schemas/SearchHit"}}, "used_chars": {"type": "integer", "minimum": 0}, "budget_truncated": {"type": "boolean"}}
+        "properties": {
+          "profile_prompt": {"type":"string","description":"当前对话者的性格与回复语气参考，独立于命中字符预算。无授权或无画像时省略。"},
+          "hits": {"type": "array", "items": {"$ref": "#/components/schemas/SearchHit"}},
+          "used_chars": {"type": "integer", "minimum": 0}, "budget_truncated": {"type": "boolean"},
+          "vector_used": {"type":"boolean", "description":"本次查询是否执行了向量检索。"},
+          "reranked": {"type":"boolean", "description":"是否成功应用了模型精排。"},
+          "degraded": {"type":"string", "description":"模型不可用等降级原因。"}
+        }
       },
       "DeleteResult": {"type": "object", "required": ["deleted"], "properties": {"deleted": {"type": "boolean", "const": true}}},
       "Error": {"type": "object", "required": ["detail"], "properties": {"detail": {"type": "string"}, "code": {"type": "string"}, "current_revision": {"type": "integer", "format": "int64"}}}

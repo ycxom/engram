@@ -856,6 +856,7 @@ mod tests {
         let ns = store.settings.social.bindings[2].namespace("base");
         for i in 0..5 {
             let messages = [SourceMessage {
+                occurred_at: None,
                 id: i.to_string(),
                 role: "user".into(),
                 content: format!("开黑{i}{}尾部关键词", "🎈".repeat(80)),
@@ -877,6 +878,7 @@ mod tests {
                 &format!("s{i}"),
                 "不可见",
                 &[SourceMessage {
+                    occurred_at: None,
                     id: "1".into(),
                     role: "user".into(),
                     content: content.to_string(),

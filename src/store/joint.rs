@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use super::{
-    Date, MatchedTerms, SearchQuery, SearchResult, SearchScope, SourceHit, Store,
+    Date, MatchedTerms, MemType, Memory, SearchQuery, SearchResult, SearchScope, SourceHit, Store,
     is_identifier_term, source_hit,
 };
 use anyhow::Result;
@@ -11,11 +11,34 @@ use serde::Serialize;
 #[derive(Serialize)]
 pub struct RankedMemory {
     pub(crate) memory_id: i64,
+    #[serde(flatten)]
+    metadata: RankedMetadata,
     score: f64,
     summary: Option<SummaryMatch>,
     source: Option<SourceHit>,
     #[serde(skip)]
     coverage: usize,
+}
+
+#[derive(Serialize, Clone)]
+pub(super) struct RankedMetadata {
+    kind: String,
+    mem_type: MemType,
+    revision: i64,
+    content_chars: usize,
+    pub(super) truncated: bool,
+}
+
+impl RankedMetadata {
+    pub(super) fn new(memory: &Memory, content_chars: usize) -> Self {
+        Self {
+            kind: memory.kind.clone(),
+            mem_type: memory.mem_type,
+            revision: memory.revision,
+            content_chars,
+            truncated: false,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -43,24 +66,6 @@ impl Store {
         let mut groups = BTreeMap::new();
         // Each branch contributes at most one reciprocal rank to a memory.
         let weight = |rank: usize| 1.0 / (60.0 + rank as f64);
-        for (index, hit) in summaries.hits.iter().enumerate() {
-            let memory_id = hit.memory.id();
-            groups.insert(
-                memory_id,
-                RankedMemory {
-                    memory_id,
-                    score: weight(index),
-                    summary: Some(SummaryMatch {
-                        matched_field: hit.matched_field,
-                        matched_terms: hit.matched_terms.clone(),
-                        snippet: hit.snippet.clone(),
-                    }),
-                    source: None,
-                    coverage: hit.coverage,
-                },
-            );
-        }
-
         // 主动写入的 fact 没有摘要与消息来源。若不为它单独取一路，
         // /astrbot/memorize 写入的事实永远无法出现在联合搜索里；
         // 该分支与既有两路同样用 RRF 倒数排名融合，不改变既有排序。
@@ -71,12 +76,18 @@ impl Store {
             source_limit,
             source_chars,
         )?;
-        for (index, hit) in facts.hits.iter().enumerate() {
+        for (index, hit) in summaries
+            .hits
+            .iter()
+            .enumerate()
+            .chain(facts.hits.iter().enumerate())
+        {
             let memory_id = hit.memory.id();
             groups.insert(
                 memory_id,
                 RankedMemory {
                     memory_id,
+                    metadata: hit.metadata.clone(),
                     score: weight(index),
                     summary: Some(SummaryMatch {
                         matched_field: hit.matched_field,
@@ -113,6 +124,7 @@ impl Store {
                   CROSS JOIN astrbot_batches batch USING (namespace,batch_id)
                   JOIN memories ON memories.id = batch.memory_id AND memories.namespace = batch.namespace
                  WHERE astrbot_source_fts MATCH ('\"' || term.key || '\"' || ?5) AND source.namespace = ?2
+                    AND (?7 IS NULL OR memories.mem_type = ?7)
                     AND {active} AND (NOT term.value OR instr(' ' || astrbot_source_fts.terms || ' ', ' ' || term.key || ' ') > 0)
                  GROUP BY source.seq, batch.memory_id
                  HAVING sum(term.value) = ?4
@@ -122,8 +134,10 @@ impl Store {
                  ) AS position FROM coverage
              )
              SELECT best.memory_id, source.seq, source.batch_id, source.message_id,
-                    source.role, source.content, best.matches
+                    source.role, source.content, source.occurred_at, best.matches,
+                    m.kind,m.mem_type,m.revision,length(m.content)
              FROM best JOIN astrbot_sources source USING (seq)
+             JOIN memories m ON m.id=best.memory_id
              WHERE position = 1 ORDER BY matches DESC, seq DESC LIMIT ?3",
         ))?;
         let mut rows = statement.query(params![
@@ -133,6 +147,7 @@ impl Store {
             identifier_count as i64,
             identifier_filter,
             options.as_of.as_ref().map(Date::as_str),
+            query.mem_type.map(MemType::as_str),
         ])?;
         let mut remaining = source_chars;
         for rank in 0..source_limit {
@@ -142,17 +157,25 @@ impl Store {
             let Some(row) = rows.next()? else { break };
             let source = source_hit(row, terms, remaining, options.strict)?;
             remaining -= source.snippet.chars().count();
-            let group = groups
-                .entry(source.memory_id)
-                .or_insert_with(|| RankedMemory {
+            let group = match groups.entry(source.memory_id) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry) => entry.insert(RankedMemory {
                     memory_id: source.memory_id,
+                    metadata: RankedMetadata {
+                        kind: row.get(8)?,
+                        mem_type: row.get::<_, String>(9)?.parse()?,
+                        revision: row.get(10)?,
+                        content_chars: row.get::<_, i64>(11)? as usize,
+                        truncated: true,
+                    },
                     score: 0.0,
                     summary: None,
                     source: None,
                     coverage: 0,
-                });
+                }),
+            };
             group.score += weight(rank);
-            group.coverage = group.coverage.max(row.get::<_, i64>(6)? as usize);
+            group.coverage = group.coverage.max(row.get::<_, i64>(7)? as usize);
             group.source = Some(source);
         }
         let mut ranked: Vec<_> = groups.into_values().collect();
@@ -189,6 +212,7 @@ mod tests {
         for i in 0..3 {
             let body = format!("violet note {i}");
             let source = SourceMessage {
+                occurred_at: None,
                 id: i.to_string(),
                 role: "user".into(),
                 content: body.clone(),
@@ -228,6 +252,7 @@ mod tests {
                 .iter()
                 .enumerate()
                 .map(|(i, body)| SourceMessage {
+                    occurred_at: None,
                     id: i.to_string(),
                     role: "user".into(),
                     content: body.to_string(),
@@ -265,6 +290,7 @@ mod tests {
                 .iter()
                 .enumerate()
                 .map(|(i, body)| SourceMessage {
+                    occurred_at: None,
                     id: i.to_string(),
                     role: "user".into(),
                     content: (*body).into(),
@@ -308,6 +334,15 @@ mod tests {
         let (ticket, _) = remember("test", "four", "attachment", &["amber fq9k119"])?;
         for (query, expected) in [("amber FQ9K119", Some(ticket)), ("amber FQ9K120", None)] {
             let query = SearchQuery::new(query, SearchOptions::default());
+            let sources = store.search_sources("test", None, &query, 8, 200)?;
+            assert_eq!(
+                sources
+                    .hits
+                    .iter()
+                    .map(|hit| hit.memory_id)
+                    .collect::<Vec<_>>(),
+                expected.into_iter().collect::<Vec<_>>()
+            );
             let summaries = store.search_in_scope(
                 SearchScope::local("test"),
                 &query,

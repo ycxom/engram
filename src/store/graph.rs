@@ -195,27 +195,37 @@ pub(super) fn query_labels(query: &str) -> Vec<String> {
 
 /// Only direct entity-to-memory evidence. The outer query checks access against
 /// the same memory revision, in the same SQLite snapshot as full-text search.
+/// Each node votes for one matched name. Aliases, duplicate edges and homonyms
+/// cannot multiply the same evidence. Additional names contribute at most 0.25.
 pub(super) const ENTITY_MATCHES: &str = "
-    SELECT e.memory_id AS evidence, e.revision AS evidence_version, n.namespace AS space,
-           max(min(e.weight,1.0) * e.confidence) AS strength
-    FROM graph_nodes n JOIN graph_edges e ON e.source_id=n.id
-      JOIN graph_nodes t ON t.id=e.target_id AND t.memory_id=e.memory_id AND t.namespace=n.namespace
-    WHERE ?12 IS NOT NULL AND n.memory_id IS NULL
-      AND n.id IN (
-          SELECT id FROM graph_nodes INDEXED BY graph_entities WHERE namespace IN (?2,?7) AND memory_id IS NULL
-           AND label COLLATE NOCASE IN (SELECT value FROM json_each(?12))
-           AND node_key NOT GLOB 'actor:*'
-          UNION ALL SELECT node_id FROM person_links WHERE normalized_alias IN (SELECT value FROM json_each(?12))
-             OR account IN (SELECT value FROM json_each(?12))
-          UNION ALL SELECT a.node_id FROM actors a WHERE a.namespace=?2 AND (
-             a.account IN (SELECT value FROM json_each(?12)) OR EXISTS (
-               SELECT 1 FROM actor_names an JOIN memories am ON am.id=an.memory_id
-               WHERE an.node_id=a.node_id AND am.namespace=?2 AND {active_name}
-                 AND an.name IN (SELECT value FROM json_each(?12)))))
-      AND (n.namespace=?2 OR ((?10 OR ?8 IS NOT NULL) AND n.namespace=?7))
-      AND (e.expires_at IS NULL OR e.expires_at > unixepoch())
-      AND e.relation IN ('mentioned_in','describes') AND e.weight>0 AND e.confidence>0
-    GROUP BY e.memory_id,e.revision,n.namespace";
+    WITH names AS MATERIALIZED (SELECT value FROM json_each(:labels)),
+    aliases(node, name) AS (
+        SELECT id, lower(label) FROM graph_nodes INDEXED BY graph_entities
+        WHERE namespace IN (:local,:base) AND memory_id IS NULL AND node_key NOT GLOB 'actor:*'
+          AND label COLLATE NOCASE IN names
+        UNION ALL SELECT node_id, CASE WHEN normalized_alias IN names THEN normalized_alias ELSE account END
+          FROM person_links WHERE normalized_alias IN names OR account IN names
+        UNION ALL SELECT node_id, account FROM actors WHERE namespace=:local AND account IN names
+        UNION ALL SELECT a.node_id, an.name FROM actors a JOIN actor_names an ON an.node_id=a.node_id
+          JOIN memories am ON am.id=an.memory_id
+          WHERE a.namespace=:local AND am.namespace=:local AND {active_name} AND an.name IN names
+    ), nodes AS (
+        SELECT node, min(name) AS name FROM aliases WHERE :labels IS NOT NULL GROUP BY node
+    ), direct AS (
+        SELECT e.memory_id AS evidence, e.revision AS evidence_version, n.namespace AS space,
+               max(min(e.weight,1.0) * e.confidence) AS confidence
+        FROM nodes CROSS JOIN graph_nodes n ON n.id=nodes.node
+          CROSS JOIN graph_edges e ON e.source_id=n.id
+          JOIN graph_nodes t ON t.id=e.target_id AND t.memory_id=e.memory_id AND t.namespace=n.namespace
+        WHERE n.memory_id IS NULL AND (n.namespace=:local OR ((:all_sources OR :grants IS NOT NULL) AND n.namespace=:base))
+          AND (e.expires_at IS NULL OR e.expires_at > unixepoch())
+          AND e.relation IN ('mentioned_in','describes') AND e.weight>0 AND e.confidence>0
+        GROUP BY e.memory_id,e.revision,n.namespace,nodes.name
+    )
+    SELECT evidence, evidence_version, space,
+           0.7 * max(confidence) + 0.25 * min(max(confidence), sum(confidence)-max(confidence)) AS strength,
+           count(*) AS labels_matched
+    FROM direct GROUP BY evidence,evidence_version,space";
 
 impl Store {
     /// A bounded local comparison on write, using vectors already stored. These
@@ -331,6 +341,30 @@ mod tests {
     }
 
     #[test]
+    fn multiple_direct_labels_outrank_a_single_label_before_candidate_limit() -> Result<()> {
+        let mut settings = Settings::default();
+        settings.search.candidate_limit = 1;
+        let store = Store::open_with(Path::new(":memory:"), "main".into(), settings)?;
+        let both = store.write("@Nori #Orion 周末集合", "fact", 0.5)?;
+        let single = store.write("@Nori #Nori 晚上聚会", "fact", 0.5)?;
+        // Model an imported note whose labels do not appear in the indexed text.
+        store
+            .db
+            .execute("UPDATE graph_nodes SET label='Mika' WHERE label='Nori'", [])?;
+        store.db.execute(
+            "UPDATE graph_nodes SET label='Vega' WHERE label='Orion'",
+            [],
+        )?;
+        let search =
+            |q: &str| -> Result<i64> { Ok(store.search(q, None, 1, 100)?.hits[0].memory.id()) };
+        assert_eq!(search("Mika Mika")?, single.id);
+        assert_eq!(search("Mika Vega")?, both.id);
+        store.db.execute("UPDATE graph_edges SET expires_at=unixepoch()-1 WHERE source_id IN (SELECT id FROM graph_nodes WHERE label='Vega')", [])?;
+        assert_eq!(search("Mika Vega")?, single.id);
+        Ok(())
+    }
+
+    #[test]
     fn graph_recall_checks_grants_revision_date_and_strict_mode() -> Result<()> {
         let store = Store::open(Path::new(":memory:"), "main".into())?;
         let memory = store
@@ -400,12 +434,28 @@ mod tests {
         assert!(recall("Other", None)?.hits.is_empty());
         assert_eq!(recall("Old", None)?.hits.len(), 1);
         assert!(recall("Old", Some("only"))?.hits.is_empty());
+        let expand = |source: &str, link| {
+            store.get_granted(
+                SearchScope {
+                    namespace: "\0astrbot:chat",
+                    history_sources: &[source.to_owned()],
+                    all_history_sources: false,
+                    linked_scope: link,
+                },
+                memory.id,
+                None,
+            )
+        };
+        assert!(expand("Old", Some("only"))?.is_none());
         store.db.execute(
             "INSERT INTO history_scope_links VALUES ('i',?1,?2,'only')",
             params![memory.id, memory.revision],
         )?;
         assert_eq!(recall("Old", Some("only"))?.hits.len(), 1);
         assert!(recall("Old", Some("other"))?.hits.is_empty());
+        assert!(expand("Old", Some("only"))?.is_some());
+        assert!(expand("Old", Some("other"))?.is_none());
+        assert!(expand("Other", Some("only"))?.is_none());
         store
             .db
             .execute("UPDATE graph_edges SET expires_at = unixepoch()-1", [])?;
@@ -425,6 +475,8 @@ mod tests {
         )?;
         store.update(memory.id, "周末休息")?;
         assert!(recall("Old", None)?.hits.is_empty());
+        assert!(expand("Old", Some("only"))?.is_none());
+        assert!(expand("Old", None)?.is_some());
         assert_eq!(count(&store.db, "SELECT count(*) FROM graph_edges"), 0);
         Ok(())
     }

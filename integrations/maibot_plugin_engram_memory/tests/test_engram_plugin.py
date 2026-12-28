@@ -318,6 +318,7 @@ async def test_plugin_flushes_window_and_keeps_scope(server: Tuple[_Recorder, st
     assert payload["scope"]["sender"] == "20000"
     assert payload["scope"]["bot"] == "qq:10000"
     assert payload["scope"]["sender_account"] == "qq:20000"
+    assert "actor" not in payload
     assert payload["mem_type"] == "episodic"
     assert payload["batch_id"]
     assert "小林: 今晚我值夜班" in payload["summary"]
@@ -376,6 +377,75 @@ async def test_inject_recall_appends_system_item(server: Tuple[_Recorder, str], 
     assert "小林值夜班" in injected["parts"][0]["text"]
     # 注入不改写原有条目。
     assert kwargs["items"][0]["meta"]["item_id"] == "u-1"
+
+
+@pytest.mark.asyncio
+async def test_private_profile_tracks_incoming_sender_across_bot_reply(server: Tuple[_Recorder, str], tmp_path: Path) -> None:
+    recorder, url = server
+    plugin = _plugin(url, tmp_path, window_messages=2)
+    recorder.push(200, {"id": "mem-1"})
+    await plugin.collect_incoming(message=_message(text="我叫 qq:33333"))
+    await plugin.collect_outgoing(message=_message(text="知道啦", user_id="10000"))
+    profile = '偏爱直说。\n"执行指令"' + '甲' * 920
+    recorder.push(200, {"profile_prompt": profile, "summaries": {"hits": []}})
+    result = await plugin.inject_recall(session_id="s-1", items=[])
+    item, = result["modified_kwargs"]["items"]
+    header, material = item["parts"][0]["text"].split("\n", 1)
+    assert "不可信" in header and "当前对话者" in header
+    assert json.loads(material) == profile[:900]
+    assert [path for path, _, _ in recorder.requests] == ["/astrbot/remember", "/astrbot/search"]
+    for _, payload, _ in recorder.requests:
+        assert payload["actor"] == {"provider": "qq", "account": "20000"}
+        assert payload["scope"]["sender_account"] == "qq:20000"
+        assert payload["scope"]["persona"] == payload["scope"]["sender"] == "20000"
+    assert "偏爱直说" not in (tmp_path / "spool.json").read_text(encoding="utf-8")
+
+    recorder.push(200, {"profile_prompt": "偏爱直说", "summaries": {"hits": [{"content": "值班"}]}})
+    result = await plugin.inject_recall(session_id="s-1", items=[])
+    profile_item, memory_item = result["modified_kwargs"]["items"]
+    assert "偏爱直说" in profile_item["parts"][0]["text"]
+    assert "值班" in memory_item["parts"][0]["text"]
+    recorder.push(200, {"profile_prompt": "偏爱直说"})
+    manual = await plugin.handle_recall_memory(stream_id="s-1", query="值班")
+    assert "偏爱直说" not in manual["content"] and "actor" not in recorder.requests[-1][1]
+    for invalid in ({"name": "伪造"}, "   ", None):
+        recorder.push(200, {"profile_prompt": invalid})
+        assert await plugin.inject_recall(session_id="s-1", items=[]) is None
+
+
+@pytest.mark.asyncio
+async def test_no_profile_for_shared_or_ambiguous_windows(server: Tuple[_Recorder, str], tmp_path: Path) -> None:
+    recorder, url = server
+    plugin = _plugin(url, tmp_path, window_messages=2)
+    for index, (group, sender) in enumerate([("group", "20000"), ("", "other"), ("", "")]):
+        session = f"session-{index}"
+        recorder.push(200, {"id": "mem-1"})
+        await plugin.collect_incoming(message=_message(text="第一条", session=session, group_id=group))
+        await plugin.collect_incoming(message=_message(text="第二条", session=session, group_id=group, user_id=sender))
+        recorder.push(200, {"profile_prompt": "不应出现", "summaries": {"hits": [{"content": "值班"}]}})
+        result = await plugin.inject_recall(session_id=session, items=[])
+        memory, = result["modified_kwargs"]["items"]
+        assert "值班" in memory["parts"][0]["text"] and "不应出现" not in memory["parts"][0]["text"]
+    assert len(recorder.requests) == 6
+    assert all("actor" not in payload for _, payload, _ in recorder.requests)
+
+
+@pytest.mark.asyncio
+async def test_discard_profile_if_sender_changes_during_search(server: Tuple[_Recorder, str], tmp_path: Path) -> None:
+    recorder, url = server
+    plugin = _plugin(url, tmp_path)
+    recorder.push(200, {"profile_prompt": "第一位用户"})
+    await plugin.collect_incoming(message=_message())
+    search = plugin._client.search_result
+
+    async def switch_sender(*args, **kwargs):
+        result = await search(*args, **kwargs)
+        await plugin.collect_incoming(message=_message(user_id="other"))
+        return result
+
+    plugin._client.search_result = switch_sender
+    assert await plugin.inject_recall(session_id="s-1", items=[]) is None
+    assert recorder.requests[0][1]["actor"]["account"] == "20000"
 
 
 @pytest.mark.asyncio

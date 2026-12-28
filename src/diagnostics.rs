@@ -122,7 +122,7 @@ pub(crate) async fn run(check: Check, service: &MemoryTools) -> CheckResult {
         Check::Database => (
             "数据库读取",
             Some(
-                service.run_store(crate::store::Store::stats).await
+                service.run_read(crate::store::Store::stats).await
                     .map(|stats| format!("SQLite 可读取，当前记忆库有 {} 条记忆", stats.memories))
                     .map_err(|_| "无法读取 SQLite".into()),
             ),

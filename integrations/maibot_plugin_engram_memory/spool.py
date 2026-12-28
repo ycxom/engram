@@ -32,6 +32,7 @@ class SpoolMessage:
     account_id: str = ""
     user_id: str = ""
     group_id: str = ""
+    private: bool = False
 
     def to_dict(self) -> Dict[str, object]:
         """序列化为落盘结构。"""
@@ -46,6 +47,7 @@ class SpoolMessage:
             "account_id": self.account_id,
             "user_id": self.user_id,
             "group_id": self.group_id,
+            "private": self.private,
         }
 
     @classmethod
@@ -62,6 +64,7 @@ class SpoolMessage:
             account_id=str(raw.get("account_id") or ""),
             user_id=str(raw.get("user_id") or ""),
             group_id=str(raw.get("group_id") or ""),
+            private=raw.get("private") is True,
         )
 
 
@@ -190,6 +193,12 @@ class MessageSpool:
         if buffer is None or not buffer.recent:
             return None
         return buffer.recent[-1]
+
+    def recent_messages(self, stream_id: str) -> List[SpoolMessage]:
+        """保留角色与宿主身份信息，用于检查近期消息是否属于同一私聊。"""
+
+        buffer = self._streams.get(stream_id)
+        return list(buffer.recent) if buffer else []
 
     def pending_count(self, stream_id: str) -> int:
         """当前待写回条数。"""

@@ -19,6 +19,10 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/legacy/v12.sql"),
     include_str!("migrations/legacy/v13.sql"),
     include_str!("migrations/legacy/v14.sql"),
+    include_str!("migrations/v15.sql"),
+    include_str!("migrations/v16.sql"),
+    include_str!("migrations/v17.sql"),
+    include_str!("migrations/v18.sql"),
 ];
 pub(crate) const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
 
@@ -83,5 +87,42 @@ fn apply(db: &Connection, from: u32, target: u32) -> Result<()> {
             _ => {}
         }
     }
+    Ok(())
+}
+
+#[test]
+fn v16_upgrade_keeps_profiles_and_sources_without_guessing_event_metadata() -> Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    reference_schema(&db, 16)?;
+    db.execute_batch(
+        "INSERT INTO memories(id,namespace,kind,content,normalized,terms,importance,revision)
+           VALUES(42,'room','summary','tea','tea','tea',0.5,3);
+         INSERT INTO astrbot_batches(namespace,batch_id,memory_id) VALUES('room','batch',42);
+         INSERT INTO astrbot_sources(seq,namespace,batch_id,message_id,role,content)
+           VALUES(91,'room','batch','m1','user','green tea');
+         INSERT INTO astrbot_source_fts(rowid,terms) VALUES(91,'green tea');
+         INSERT INTO person_profiles(base,target_id,label,personality,tone,clients,mcp)
+           VALUES('base','a_demo','speaker','quiet','brief','[\"demo\"]',0);
+         INSERT INTO person_profile_learning(base,target_id,next_at) VALUES('base','a_demo',123);",
+    )?;
+    initialize(&mut db)?;
+    assert_eq!(version(&db)?, SCHEMA_VERSION);
+    assert!(
+        db.prepare(
+            "SELECT 1 FROM astrbot_source_fts f JOIN astrbot_sources s ON s.seq=f.rowid
+         JOIN astrbot_batches b USING(namespace,batch_id) JOIN memories m ON m.id=b.memory_id
+         WHERE astrbot_source_fts MATCH 'green' AND s.seq=91 AND s.content='green tea'
+           AND s.actor_node_id IS NULL AND s.occurred_at IS NULL AND m.id=42 AND m.revision=3",
+        )?
+        .exists([])?
+    );
+    assert!(
+        db.prepare(
+            "SELECT 1 FROM person_profiles p JOIN person_profile_learning l USING(base,target_id)
+         WHERE p.target_id='a_demo' AND p.tone='brief' AND l.next_at=123",
+        )?
+        .exists([])?
+    );
+    assert!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?);
     Ok(())
 }

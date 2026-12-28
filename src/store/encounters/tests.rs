@@ -257,6 +257,7 @@ fn remember(store: &Store, ns: &str, provider: &str) -> Result<i64> {
             "user",
             "周末野餐",
             &[SourceMessage {
+                occurred_at: None,
                 id: "1".into(),
                 role: "user".into(),
                 content: "一起去野餐".into(),
@@ -327,6 +328,7 @@ fn exact_namespace_sender_provider_and_live_batch_are_required() -> Result<()> {
         "assistant",
         "周末野餐",
         &[SourceMessage {
+            occurred_at: None,
             id: "2".into(),
             role: "assistant".into(),
             content: "好的".into(),

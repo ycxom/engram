@@ -29,6 +29,7 @@ MEMORIZE_PATH = "/astrbot/memorize"
 STATS_PATH = "/astrbot/stats"
 HEALTH_PATH = "/health"
 QUERY_MAX_CHARS = 1024
+PROFILE_MAX_CHARS = 900
 #: `/astrbot/recent` 的条数上限，与 Engram `limits.list_limit` 默认值一致。
 RECENT_MAX_LIMIT = 50
 #: conversation / persona / sender 缺省时的保留身份，平台账号不会以 `~` 开头。
@@ -49,6 +50,17 @@ class EngramScope:
     sender: str = ""
     bot: str = ""
     sender_account: str = ""
+    private: bool = False
+
+    def private_actor(self) -> Dict[str, str]:
+        """仅从宿主确认的单人私聊作用域提取身份，不解析昵称和消息正文。"""
+
+        provider, _, account = self.sender_account.partition(":")
+        if (not self.private or not provider or len(provider) > 64 or provider.strip() != provider
+                or not account or account != self.sender or account == UNSPECIFIED
+                or not self.sender_account.isprintable() or self.bot == self.sender_account):
+            return {}
+        return {"provider": provider, "account": account}
 
     def to_payload(self) -> Dict[str, Any]:
         """Engram 要求 adapter/conversation/persona/sender 四项都非空。
@@ -88,6 +100,12 @@ class MemoryHit:
     score: float = 0.0
     mem_type: str = ""
     sources: Sequence[Mapping[str, Any]] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True)
+class SearchResult:
+    hits: List[MemoryHit]
+    profile_prompt: str = ""
 
 
 @dataclass(frozen=True)
@@ -143,15 +161,30 @@ class EngramClient:
         limit: int = 4,
         channel: bool = False,
     ) -> List[MemoryHit]:
-        """按 query 检索当前作用域的记忆。"""
+        """命令和工具只返回记忆，不请求人物画像。"""
+
+        return (await self.search_result(scope, query, limit=limit, channel=channel)).hits
+
+    async def search_result(
+        self,
+        scope: EngramScope,
+        query: str,
+        *,
+        limit: int = 4,
+        channel: bool = False,
+        include_profile: bool = False,
+    ) -> SearchResult:
+        """把画像与本次检索结果一起返回，避免并发会话复用上次响应。"""
 
         clean_query = str(query or "").strip()
         if not clean_query:
-            return []
+            return SearchResult([])
         self._search_calls += 1
+        actor = scope.private_actor() if include_profile and not channel else {}
         payload = {
             "scope": scope.to_payload(),
             "channel": bool(channel),
+            **({"actor": actor} if actor else {}),
             "query": clean_query[-QUERY_MAX_CHARS:],
             "limit": max(1, int(limit)),
         }
@@ -163,7 +196,9 @@ class EngramClient:
             raise
         if not isinstance(data, dict):
             raise EngramError(f"{SEARCH_PATH} 返回的 JSON 不是对象")
-        return _hits_from_search(data)
+        raw = data.get("profile_prompt")
+        profile = raw.strip()[:PROFILE_MAX_CHARS] if actor and isinstance(raw, str) else ""
+        return SearchResult(_hits_from_search(data), profile.encode("utf-8", "replace").decode("utf-8"))
 
     async def remember(
         self,
@@ -188,6 +223,9 @@ class EngramClient:
             "summary": clean_summary,
             "messages": [dict(item) for item in messages],
         }
+        if not channel and any(item.get("role") == "user" for item in messages):
+            if actor := scope.private_actor():
+                payload["actor"] = actor
         if mem_type:
             payload["mem_type"] = mem_type
         try:

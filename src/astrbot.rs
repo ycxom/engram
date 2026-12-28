@@ -20,8 +20,19 @@ use crate::{
     tools::{MemoryTools, WHEN_TO_READ_ERROR, valid_when_to_read},
 };
 
+mod feedback;
+mod records;
+mod relationship;
+mod timeline;
+mod walk;
+
 pub fn routes(service: MemoryTools, body_bytes: usize) -> Router {
     Router::new()
+        .merge(feedback::routes())
+        .merge(records::routes())
+        .merge(relationship::routes())
+        .merge(timeline::routes())
+        .merge(walk::routes())
         .route("/astrbot/search", post(search))
         .route("/astrbot/recall", post(recall))
         .route("/astrbot/identity", post(identity))
@@ -41,6 +52,72 @@ pub fn routes(service: MemoryTools, body_bytes: usize) -> Router {
 }
 
 type Client = Option<Extension<crate::HistoryGrant>>;
+
+fn read_scope<'a>(
+    namespace: &'a str,
+    access: &'a Client,
+    linked_scope: Option<&'a str>,
+) -> SearchScope<'a> {
+    SearchScope {
+        namespace,
+        history_sources: access
+            .as_ref()
+            .map_or(&[], |Extension(g)| g.sources.as_ref()),
+        all_history_sources: access.as_ref().is_some_and(|Extension(g)| g.all),
+        linked_scope,
+    }
+}
+
+#[derive(Deserialize)]
+struct PersonalScope {
+    scope: Scope,
+    actor: crate::store::actors::Actor,
+    #[serde(default)]
+    channel: bool,
+}
+
+impl PersonalScope {
+    fn validate(&self) -> Result<(), ApiError> {
+        self.scope.validate()?;
+        require(
+            !self.channel && self.scope.matches_actor(&self.actor),
+            "personal records require the individual sender and matching actor",
+        )
+    }
+
+    fn resolve(&self, store: &crate::Store, access: &Client) -> anyhow::Result<(String, String)> {
+        let scope = &self.scope;
+        let accounts = &store.settings().accounts;
+        let Extension(grant) = access
+            .as_ref()
+            .filter(|Extension(g)| {
+                g.unique_client
+                    && scope.individual(accounts)
+                    && !scope
+                        .bot
+                        .as_deref()
+                        .is_some_and(|bot| accounts.group_of(bot).is_some())
+            })
+            .ok_or(crate::social::Forbidden)?;
+        let namespace = scope.checked_namespace(store, false, access)?;
+        store.check_personal_actor(&namespace, &self.actor)?;
+        // Never derive a private record key from display names, an inferred link or an alias alone.
+        let owner = serde_json::json!([
+            grant.client.as_ref(),
+            namespace,
+            scope.adapter,
+            scope.conversation,
+            scope.persona,
+            scope.sender,
+            scope.bot,
+            scope.sender_account,
+            self.actor.provider,
+            self.actor.account
+        ])
+        .to_string();
+        Ok((owner, namespace))
+    }
+}
 
 // Serde also accepts positional arrays for structs. Require named fields at both
 // levels without losing duplicate-key detection by parsing through a JSON Value.
@@ -230,6 +307,22 @@ struct Scope {
 }
 
 impl Scope {
+    fn linked_scope(&self, store: &crate::Store, access: &Client) -> Option<String> {
+        access
+            .as_ref()
+            .filter(|Extension(grant)| grant.linked_only)
+            .map(|_| {
+                serde_json::json!([
+                    store.namespace(),
+                    self.adapter,
+                    self.conversation,
+                    self.persona,
+                    self.sender
+                ])
+                .to_string()
+            })
+    }
+
     fn validate(&self) -> Result<(), ApiError> {
         for value in [
             &self.adapter,
@@ -307,6 +400,26 @@ impl Scope {
         Ok(namespace)
     }
 
+    fn matches_actor(&self, actor: &crate::store::actors::Actor) -> bool {
+        actor.validate().is_ok()
+            && actor.account == self.sender
+            && self
+                .sender_account
+                .as_ref()
+                .is_none_or(|s| *s == format!("{}:{}", actor.provider, actor.account))
+    }
+
+    fn individual(&self, accounts: &AccountsSettings) -> bool {
+        !self
+            .bot
+            .as_deref()
+            .is_some_and(|b| accounts.shares_across_chats(b))
+            && !self
+                .sender_account
+                .as_deref()
+                .is_some_and(|s| accounts.group_of(s).is_some())
+    }
+
     fn namespace(&self, base: &str, channel: bool, accounts: &AccountsSettings) -> String {
         // Reserve this prefix outside the set of valid MCP namespaces. A JSON tuple
         // preserves field boundaries even when platform IDs contain separators.
@@ -336,12 +449,61 @@ struct ScopedQuery {
     #[serde(default)]
     channel: bool,
     query: String,
+    mem_type: Option<MemType>,
     #[serde(flatten)]
     options: crate::store::SearchOptions,
 }
 
 impl ScopedQuery {
+    fn search_query(&self) -> SearchQuery<'_> {
+        let mut query = SearchQuery::new(self.query.trim(), self.options);
+        query.mem_type = self.mem_type;
+        query
+    }
+
+    fn profile(
+        &self,
+        store: &crate::Store,
+        access: &Client,
+        actor: Option<&crate::store::actors::Actor>,
+        namespace: &str,
+    ) -> anyhow::Result<Option<String>> {
+        let Some(Extension(grant)) = access else {
+            return Ok(None);
+        };
+        let scope = &self.scope;
+        if !grant.unique_client || self.channel || !scope.individual(&store.settings().accounts) {
+            return Ok(None);
+        }
+        if let Some(actor) = actor {
+            if !scope.matches_actor(actor) {
+                return Ok(None);
+            }
+            return store.actor_profile(&grant.client, actor, namespace);
+        }
+        if let Some(binding) = store.settings().social.bindings.iter().find(|b| {
+            b.client == grant.client.as_ref()
+                && b.fields()
+                    == (
+                        &scope.adapter,
+                        &scope.conversation,
+                        &scope.persona,
+                        &scope.sender,
+                    )
+                && b.namespace(store.namespace()) == namespace
+        }) {
+            return store.binding_profile(binding);
+        }
+        Ok(None)
+    }
+
     fn checked_namespace(&self, store: &crate::Store, access: &Client) -> anyhow::Result<String> {
+        if access
+            .as_ref()
+            .is_some_and(|Extension(g)| g.retired.load(std::sync::atomic::Ordering::Acquire))
+        {
+            return Err(crate::social::Forbidden.into());
+        }
         self.scope.checked_namespace(store, self.channel, access)
     }
 
@@ -357,6 +519,7 @@ impl ScopedQuery {
 #[derive(Deserialize)]
 struct RecallArgs {
     actor: Option<crate::store::actors::Actor>,
+    kinds: Option<Vec<String>>,
     #[serde(flatten)]
     scoped: ScopedQuery,
     limit: Option<usize>,
@@ -365,6 +528,7 @@ struct RecallArgs {
 
 #[derive(Deserialize)]
 struct JointSearchArgs {
+    actor: Option<crate::store::actors::Actor>,
     #[serde(flatten)]
     scoped: ScopedQuery,
     summary_limit: Option<usize>,
@@ -375,6 +539,8 @@ struct JointSearchArgs {
 
 #[derive(Serialize)]
 struct JointSearchResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profile_prompt: Option<String>,
     summaries: SearchResult,
     sources: SourceSearchResult,
     ranked: Vec<RankedMemory>,
@@ -425,6 +591,8 @@ pub struct SourceMessage {
     pub id: String,
     pub role: String,
     pub content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub occurred_at: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -536,34 +704,43 @@ async fn search(
         search_budget(args.source_limit, args.source_max_chars, &settings)?;
     Ok(Json(
         service
-            .run_store(move |store| {
-                let namespace = args.scoped.checked_namespace(store, &access)?;
-                let query = SearchQuery::new(args.scoped.query.trim(), args.scoped.options);
-                let summaries = store.search_in_scope(
-                    SearchScope::local(&namespace),
-                    &query,
-                    Some("summary"),
-                    summary_limit,
-                    summary_chars,
-                )?;
-                Ok(JointSearchResult {
-                    ranked: store.ranked_memories(
-                        &namespace,
+            .run_search(
+                args.scoped.options.mode != crate::store::SearchMode::Fast,
+                move |store| {
+                    let namespace = args.scoped.checked_namespace(store, &access)?;
+                    let query = args.scoped.search_query();
+                    let summaries = store.search_in_scope(
+                        SearchScope::local(&namespace),
                         &query,
-                        &summaries,
-                        (source_limit, source_chars),
-                        summary_limit.max(source_limit),
-                    )?,
-                    summaries,
-                    sources: store.search_sources(
-                        &namespace,
-                        None,
-                        &query,
-                        source_limit,
-                        source_chars,
-                    )?,
-                })
-            })
+                        Some("summary"),
+                        summary_limit,
+                        summary_chars,
+                    )?;
+                    Ok(JointSearchResult {
+                        profile_prompt: args.scoped.profile(
+                            store,
+                            &access,
+                            args.actor.as_ref(),
+                            &namespace,
+                        )?,
+                        ranked: store.ranked_memories(
+                            &namespace,
+                            &query,
+                            &summaries,
+                            (source_limit, source_chars),
+                            summary_limit.max(source_limit),
+                        )?,
+                        summaries,
+                        sources: store.search_sources(
+                            &namespace,
+                            None,
+                            &query,
+                            source_limit,
+                            source_chars,
+                        )?,
+                    })
+                },
+            )
             .await
             .inspect(|result| {
                 service.activity.record(
@@ -580,6 +757,8 @@ async fn search(
 
 #[derive(Serialize)]
 struct RecallReply {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profile_prompt: Option<String>,
     #[serde(flatten)]
     result: SearchResult,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -595,36 +774,43 @@ async fn recall(
 ) -> Result<Json<RecallReply>, ApiError> {
     let settings = service.settings();
     args.scoped.validate(&settings)?;
+    if let Some(kinds) = &args.kinds {
+        let mut seen = HashSet::new();
+        require(
+            !kinds.is_empty()
+                && kinds
+                    .iter()
+                    .all(|k| MEMORY_KINDS.contains(&k.as_str()) && seen.insert(k)),
+            "kinds must contain distinct values from fact, summary, message",
+        )?;
+    }
     if let Some(actor) = &args.actor {
         require(
-            !args.scoped.channel
-                && actor.validate().is_ok()
-                && actor.account == args.scoped.scope.sender,
+            !args.scoped.channel && args.scoped.scope.matches_actor(actor),
             "recognition requires the actual individual sender",
         )?;
     }
     let (limit, max_chars) = search_budget(args.limit, args.max_chars, &settings)?;
+    use crate::store::SearchMode;
+    let mode = args.scoped.options.mode;
+    let historical = access
+        .as_ref()
+        .is_some_and(|Extension(g)| g.all || !g.sources.is_empty());
+    let history_semantic = historical
+        && matches!(mode, SearchMode::Semantic | SearchMode::Deep)
+        && access
+            .as_ref()
+            .is_some_and(|Extension(g)| g.history_semantic);
+    let slow = if historical {
+        history_semantic
+    } else {
+        mode != SearchMode::Fast
+    };
     Ok(Json(
         service
-            .run_store(move |store| {
+            .run_search(slow, move |store| {
                 let namespace = args.scoped.checked_namespace(store, &access)?;
-                let history_sources = access
-                    .as_ref()
-                    .map_or(&[][..], |Extension(grant)| grant.sources.as_ref());
-                let linked_scope = access
-                    .as_ref()
-                    .filter(|Extension(grant)| grant.linked_only)
-                    .map(|_| {
-                        let scope = &args.scoped.scope;
-                        serde_json::json!([
-                            store.namespace(),
-                            scope.adapter,
-                            scope.conversation,
-                            scope.persona,
-                            scope.sender
-                        ])
-                        .to_string()
-                    });
+                let linked_scope = args.scoped.scope.linked_scope(store, &access);
                 // Recognition never broadens the candidate set or discloses another chat's labels.
                 let (familiar, known) = if let Some(actor) = args.actor.as_ref().filter(|actor| {
                     access.as_ref().is_some_and(|Extension(g)| {
@@ -636,21 +822,23 @@ async fn recall(
                 } else {
                     (None, None)
                 };
+                let mut query = args.scoped.search_query();
+                query.history_semantic = history_semantic;
+                query.kinds = args.kinds.as_deref();
                 let result = store.search_in_scope(
-                    SearchScope {
-                        namespace: &namespace,
-                        history_sources,
-                        all_history_sources: access
-                            .as_ref()
-                            .is_some_and(|Extension(grant)| grant.all),
-                        linked_scope: linked_scope.as_deref(),
-                    },
-                    &SearchQuery::new(args.scoped.query.trim(), args.scoped.options),
-                    Some("summary"),
+                    read_scope(&namespace, &access, linked_scope.as_deref()),
+                    &query,
+                    args.kinds.is_none().then_some("summary"),
                     limit,
                     max_chars,
                 )?;
                 Ok(RecallReply {
+                    profile_prompt: args.scoped.profile(
+                        store,
+                        &access,
+                        args.actor.as_ref(),
+                        &namespace,
+                    )?,
                     result,
                     familiar,
                     known,
@@ -676,12 +864,12 @@ async fn search_sources(
     require(id.is_none_or(|id| id > 0), "id must be positive")?;
     Ok(Json(
         service
-            .run_store(move |store| {
+            .run_read(move |store| {
                 let namespace = search.scoped.checked_namespace(store, &access)?;
                 store.search_sources(
                     &namespace,
                     id,
-                    &SearchQuery::new(search.scoped.query.trim(), search.scoped.options),
+                    &search.scoped.search_query(),
                     limit,
                     max_chars,
                 )
@@ -721,8 +909,7 @@ async fn remember(
     if let Some(actor) = &args.actor {
         require(
             !args.channel
-                && actor.validate().is_ok()
-                && actor.account == args.scope.sender
+                && args.scope.matches_actor(actor)
                 && args.messages.iter().any(|m| m.role == "user"),
             "actor requires an individual sender matching the source user",
         )?;
@@ -741,6 +928,12 @@ async fn remember(
             valid_text(&message.content, settings.astrbot.message_chars),
             "message content must contain 1–configured limit characters and no NUL",
         )?;
+        require(
+            message
+                .occurred_at
+                .is_none_or(|time| (0..=253402300799).contains(&time)),
+            "occurred_at must be Unix seconds in 1970–9999",
+        )?;
     }
     let (id, created, mem_type) = service
         .run_store(move |store| {
@@ -753,7 +946,9 @@ async fn remember(
                 args.when_to_read.as_deref().map(str::trim),
                 args.validity,
                 args.mem_type,
-                args.actor.as_ref(),
+                args.actor
+                    .as_ref()
+                    .filter(|_| args.scope.individual(&store.settings().accounts)),
             )
         })
         .await?;
@@ -847,7 +1042,7 @@ async fn evidence(
         "after and source_seq are mutually exclusive",
     )?;
     service
-        .run_store(move |store| {
+        .run_read(move |store| {
             let namespace = args.scope.checked_namespace(store, args.channel, &access)?;
             match args.source_seq {
                 Some(seq) => store.evidence_source(&namespace, args.id, seq, args.as_of),
@@ -872,9 +1067,14 @@ async fn get(
     args.scope.validate()?;
     require(args.id > 0, "id must be positive")?;
     service
-        .run_store(move |store| {
+        .run_read(move |store| {
             let namespace = args.scope.checked_namespace(store, args.channel, &access)?;
-            store.get_on(&namespace, Some(args.id), None, Some("summary"), args.as_of)
+            let linked = args.scope.linked_scope(store, &access);
+            store.get_granted(
+                read_scope(&namespace, &access, linked.as_deref()),
+                args.id,
+                args.as_of,
+            )
         })
         .await?
         .inspect(|memory| service.activity.record([memory.id]))
@@ -903,7 +1103,7 @@ async fn recent(
     }
     Ok(Json(
         service
-            .run_store(move |store| {
+            .run_read(move |store| {
                 let namespace = args.scope.checked_namespace(store, args.channel, &access)?;
                 store.list_recent_in(&namespace, limit, args.kind.as_deref(), args.mem_type)
             })
@@ -963,7 +1163,7 @@ async fn stats(
     args.scope.as_ref().map(Scope::validate).transpose()?;
     Ok(Json(
         service
-            .run_store(move |store| {
+            .run_read(move |store| {
                 let namespace = args
                     .scope
                     .map(|scope| scope.checked_namespace(store, args.channel, &access))
@@ -1329,6 +1529,79 @@ mod tests {
                 assert_eq!(found["summaries"]["degraded"], "embedding_unavailable");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn per_request_mode_limits_external_calls_without_changing_settings() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        #[derive(Default)]
+        struct Calls {
+            embeds: AtomicUsize,
+            reranks: AtomicUsize,
+        }
+        impl crate::embedding::EmbeddingProvider for Calls {
+            fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
+                self.embeds.fetch_add(1, Ordering::Relaxed);
+                Ok(vec![vec![1.0, 0.0]; texts.len()])
+            }
+        }
+        impl crate::rerank::RerankProvider for Calls {
+            fn rerank(&self, _: &str, docs: &[String]) -> Result<Vec<usize>, String> {
+                self.reranks.fetch_add(1, Ordering::Relaxed);
+                Ok((0..docs.len()).rev().collect())
+            }
+        }
+        let counts = Arc::new(Calls::default());
+        let mut settings = Settings::default();
+        settings.vector.enabled = true;
+        settings.vector.embed_on_write = false;
+        settings.rerank.enabled = true;
+        let mut store = Store::open_with(Path::new(":memory:"), "probe".into(), settings).unwrap();
+        store.set_providers(Some(counts.clone()), Some(counts.clone()));
+        let service = MemoryTools::new(store);
+        for content in ["violet one", "violet two"] {
+            let (status, _) = call(
+                &service,
+                "/astrbot/memorize",
+                json!({"scope":memorize_scope(), "content":content}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+        }
+        for (mode, embeds, reranks) in [
+            ("fast", 0, 0),
+            ("semantic", 1, 0),
+            ("deep", 2, 1),
+            ("fast", 2, 1),
+            ("", 3, 2),
+        ] {
+            let mut args = json!({"scope":memorize_scope(), "query":"violet", "kinds":["fact"],
+                                "strict":true, "compact":true, "max_chars":3});
+            if !mode.is_empty() {
+                args["mode"] = json!(mode);
+            }
+            let (status, result) = call(&service, "/astrbot/recall", args).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(counts.embeds.load(Ordering::Relaxed), embeds);
+            assert_eq!(counts.reranks.load(Ordering::Relaxed), reranks);
+            assert_eq!(result["hits"].as_array().unwrap().len(), 2);
+            assert_eq!(result["used_chars"], 3);
+            assert_eq!(result["vector_used"], mode != "fast");
+            assert_eq!(result["reranked"], mode == "deep" || mode.is_empty());
+        }
+        let (status, result) = call(
+            &service,
+            "/astrbot/search",
+            json!({"scope":memorize_scope(),"query":"violet","mode":"fast"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(result["ranked"].as_array().unwrap().len(), 2);
+        assert_eq!(counts.embeds.load(Ordering::Relaxed), 3);
+        assert_eq!(counts.reranks.load(Ordering::Relaxed), 2);
     }
 
     #[tokio::test]

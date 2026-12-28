@@ -336,7 +336,8 @@ async def main(args):
         args.mode, [args.mode]
     )
     token = secrets.token_hex(24)
-    settings = {"search": {"freshness_decay": 0.0}}
+    # Keep scores deterministic across second boundaries, including typed memories.
+    settings = {"lifecycle": {"enabled": False}, "search": {"freshness_decay": 0.0}}
     scratch = Path(__file__).resolve().parents[1] / "target"
     scratch.mkdir(exist_ok=True)
     with TemporaryDirectory(prefix="engram-recall-", dir=scratch) as directory:

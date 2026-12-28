@@ -19,7 +19,10 @@ use std::{
     fs,
     net::SocketAddr,
     path::{Path, PathBuf},
-    sync::{Arc, RwLock},
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use anyhow::{Context, Result, ensure};
@@ -344,6 +347,8 @@ struct AdapterToken {
     #[serde(default)]
     linked_history_only: bool,
     #[serde(default)]
+    history_semantic: bool,
+    #[serde(default)]
     recognition_providers: Vec<String>,
     #[serde(default)]
     group_recognition_adapters: Vec<String>,
@@ -354,9 +359,12 @@ struct AdapterToken {
 #[derive(Clone)]
 struct HistoryGrant {
     client: Arc<str>,
+    unique_client: bool,
     sources: Arc<[String]>,
     all: bool,
     linked_only: bool,
+    history_semantic: bool,
+    retired: Arc<AtomicBool>,
     recognition_providers: Arc<[String]>,
     group_recognition_adapters: Arc<[String]>,
     identity_inference: bool,
@@ -416,6 +424,7 @@ async fn guard_rest(State(access): State<HttpAccess>, request: Request, next: Ne
 struct AdapterAccess {
     tokens: Arc<Vec<(HeaderValue, HistoryGrant)>>,
     hosts: Vec<Authority>,
+    service: Arc<MemoryTools>,
 }
 
 async fn guard_adapter(
@@ -434,8 +443,10 @@ async fn guard_adapter(
         )
             .into_response();
     };
+    let recall = matches!(request.uri().path(), "/astrbot/recall" | "/astrbot/search");
+    let settings = recall.then(|| access.service.settings());
     request.extensions_mut().insert(history.clone());
-    check_http(
+    let response = check_http(
         HttpAccess {
             authorization: Some(token.clone()),
             allowed_hosts: access.hosts,
@@ -444,7 +455,16 @@ async fn guard_adapter(
         next,
         false,
     )
-    .await
+    .await;
+    // Saving account groups swaps settings without retiring the HTTP router. Compare
+    // snapshot identity so even a revoke and regrant during model I/O is detected.
+    if let Some(snapshot) = settings
+        && (history.retired.load(Ordering::Acquire)
+            || !Arc::ptr_eq(&snapshot, &access.service.settings()))
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    response
 }
 
 fn matches_bearer(request: &Request, expected: &HeaderValue) -> bool {
@@ -739,7 +759,9 @@ async fn shutdown_signal() {
 
 struct ActiveHttp {
     router: Router,
+    retired: Arc<AtomicBool>,
     allowed_hosts: Arc<Vec<Authority>>,
+    profile_clients: Vec<String>,
 }
 
 struct HttpRoutes {
@@ -760,7 +782,9 @@ impl HttpRoutes {
             bind: http.bind,
             active: RwLock::new(ActiveHttp {
                 router: Router::new(),
+                retired: Arc::default(),
                 allowed_hosts: Arc::default(),
+                profile_clients: Vec::new(),
             }),
             stream_sessions: Arc::new(LocalSessionManager::default()),
             legacy_sessions: legacy::Sessions::default(),
@@ -776,7 +800,9 @@ impl HttpRoutes {
     }
 
     fn activate(&self, active: ActiveHttp) {
-        *self.active.write().unwrap() = active;
+        let mut current = self.active.write().unwrap();
+        current.retired.store(true, Ordering::Release);
+        *current = active;
     }
 
     fn prepare(
@@ -792,6 +818,12 @@ impl HttpRoutes {
             .map(|host| parse_host(host))
             .collect::<Result<Vec<_>>>()?;
         let authorization = bearer(http.mcp_token.as_deref(), "http.mcp_token")?;
+        // A client name is an ACL principal only while exactly one token owns it.
+        let mut counts = std::collections::BTreeMap::new();
+        for entry in &http.adapter_tokens {
+            *counts.entry(entry.name.clone()).or_insert(0) += 1;
+        }
+        let retired = Arc::<AtomicBool>::default();
         let adapter_tokens = http
             .adapter_tokens
             .iter()
@@ -802,9 +834,12 @@ impl HttpRoutes {
                     header,
                     HistoryGrant {
                         client: entry.name.as_str().into(),
+                        unique_client: counts[&entry.name] == 1,
                         sources: entry.history_sources.clone().into(),
                         all: entry.all_history_sources,
                         linked_only: entry.linked_history_only,
+                        history_semantic: entry.history_semantic,
+                        retired: retired.clone(),
                         recognition_providers: entry.recognition_providers.clone().into(),
                         group_recognition_adapters: entry.group_recognition_adapters.clone().into(),
                         identity_inference: entry.identity_inference,
@@ -873,6 +908,7 @@ impl HttpRoutes {
                     AdapterAccess {
                         tokens: Arc::new(adapter_tokens),
                         hosts: allowed_hosts.clone(),
+                        service: Arc::new(service.clone()),
                     },
                     guard_adapter,
                 ))
@@ -899,8 +935,13 @@ impl HttpRoutes {
             app = app.merge(adapter);
         }
         Ok(ActiveHttp {
+            retired,
             router: app.layer(middleware::from_fn(diagnostics::log_request)),
             allowed_hosts: Arc::new(allowed_hosts),
+            profile_clients: counts
+                .into_iter()
+                .filter_map(|(name, n)| (n == 1).then_some(name))
+                .collect(),
         })
     }
 }

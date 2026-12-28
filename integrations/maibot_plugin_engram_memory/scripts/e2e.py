@@ -22,6 +22,7 @@ import asyncio
 import importlib.util
 import json
 import os
+import secrets
 import socket
 import shutil
 import subprocess
@@ -59,7 +60,7 @@ def free_port() -> int:
         return int(probe.getsockname()[1])
 
 
-def write_config(root: Path, port: int) -> Path:
+def write_config(root: Path, port: int, login: Dict[str, str]) -> Path:
     """写临时 Engram 配置。"""
 
     config = {
@@ -69,13 +70,32 @@ def write_config(root: Path, port: int) -> Path:
         "http": {
             "bind": f"127.0.0.1:{port}",
             "allowed_hosts": [],
-            "astrbot_token": TOKEN,
+            "adapter_tokens": [{"name": "mai", "token": TOKEN}],
+            "admin_login": login,
             "mcp_token": MCP_TOKEN,
         },
     }
     path = root / "engram.json"
     path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
     return path
+
+
+def authorize_profile(url: str, login: Dict[str, str]) -> None:
+    import urllib.request
+
+    admin = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor())
+    admin.addheaders = [("Origin", url)]
+    headers = {"Content-Type": "application/json"}
+    with admin.open(urllib.request.Request(url + "/login", json.dumps(login).encode(), headers), timeout=5):
+        pass
+    with admin.open(url + "/api/people", timeout=5) as response:
+        person, = json.load(response)["people"]
+    target, = person["profile_targets"]
+    edit = dict(person_id=person["id"], target_id=target["id"], personality="偏爱短句",
+                tone="轻松调侃", mcp=False, clients=["mai"])
+    request = urllib.request.Request(url + "/api/people/profile", json.dumps(edit).encode(), headers, method="PUT")
+    with admin.open(request, timeout=5) as response:
+        assert json.load(response)["ok"]
 
 
 def wait_healthy(url: str, process: subprocess.Popen[Any], timeout: float = 20.0) -> None:
@@ -134,7 +154,8 @@ async def run(binary: Path, *, keep: bool) -> None:
     plugin_module = load_plugin_module()
     root = Path(tempfile.mkdtemp(prefix="engram-e2e-"))
     port = free_port()
-    config_path = write_config(root, port)
+    login = {"username": "admin", "password": secrets.token_urlsafe(24)}
+    config_path = write_config(root, port, login)
     url = f"http://127.0.0.1:{port}"
 
     process = subprocess.Popen(
@@ -202,6 +223,17 @@ async def run(binary: Path, *, keep: bool) -> None:
         assert ok is True, reply
         assert context.sent and "门禁" in context.sent[-1], context.sent[-1]
         checks.append("命令 engram_search")
+
+        await plugin.collect_incoming(message=message("周日去画展", role_user="20000", session="private"))
+        await plugin.collect_outgoing(message=message("好呀", role_user="10000", session="private"))
+        await asyncio.to_thread(authorize_profile, url, login)
+        await plugin.collect_incoming(message=message("你好", role_user="20000", session="new-private"))
+        result = await plugin.inject_recall(session_id="new-private", items=[])
+        item, = result["modified_kwargs"]["items"]
+        assert "轻松调侃" in item["parts"][0]["text"] and "画展" not in item["parts"][0]["text"]
+        group = await plugin.inject_recall(session_id="e2e-session", items=[])
+        assert "轻松调侃" not in str(group)
+        checks.append("私聊跨会话注入已授权画像，群聊跳过")
 
         await plugin.on_unload()
     finally:

@@ -246,6 +246,7 @@ mod tests {
                 batch,
                 "小林值夜班",
                 &[SourceMessage {
+                    occurred_at: None,
                     id: "m1".into(),
                     role: "user".into(),
                     content: format!("roster {batch}"),

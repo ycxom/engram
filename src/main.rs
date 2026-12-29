@@ -157,6 +157,17 @@ impl Config {
         self.settings
             .validate()
             .map_err(|error| anyhow::anyhow!("settings.{error}"))?;
+        for client in &self.settings.profiles.auto_clients {
+            ensure!(
+                self.http
+                    .adapter_tokens
+                    .iter()
+                    .filter(|entry| &entry.name == client)
+                    .count()
+                    == 1,
+                "settings.profiles.auto_clients 中的机器人名称必须存在且唯一，请检查画像读取授权"
+            );
+        }
         for binding in &self.settings.social.bindings {
             ensure!(
                 self.http
@@ -687,14 +698,24 @@ async fn serve_http(
 ) -> Result<()> {
     let bind = http.bind;
     let login = http.admin_login.take();
+    // Headless servers only start the worker on explicit opt-in. Legacy configurations
+    // without an admin page may use the reranker without enabling profile generation.
+    let run_learning = {
+        let settings = service.settings();
+        login.is_some()
+            || settings.profiles.auto_create
+            || settings.profiles.model_enabled == Some(true)
+    };
+    let learning = Arc::new(admin::Learning::new());
     let http_routes = HttpRoutes::new(&service, &http, &body)?;
     let app = match login {
         Some(login) => admin::routes(
-            service,
+            service.clone(),
             config_path.to_path_buf(),
             login,
             http_routes.clone(),
             startup,
+            learning.clone(),
         )
         .await?
         .layer(middleware::from_fn(diagnostics::log_request)),
@@ -710,6 +731,7 @@ async fn serve_http(
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .with_context(|| format!("listen on {bind}"))?;
+    let worker = run_learning.then(|| tokio::spawn(learning.run(service)));
     diagnostics::record(
         "INFO",
         "服务",
@@ -735,6 +757,9 @@ async fn serve_http(
                 Err(_) => diagnostics::record("WARN", "服务", "等待请求结束超时，关闭剩余连接".into()),
             }
         }
+    }
+    if let Some(worker) = worker {
+        worker.abort();
     }
     Ok(())
 }

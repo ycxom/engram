@@ -20,8 +20,12 @@ use crate::{
     tools::{MemoryTools, WHEN_TO_READ_ERROR, valid_when_to_read},
 };
 
+mod context;
+#[cfg(test)]
+mod feature_tests;
 mod feedback;
 mod records;
+mod reinforce;
 mod relationship;
 mod timeline;
 mod walk;
@@ -29,6 +33,7 @@ mod walk;
 pub fn routes(service: MemoryTools, body_bytes: usize) -> Router {
     Router::new()
         .merge(feedback::routes())
+        .merge(context::routes())
         .merge(records::routes())
         .merge(relationship::routes())
         .merge(timeline::routes())
@@ -101,21 +106,27 @@ impl PersonalScope {
             .ok_or(crate::social::Forbidden)?;
         let namespace = scope.checked_namespace(store, false, access)?;
         store.check_personal_actor(&namespace, &self.actor)?;
-        // Never derive a private record key from display names, an inferred link or an alias alone.
-        let owner = serde_json::json!([
-            grant.client.as_ref(),
-            namespace,
-            scope.adapter,
-            scope.conversation,
-            scope.persona,
-            scope.sender,
-            scope.bot,
-            scope.sender_account,
-            self.actor.provider,
-            self.actor.account
-        ])
-        .to_string();
+        let owner = scope.owner(&grant.client, &namespace, &self.actor);
         Ok((owner, namespace))
+    }
+}
+
+impl Scope {
+    fn owner(&self, client: &str, namespace: &str, actor: &crate::store::actors::Actor) -> String {
+        // Never derive a private record key from display names, an inferred link or an alias alone.
+        serde_json::json!([
+            client,
+            namespace,
+            self.adapter,
+            self.conversation,
+            self.persona,
+            self.sender,
+            self.bot,
+            self.sender_account,
+            actor.provider,
+            actor.account
+        ])
+        .to_string()
     }
 }
 
@@ -201,7 +212,8 @@ async fn encounters(
             let Extension(grant) = access
                 .as_ref()
                 .filter(|Extension(g)| {
-                    g.recognition_providers.iter().any(|p| p == "qq")
+                    store.settings().features.encounters
+                        && g.recognition_providers.iter().any(|p| p == "qq")
                         && g.group_recognition_adapters.contains(&scope.adapter)
                 })
                 .ok_or(crate::social::Forbidden)?;
@@ -255,7 +267,8 @@ async fn identity(
                 let Extension(grant) = access
                     .as_ref()
                     .filter(|Extension(g)| {
-                        g.identity_inference
+                        store.settings().features.identity_inference
+                            && g.identity_inference
                             && g.recognition_providers.contains(&args.actor.provider)
                     })
                     .ok_or(crate::social::Forbidden)?;
@@ -379,6 +392,13 @@ impl Scope {
         channel: bool,
         access: &Client,
     ) -> anyhow::Result<String> {
+        // Requests may have queued behind the writer while the token was revoked.
+        if access
+            .as_ref()
+            .is_some_and(|Extension(g)| g.retired.load(std::sync::atomic::Ordering::Acquire))
+        {
+            return Err(crate::social::Forbidden.into());
+        }
         let settings = store.settings();
         let namespace = self.namespace(store.namespace(), channel, &settings.accounts);
         // Pausing social sharing must not reopen the underlying chat records to other tokens.
@@ -695,7 +715,7 @@ async fn search(
     State(service): State<MemoryTools>,
     access: Client,
     Json(args): Json<JointSearchArgs>,
-) -> Result<Json<JointSearchResult>, ApiError> {
+) -> Result<Json<reinforce::Reply<JointSearchResult>>, ApiError> {
     let settings = service.settings();
     args.scoped.validate(&settings)?;
     let (summary_limit, summary_chars) =
@@ -716,7 +736,7 @@ async fn search(
                         summary_limit,
                         summary_chars,
                     )?;
-                    Ok(JointSearchResult {
+                    let mut response = JointSearchResult {
                         profile_prompt: args.scoped.profile(
                             store,
                             &access,
@@ -738,11 +758,24 @@ async fn search(
                             source_limit,
                             source_chars,
                         )?,
+                    };
+                    let feedback_ranking = reinforce::apply(
+                        store,
+                        &access,
+                        args.scoped,
+                        args.actor,
+                        &mut response.summaries,
+                        Some(&mut response.ranked),
+                    )?;
+                    Ok(reinforce::Reply {
+                        response,
+                        feedback_ranking,
                     })
                 },
             )
             .await
-            .inspect(|result| {
+            .inspect(|reply| {
+                let result = &reply.response;
                 service.activity.record(
                     result
                         .ranked
@@ -771,7 +804,7 @@ async fn recall(
     State(service): State<MemoryTools>,
     access: Client,
     Json(args): Json<RecallArgs>,
-) -> Result<Json<RecallReply>, ApiError> {
+) -> Result<Json<reinforce::Reply<RecallReply>>, ApiError> {
     let settings = service.settings();
     args.scoped.validate(&settings)?;
     if let Some(kinds) = &args.kinds {
@@ -797,6 +830,7 @@ async fn recall(
         .as_ref()
         .is_some_and(|Extension(g)| g.all || !g.sources.is_empty());
     let history_semantic = historical
+        && settings.features.history_semantic
         && matches!(mode, SearchMode::Semantic | SearchMode::Deep)
         && access
             .as_ref()
@@ -813,9 +847,10 @@ async fn recall(
                 let linked_scope = args.scoped.scope.linked_scope(store, &access);
                 // Recognition never broadens the candidate set or discloses another chat's labels.
                 let (familiar, known) = if let Some(actor) = args.actor.as_ref().filter(|actor| {
-                    access.as_ref().is_some_and(|Extension(g)| {
-                        g.recognition_providers.contains(&actor.provider)
-                    })
+                    store.settings().features.recognition
+                        && access.as_ref().is_some_and(|Extension(g)| {
+                            g.recognition_providers.contains(&actor.provider)
+                        })
                 }) {
                     let (familiar, known) = store.recognition(&actor.provider, &actor.account)?;
                     (Some(familiar), Some(known))
@@ -823,7 +858,9 @@ async fn recall(
                     (None, None)
                 };
                 let mut query = args.scoped.search_query();
-                query.history_semantic = history_semantic;
+                // The switch may have been turned off while waiting for a reader.
+                query.history_semantic =
+                    history_semantic && store.settings().features.history_semantic;
                 query.kinds = args.kinds.as_deref();
                 let result = store.search_in_scope(
                     read_scope(&namespace, &access, linked_scope.as_deref()),
@@ -832,7 +869,7 @@ async fn recall(
                     limit,
                     max_chars,
                 )?;
-                Ok(RecallReply {
+                let mut response = RecallReply {
                     profile_prompt: args.scoped.profile(
                         store,
                         &access,
@@ -842,13 +879,25 @@ async fn recall(
                     result,
                     familiar,
                     known,
+                };
+                let feedback_ranking = reinforce::apply(
+                    store,
+                    &access,
+                    args.scoped,
+                    args.actor,
+                    &mut response.result,
+                    None,
+                )?;
+                Ok(reinforce::Reply {
+                    response,
+                    feedback_ranking,
                 })
             })
             .await
             .inspect(|reply| {
                 service
                     .activity
-                    .record(reply.result.hits.iter().map(|hit| hit.memory.id()))
+                    .record(reply.response.result.hits.iter().map(|hit| hit.memory.id()))
             })?,
     ))
 }
@@ -938,7 +987,14 @@ async fn remember(
     let (id, created, mem_type) = service
         .run_store(move |store| {
             let namespace = args.scope.checked_namespace(store, args.channel, &access)?;
-            store.remember_with_context(
+            let origin = args.scope.archive_origin(
+                store,
+                &access,
+                &namespace,
+                args.channel,
+                args.actor.as_ref(),
+            );
+            store.archive_batch(
                 &namespace,
                 &args.batch_id,
                 args.summary.trim(),
@@ -949,6 +1005,7 @@ async fn remember(
                 args.actor
                     .as_ref()
                     .filter(|_| args.scope.individual(&store.settings().accounts)),
+                origin.as_deref(),
             )
         })
         .await?;

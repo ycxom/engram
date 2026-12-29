@@ -14,6 +14,7 @@ use unicode_normalization::UnicodeNormalization;
 
 pub(crate) mod actors;
 mod author_import;
+mod dashboard;
 pub(crate) mod encounters;
 pub(crate) mod feedback;
 mod graph;
@@ -738,7 +739,7 @@ impl Store {
         .map(|(id, created, _)| (id, created))
     }
 
-    // 参数多但语义同一组（批次写入上下文），拆结构体反而绕；按仓库惯例不做包装。
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn remember_with_context(
         &self,
@@ -750,6 +751,32 @@ impl Store {
         validity: Validity,
         mem_type: MemType,
         actor: Option<&actors::Actor>,
+    ) -> Result<(i64, bool, MemType)> {
+        self.archive_batch(
+            namespace,
+            batch_id,
+            summary,
+            messages,
+            when_to_read,
+            validity,
+            mem_type,
+            actor,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn archive_batch(
+        &self,
+        namespace: &str,
+        batch_id: &str,
+        summary: &str,
+        messages: &[SourceMessage],
+        when_to_read: Option<&str>,
+        validity: Validity,
+        mem_type: MemType,
+        actor: Option<&actors::Actor>,
+        origin: Option<&str>,
     ) -> Result<(i64, bool, MemType)> {
         let transaction = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         if let Some(actor) = actor {
@@ -792,8 +819,8 @@ impl Store {
             .map(|a| actors::attach(&transaction, namespace, &memory, a))
             .transpose()?;
         transaction.execute(
-            "INSERT INTO astrbot_batches(namespace,batch_id,memory_id) VALUES (?1,?2,?3)",
-            params![namespace, batch_id, memory.id],
+            "INSERT INTO astrbot_batches(namespace,batch_id,memory_id,origin) VALUES (?1,?2,?3,?4)",
+            params![namespace, batch_id, memory.id, origin],
         )?;
         {
             let mut insert = transaction.prepare(

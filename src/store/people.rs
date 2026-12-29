@@ -552,7 +552,10 @@ impl Store {
         tx.commit()?;
         let mut profiles = people.into_values().collect::<Vec<_>>();
         profiles.sort_by_key(|p| std::cmp::Reverse(p.last_seen));
-        Ok(json!({"people":profiles,"profile_clients":clients}))
+        Ok(
+            json!({"people":profiles,"profile_clients":clients,"profile_settings":self.settings.profiles,
+            "profile_model_enabled":self.settings.profile_model_enabled()}),
+        )
     }
 }
 

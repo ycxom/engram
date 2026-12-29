@@ -20,6 +20,22 @@ pub struct RankedMemory {
     coverage: usize,
 }
 
+impl RankedMemory {
+    pub(crate) fn revision(&self) -> i64 {
+        self.metadata.revision
+    }
+
+    pub(crate) fn coverage(&self) -> usize {
+        self.coverage
+    }
+}
+
+impl super::Hit {
+    pub(crate) fn revision(&self) -> i64 {
+        self.metadata.revision
+    }
+}
+
 #[derive(Serialize, Clone)]
 pub(super) struct RankedMetadata {
     kind: String,

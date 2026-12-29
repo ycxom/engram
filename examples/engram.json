@@ -10,6 +10,37 @@
     "admin_login": null
   },
   "settings": {
+    "features": {
+      "recognition": true,
+      "identity_inference": true,
+      "encounters": true,
+      "person_facts": true,
+      "episodes": true,
+      "relationship": true,
+      "relationship_trends": true,
+      "relationship_events": true,
+      "followups": true,
+      "conversation_policy": true,
+      "room_terms": true,
+      "persona_state": true,
+      "feedback_ranking": true,
+      "timeline": true,
+      "graph_search": true,
+      "history_semantic": true,
+      "feedback": true
+    },
+    "profiles": {
+      "auto_create": false,
+      "learning_enabled": true,
+      "model_enabled": null,
+      "min_messages": 3,
+      "interval_seconds": 60,
+      "refresh_minutes": 60,
+      "auto_clients": [],
+      "auto_mcp": false,
+      "inject_clients": true,
+      "inject_mcp": true
+    },
     "search": {
       "weight_relevance": 0.5,
       "weight_importance": 0.25,

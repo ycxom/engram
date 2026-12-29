@@ -47,6 +47,10 @@ async fn search(
     let (limit, chars) = search_budget(args.limit, args.max_chars, &settings)?;
     let result = service
         .run_read(move |store| {
+            anyhow::ensure!(
+                store.settings().features.graph_search,
+                crate::social::Forbidden
+            );
             let namespace = scope.checked_namespace(store, args.channel, &access)?;
             let linked = scope.linked_scope(store, &access);
             store.graph_search(

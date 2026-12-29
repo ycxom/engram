@@ -282,11 +282,14 @@ impl MemoryTools {
     )]
     async fn person_profile(&self, Parameters(args): Parameters<ProfileArgs>) -> ToolResult {
         check(valid_profile_id(&args.profile_id), "invalid profile_id")?;
+        let snapshot = self.settings();
         let profile_prompt = self
             .run_read(move |store| store.mcp_profile_prompt(&args.profile_id))
             .await
             .map_err(internal)?;
-        structured(ProfileReply { profile_prompt })
+        structured(ProfileReply {
+            profile_prompt: profile_prompt.filter(|_| Arc::ptr_eq(&snapshot, &self.settings())),
+        })
     }
 
     #[tool(
@@ -324,7 +327,7 @@ impl MemoryTools {
             #[serde(flatten)]
             profile: ProfileReply,
         }
-        let reply = self
+        let mut reply = self
             .run_search(
                 args.options.mode != crate::store::SearchMode::Fast,
                 move |store| {
@@ -348,6 +351,9 @@ impl MemoryTools {
             )
             .await
             .map_err(internal)?;
+        if !Arc::ptr_eq(&settings, &self.settings()) {
+            reply.profile.profile_prompt = None;
+        }
         let response = structured(&reply)?;
         self.activity
             .record(reply.result.hits.iter().map(|hit| hit.memory.id()));

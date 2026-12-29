@@ -118,6 +118,7 @@ impl Store {
         )?;
         let mut lines = Vec::new();
         if mode == Intent::Context
+            && self.settings.features.recognition
             && permissions.memories
             && !target.person.is_empty()
             && self.binding_familiar(&target.id)?
@@ -639,6 +640,38 @@ mod tests {
                 intent: Intent::Auto,
             })?
             .context)
+    }
+
+    #[test]
+    fn recognition_switch_hides_only_the_familiarity_hint_in_requests_and_previews() -> Result<()> {
+        let mut store = fixture()?;
+        let ns = store.settings.social.bindings[0].namespace("base");
+        let (id, _) = store.remember(
+            &ns,
+            "one",
+            "喜欢柠檬茶",
+            &[SourceMessage {
+                occurred_at: None,
+                id: "1".into(),
+                role: "user".into(),
+                content: "我喜欢柠檬茶".into(),
+            }],
+        )?;
+        store.settings.social.bindings[0]
+            .memory_refs
+            .push(MemoryRef { id, revision: 1 });
+        let request: Request = serde_json::from_value(json!({
+            "scope":{"adapter":"desktop","conversation":"digest","persona":"summary","sender":"me"},
+            "query":"偏好"
+        }))?;
+        for enabled in [true, false, true] {
+            store.settings.features.recognition = enabled;
+            let context = store.social_request("pc", &request)?.context;
+            assert_eq!(context, preview(&store, "偏好")?);
+            assert_eq!(context.contains("熟人"), enabled);
+            assert!(context.contains("喜欢柠檬茶"));
+        }
+        Ok(())
     }
 
     #[test]

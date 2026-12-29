@@ -28,7 +28,7 @@ fn is_sender(namespace: &str, base: &str, provider: &str, account: &str) -> bool
 }
 
 impl Store {
-    fn sample_namespaces(&self, id: &str, account: Option<Account>) -> Result<Vec<String>> {
+    fn sample_namespaces(&self, id: &str, account: Option<&Account>) -> Result<Vec<String>> {
         let base = self.namespace();
         if let Some(b) = self.profile_binding(id) {
             let ns = b.namespace(base);
@@ -80,7 +80,7 @@ impl Store {
     pub(super) fn profile_evidence(
         &self,
         id: &str,
-        account: Option<Account>,
+        account: Option<&Account>,
     ) -> Result<(Vec<String>, String)> {
         let scopes = self.sample_namespaces(id, account)?;
         // A separate indexed, bounded range per namespace avoids sorting the

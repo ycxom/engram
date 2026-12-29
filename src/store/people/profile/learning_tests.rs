@@ -92,6 +92,76 @@ fn learned() -> Option<(String, String)> {
 }
 
 #[test]
+fn discovery_waits_for_distinct_sender_messages_and_respects_exclusion() -> Result<()> {
+    let mut s = Store::open(Path::new(":memory:"), "main".into())?;
+    let mut cursor = Discovery::default();
+    let lines = ["第一句", "第二句", "第三句", "第三句 "];
+    write(&s, NS, "first", "摘要", &lines, Some(actor()))?;
+    // Neither another base nor a shared conversation can supply the fourth quote.
+    for ns in [NS.replace("main", "main2"), NS.replace("\"x\"", "null")] {
+        write(&s, &ns, "other", "旁人", &["旁人的话"], Some(actor()))?;
+    }
+    assert!(cursor.next(&s)?.is_none());
+    s.settings.profiles.auto_create = true;
+    s.settings.profiles.min_messages = 4;
+    assert!(cursor.next(&s)?.is_none());
+    assert!(profile(&s)?.is_null());
+    assert!(s.exclude_profile(target(), true)?);
+    write(&s, NS, "second", "新摘要", &["第四句"], Some(actor()))?;
+    assert!(cursor.next(&s)?.is_none());
+    assert!(profile(&s)?.is_null());
+    assert!(s.exclude_profile(target(), false)?);
+    s.settings.profiles.learning_enabled = false;
+    assert!(cursor.next(&s)?.is_none());
+    assert!(profile(&s)?.is_null());
+    s.settings.profiles.learning_enabled = true;
+    let job = cursor.next(&s)?.unwrap();
+    assert_eq!(job.samples.len(), 4);
+    assert!(job.samples.iter().all(|text| !text.contains("旁人")));
+    assert!(profile(&s)?["prompt"].as_str().unwrap().is_empty());
+    assert!(s.finish_profile_learning(job, learned())?);
+    assert_eq!(profile(&s)?["learned_count"], 4);
+    assert!(s.mcp_profile_prompt(&target().target_id)?.is_none());
+    assert!(s.actor_profile("bot", &actor(), NS)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn taking_over_an_automatic_profile_revokes_inherited_grants_and_inflight_work() -> Result<()> {
+    let mut s = Store::open(Path::new(":memory:"), "main".into())?;
+    s.settings.profiles.auto_create = true;
+    s.settings.profiles.auto_mcp = true;
+    s.settings.profiles.auto_clients = vec!["bot".into()];
+    write(&s, NS, "first", "摘要", &["甲", "乙", "丙"], Some(actor()))?;
+    let mut cursor = Discovery::default();
+    let job = cursor.next(&s)?.unwrap();
+    assert!(s.finish_profile_learning(job, learned())?);
+    assert!(s.mcp_profile_prompt(&target().target_id)?.is_some());
+    assert!(s.actor_profile("bot", &actor(), NS)?.is_some());
+    write(&s, NS, "second", "新摘要", &["丁"], Some(actor()))?;
+    due(&s)?;
+    let pending = cursor.next(&s)?.unwrap();
+    let mut e = edit(Some(profile(&s)?["revision"].as_str().unwrap().into()));
+    e.mcp = false;
+    e.clients.clear();
+    assert!(s.save_profile(e, &["bot".into()])?);
+    assert!(!s.finish_profile_learning(pending, learned())?);
+    assert_eq!(profile(&s)?["automatic"], false);
+    assert_eq!(profile(&s)?["learned_count"], 0);
+    let job = cursor.next(&s)?.unwrap();
+    assert!(s.finish_profile_learning(job, learned())?);
+    assert!(
+        profile(&s)?["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("手写偏好")
+    );
+    assert!(s.mcp_profile_prompt(&target().target_id)?.is_none());
+    assert!(s.actor_profile("bot", &actor(), NS)?.is_none());
+    Ok(())
+}
+
+#[test]
 fn sample_window_is_shared_across_scopes_before_deduplication() -> Result<()> {
     let s = Store::open(Path::new(":memory:"), "main".into())?;
     setup(&s)?;

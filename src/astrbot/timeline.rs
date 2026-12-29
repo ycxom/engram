@@ -71,6 +71,7 @@ async fn timeline(
     let (limit, max_chars) = search_budget(args.limit, args.max_chars, &settings)?;
     let page = service
         .run_read(move |store| {
+            anyhow::ensure!(store.settings().features.timeline, crate::social::Forbidden);
             let namespace = scope.checked_namespace(store, args.channel, &access)?;
             let options = SearchOptions {
                 strict: args.strict,

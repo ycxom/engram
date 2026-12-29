@@ -23,6 +23,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/v16.sql"),
     include_str!("migrations/v17.sql"),
     include_str!("migrations/v18.sql"),
+    include_str!("migrations/v19.sql"),
+    include_str!("migrations/v20.sql"),
 ];
 pub(crate) const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
 
@@ -91,6 +93,40 @@ fn apply(db: &Connection, from: u32, target: u32) -> Result<()> {
 }
 
 #[test]
+fn v19_upgrade_does_not_assign_authorship_or_manufacture_trends() -> Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    reference_schema(&db, 19)?;
+    db.execute_batch(
+        "INSERT INTO memories(id,namespace,kind,content,normalized,terms,importance)
+            VALUES(14,'chat','summary','test','test','test',0.5);
+         INSERT INTO astrbot_batches(namespace,batch_id,memory_id) VALUES('chat','prior',14);
+         INSERT INTO relationship_states(owner,familiarity,affinity,trust,recent_mood,interaction_count,last_interaction_at,revision)
+            VALUES('client',10,5,30,-20,3,1700000000,3);",
+    )?;
+    initialize(&mut db)?;
+    assert!(
+        db.prepare("SELECT 1 FROM astrbot_batches WHERE memory_id=14 AND origin IS NULL")?
+            .exists([])?
+    );
+    assert!(
+        db.prepare(
+            "SELECT 1 FROM relationship_states WHERE owner='client' AND revision=3 AND trust=30"
+        )?
+        .exists([])?
+    );
+    for table in [
+        "relationship_daily",
+        "relationship_events",
+        "conversation_policy",
+        "episode_followups",
+    ] {
+        assert!(!db.prepare(&format!("SELECT 1 FROM {table}"))?.exists([])?);
+    }
+    assert!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?);
+    Ok(())
+}
+
+#[test]
 fn v16_upgrade_keeps_profiles_and_sources_without_guessing_event_metadata() -> Result<()> {
     let mut db = Connection::open_in_memory()?;
     reference_schema(&db, 16)?;
@@ -119,7 +155,7 @@ fn v16_upgrade_keeps_profiles_and_sources_without_guessing_event_metadata() -> R
     assert!(
         db.prepare(
             "SELECT 1 FROM person_profiles p JOIN person_profile_learning l USING(base,target_id)
-         WHERE p.target_id='a_demo' AND p.tone='brief' AND l.next_at=123",
+         WHERE p.target_id='a_demo' AND p.tone='brief' AND l.next_at=123 AND p.automatic=0",
         )?
         .exists([])?
     );

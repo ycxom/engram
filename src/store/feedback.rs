@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use super::{Store, actors::Actor};
 use anyhow::Result;
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
@@ -60,6 +62,57 @@ pub(crate) enum Outcome {
 }
 
 impl Store {
+    /// Return even neutral local rows so callers can keep non-local and stale hits fixed.
+    /// Look up exactly one log entry per ID via feedback_log. A withdrawal, an uncertain
+    /// vote or a revision change must not bring an earlier opinion back into effect.
+    pub(crate) fn feedback_offsets(
+        &self,
+        namespace: &str,
+        owner: &str,
+        actor: &Actor,
+        ids: &[i64],
+    ) -> Result<HashMap<(i64, i64), f64>> {
+        let active = self.typed_active_on("m", "NULL", false);
+        let proof_active = self.typed_active_on("proof", "NULL", false);
+        let mut stmt = self.db.prepare_cached(&format!(
+            "SELECT m.id, m.revision, f.action, unixepoch() - f.created_at
+             FROM json_each(?1) hit CROSS JOIN memories m ON m.id=hit.value
+             LEFT JOIN memory_feedback f ON f.id=(
+                 SELECT id FROM memory_feedback WHERE memory_id=m.id AND owner=?2
+                 ORDER BY id DESC LIMIT 1
+             ) AND f.revision=m.revision AND (
+                 (f.source_seq IS NULL AND f.evidence_revision IS NULL AND f.action<>'confirmed')
+                 OR EXISTS (
+                     SELECT 1 FROM astrbot_sources s
+                     JOIN actors a ON a.node_id=s.actor_node_id AND a.namespace=s.namespace
+                     JOIN astrbot_batches b ON b.namespace=s.namespace AND b.batch_id=s.batch_id
+                     JOIN memories proof ON proof.id=b.memory_id AND proof.namespace=b.namespace
+                     WHERE s.seq=f.source_seq AND s.namespace=m.namespace AND s.role='user'
+                       AND a.provider=?4 AND a.account=?5 AND proof.kind='summary'
+                       AND proof.revision=f.evidence_revision AND {proof_active}
+                 )
+             )
+             WHERE m.namespace=?3 AND m.kind IN ('fact','summary') AND {active}"
+        ))?;
+        let ids = serde_json::to_string(ids)?;
+        let rows = stmt.query_map(
+            params![ids, owner, namespace, actor.provider, actor.account],
+            |row| {
+                let action = row.get::<_, Option<String>>(2)?;
+                let age = row.get::<_, Option<i64>>(3)?.unwrap_or_default();
+                let weight = match action.as_deref() {
+                    Some("helpful") => 1.25,
+                    Some("confirmed") => 1.5,
+                    Some("irrelevant") => -1.5,
+                    _ => 0.0,
+                };
+                let offset = weight * (-(age.max(0) as f64) / (30.0 * 86400.0)).exp2();
+                Ok(((row.get(0)?, row.get(1)?), offset))
+            },
+        )?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub(crate) fn feedback(
         &self,
         namespace: &str,
@@ -193,5 +246,94 @@ impl Store {
             }))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::{MemType, SourceMessage, Validity};
+    use std::path::Path;
+
+    #[test]
+    fn feedback_offsets_use_only_the_latest_vote_and_current_local_evidence() -> Result<()> {
+        let store = Store::open(Path::new(":memory:"), "test".into())?;
+        let actor: Actor = serde_json::from_value(json!({"provider":"demo","account":"7"}))?;
+        let target = store.write_with_context("violet", "fact", 0.5, None, MemType::Factual)?;
+        let id = target.id;
+        let vote = |action, evidence: Value| -> Result<()> {
+            let change = serde_json::from_value(json!({
+                "memory_id":id, "expected_revision":target.revision, "action":action,
+                "evidence":evidence
+            }))?;
+            assert!(matches!(
+                store.feedback("test", "owner", &actor, change)?,
+                Outcome::Saved(_)
+            ));
+            Ok(())
+        };
+        let offset = || -> Result<f64> {
+            Ok(store.feedback_offsets("test", "owner", &actor, &[id])?[&(id, target.revision)])
+        };
+        for _ in 0..8 {
+            vote("helpful", Value::Null)?;
+            assert!((offset()? - 1.25).abs() < 0.001);
+        }
+        store.db.execute(
+            "UPDATE memory_feedback SET created_at=unixepoch()-30*86400",
+            [],
+        )?;
+        assert!((offset()? - 0.625).abs() < 0.001);
+        vote("irrelevant", Value::Null)?;
+        assert!((offset()? + 1.5).abs() < 0.001);
+        assert_eq!(
+            store.feedback_offsets("test", "other", &actor, &[id])?[&(id, 1)],
+            0.0
+        );
+        assert!(
+            store
+                .feedback_offsets("other", "owner", &actor, &[id])?
+                .is_empty()
+        );
+        vote("uncertain", Value::Null)?;
+        assert_eq!(offset()?, 0.0);
+
+        let source = SourceMessage {
+            id: "source".into(),
+            role: "user".into(),
+            content: "confirmed".into(),
+            occurred_at: None,
+        };
+        let (proof, ..) = store.remember_with_context(
+            "test",
+            "proof",
+            "proof",
+            &[source],
+            None,
+            Validity::default(),
+            MemType::Factual,
+            Some(&actor),
+        )?;
+        let seq: i64 = store
+            .db
+            .query_row("SELECT seq FROM astrbot_sources", [], |r| r.get(0))?;
+        vote("helpful", Value::Null)?;
+        vote("confirmed", json!({"memory_id":proof,"source_seq":seq}))?;
+        assert!((offset()? - 1.5).abs() < 0.001);
+        store.forget_batch("test", "proof")?;
+        assert_eq!(offset()?, 0.0);
+        vote("helpful", Value::Null)?;
+        let saved = store.get(id)?.unwrap();
+        assert_eq!(saved.revision, target.revision);
+        assert_eq!(saved.reinforcement, target.reinforcement);
+        assert_eq!(saved.content, target.content);
+        store
+            .db
+            .execute("UPDATE memories SET revision=revision+1 WHERE id=?1", [id])?;
+        assert_eq!(
+            store.feedback_offsets("test", "owner", &actor, &[id])?[&(id, 2)],
+            0.0
+        );
+        Ok(())
     }
 }

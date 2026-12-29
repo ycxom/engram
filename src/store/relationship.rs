@@ -5,14 +5,17 @@ use serde::{Deserialize, Serialize};
 
 use super::Store;
 
+mod trend;
+pub(crate) use trend::{MAX_DAYS, Trend};
+
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 pub(crate) struct RelationshipState {
-    familiarity: f64,
-    affinity: f64,
-    trust: f64,
-    recent_mood: f64,
-    interaction_count: i64,
-    last_interaction_at: i64,
+    pub(crate) familiarity: f64,
+    pub(crate) affinity: f64,
+    pub(crate) trust: f64,
+    pub(crate) recent_mood: f64,
+    pub(crate) interaction_count: i64,
+    pub(crate) last_interaction_at: i64,
 }
 
 impl RelationshipState {
@@ -30,8 +33,8 @@ impl RelationshipState {
 #[derive(Debug, PartialEq, Serialize)]
 pub(crate) struct Snapshot {
     #[serde(flatten)]
-    state: RelationshipState,
-    revision: i64,
+    pub(crate) state: RelationshipState,
+    pub(crate) revision: i64,
 }
 
 #[derive(Debug, PartialEq)]
@@ -72,6 +75,23 @@ impl Store {
         expected_revision: i64,
         state: RelationshipState,
     ) -> Result<WriteResult> {
+        let tx = self.db.unchecked_transaction()?;
+        let result = self.relationship_upsert_in(owner, expected_revision, state)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    /// Callers adding event data must commit or roll back the whole transaction.
+    pub(crate) fn relationship_upsert_in(
+        &self,
+        owner: &str,
+        expected_revision: i64,
+        state: RelationshipState,
+    ) -> Result<WriteResult> {
+        anyhow::ensure!(
+            !self.db.is_autocommit(),
+            "relationship update requires a transaction"
+        );
         if !(0..i64::MAX).contains(&expected_revision) || !state.valid() {
             return Ok(WriteResult::Invalid);
         }
@@ -101,6 +121,14 @@ impl Store {
         )?;
         if changed == 0 {
             return Ok(WriteResult::Conflict);
+        }
+        if self.relationship_trends_enabled() {
+            // Stamp after the CAS acquired the write lock. The client-supplied
+            // interaction time may be historical, missing (0), or in the future.
+            let at = self
+                .db
+                .query_row("SELECT unixepoch()", [], |row| row.get(0))?;
+            trend::record(&self.db, owner, state, at)?;
         }
         Ok(WriteResult::Saved(Snapshot {
             state,
@@ -242,7 +270,11 @@ mod tests {
     fn concurrent_create_and_replace_each_commit_once_across_connections() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("relationships.db");
-        let open = || Store::open(&path, "base".into());
+        let open = || -> Result<Store> {
+            let mut store = Store::open(&path, "base".into())?;
+            store.settings.features.relationship_trends = true;
+            Ok(store)
+        };
         for expected in [0, 1] {
             let start = Arc::new(Barrier::new(2));
             let writers = [(open()?, FIRST), (open()?, NEXT)].map(|(store, state)| {
@@ -253,11 +285,53 @@ mod tests {
                 })
             });
             let results = writers.map(|writer| writer.join().unwrap().unwrap());
-            let current = open()?.relationship_get("a")?.unwrap();
+            let reader = open()?.open_report_reader()?.unwrap();
+            let current = reader.relationship_get("a")?.unwrap();
             assert_eq!(current.revision, expected + 1);
+            assert_eq!(
+                serde_json::json!(reader.relationship_trend("a", 14)?)["samples"],
+                current.revision
+            );
             assert!(results.contains(&WriteResult::Conflict));
             assert!(results.contains(&WriteResult::Saved(current)));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn snapshots_and_observations_share_the_caller_transaction() -> Result<()> {
+        let mut store = Store::open(Path::new(":memory:"), "base".into())?;
+        store.settings.features.relationship_trends = true;
+        assert!(store.relationship_upsert_in("a", 0, FIRST).is_err());
+        let tx = store.db.unchecked_transaction()?;
+        store.relationship_upsert_in("a", 0, FIRST)?;
+        assert_eq!(
+            serde_json::json!(store.relationship_trend("a", 14)?)["samples"],
+            1
+        );
+        tx.rollback()?;
+        assert_eq!(store.relationship_get("a")?, None);
+        assert_eq!(
+            serde_json::json!(store.relationship_trend("a", 14)?)["samples"],
+            0
+        );
+
+        let saved = store.relationship_upsert("a", 0, FIRST)?;
+        store.db.execute_batch(
+            "CREATE TRIGGER reject_sample BEFORE INSERT ON relationship_daily
+             BEGIN SELECT RAISE(ABORT, 'sample rejected'); END;",
+        )?;
+        assert!(store.relationship_upsert("a", 1, NEXT).is_err());
+        assert!(store.relationship_upsert("b", 0, NEXT).is_err());
+        assert_eq!(
+            saved,
+            WriteResult::Saved(store.relationship_get("a")?.unwrap())
+        );
+        assert_eq!(store.relationship_get("b")?, None);
+        assert_eq!(
+            serde_json::json!(store.relationship_trend("a", 14)?)["samples"],
+            1
+        );
         Ok(())
     }
 }

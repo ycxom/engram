@@ -220,7 +220,7 @@ fn try_parse_array(text: &str) -> Option<Vec<usize>> {
     )
 }
 
-/// Used for an admin draft or an explicitly enrolled account. Never expose upstream errors.
+/// Used for admin drafts and background learning. Never expose upstream errors.
 pub(crate) fn profile_draft(
     settings: &crate::settings::RerankSettings,
     samples: &[String],
@@ -235,7 +235,7 @@ pub(crate) fn profile_draft(
     ]}).to_string();
     let output = http_post_json(&url, &settings.api_key, settings.timeout_seconds, &body)
         .and_then(|r| extract_message_content(&r))
-        .map_err(|_| "聊天模型请求失败，请检查重排服务配置。")?;
+        .map_err(|_| "聊天模型请求失败，请检查「聊天与精排」中的模型配置。")?;
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Draft {

@@ -2,13 +2,26 @@ use super::{
     ApiError, Client, Json, JsonRejection, MemoryTools, Object, PersonalScope, Router, State,
     StatusCode, post,
 };
-use crate::store::relationship::{RelationshipState, Snapshot, WriteResult};
+use crate::store::relationship::{MAX_DAYS, RelationshipState, Snapshot, Trend, WriteResult};
 use serde::Deserialize;
 
 pub(super) fn routes() -> Router<MemoryTools> {
     Router::new()
         .route("/astrbot/relationship/get", post(get))
         .route("/astrbot/relationship/upsert", post(upsert))
+        .route("/astrbot/relationship/trend", post(trend))
+}
+
+#[derive(Deserialize)]
+struct TrendRequest {
+    #[serde(flatten)]
+    personal: PersonalScope,
+    #[serde(default = "default_days")]
+    days: u8,
+}
+
+fn default_days() -> u8 {
+    14
 }
 
 #[derive(Deserialize)]
@@ -35,12 +48,39 @@ async fn get(
     personal.validate()?;
     service
         .run_read(move |store| {
+            anyhow::ensure!(
+                store.settings().features.relationship,
+                crate::social::Forbidden
+            );
             let (owner, _) = personal.resolve(store, &access)?;
             store.relationship_get(&owner)
         })
         .await?
         .map(Json)
         .ok_or(ApiError(StatusCode::NOT_FOUND, "relationship_not_found"))
+}
+
+async fn trend(
+    State(service): State<MemoryTools>,
+    access: Client,
+    body: Result<Json<Object<TrendRequest>>, JsonRejection>,
+) -> Result<Json<Trend>, ApiError> {
+    let TrendRequest { personal, days } = decode(body)?;
+    personal.validate()?;
+    if !(1..=MAX_DAYS).contains(&days) {
+        return Err(ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "days must be 1–90",
+        ));
+    }
+    Ok(Json(
+        service
+            .run_read(move |store| {
+                let (owner, _) = personal.resolve(store, &access)?;
+                store.relationship_trend(&owner, days)
+            })
+            .await?,
+    ))
 }
 
 async fn upsert(
@@ -56,6 +96,10 @@ async fn upsert(
     personal.validate()?;
     let result = service
         .run_store(move |store| {
+            anyhow::ensure!(
+                store.settings().features.relationship,
+                crate::social::Forbidden
+            );
             let (owner, _) = personal.resolve(store, &access)?;
             store.relationship_upsert(&owner, expected_revision, state)
         })
@@ -114,6 +158,116 @@ mod tests {
             "familiarity": 20.5, "affinity": -10.25, "trust": 50.0, "recent_mood": 8.5,
             "interaction_count": 3, "last_interaction_at": 1700000000,
         })
+    }
+
+    fn switches(service: &MemoryTools, relationship: bool, trends: bool) {
+        let mut settings = (*service.settings()).clone();
+        settings.features.relationship = relationship;
+        settings.features.relationship_trends = trends;
+        service
+            .update_settings(settings, || Ok::<_, ()>(()))
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn trend_is_scoped_validates_days_and_counts_only_successful_observations() {
+        let store = crate::Store::open(Path::new(":memory:"), "base".into()).unwrap();
+        let service = MemoryTools::new(store);
+        switches(&service, true, true);
+        let app = router(&service, "one");
+        let mut write = request();
+        let mut query = json!({"scope":write["scope"], "actor":write["actor"]});
+        let empty = json!({"days":14, "observed_days":0, "samples":0, "first_at":null,
+            "last_at":null, "change":null, "negative_mood_days":0,
+            "longest_negative_mood_streak":0, "daily":[]});
+        assert_eq!(
+            call(&app, "trend", &query).await,
+            (StatusCode::OK, empty.clone())
+        );
+
+        // Neither a client timestamp in year 9999 nor cumulative interaction count
+        // determines the observation day or the number of samples.
+        write["last_interaction_at"] = json!(253_402_300_799_i64);
+        assert_eq!(call(&app, "upsert", &write).await.0, StatusCode::OK);
+        assert_eq!(call(&app, "upsert", &write).await.0, StatusCode::CONFLICT);
+        write["expected_revision"] = json!(1);
+        write["trust"] = json!(-1);
+        assert_eq!(
+            call(&app, "upsert", &write).await.0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        let (status, result) = call(&app, "trend", &query).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(result["observed_days"], 1);
+        assert_eq!(result["samples"], 1);
+        assert_eq!(result["first_at"], result["last_at"]);
+        assert!(result["change"].is_null());
+        assert_eq!(
+            result["daily"][0]["mean"],
+            json!({
+                "familiarity":20.5, "affinity":-10.25, "trust":50.0, "recent_mood":8.5
+            })
+        );
+        assert_eq!(
+            call(&router(&service, "two"), "trend", &query).await.1,
+            empty
+        );
+        let mut other = query.clone();
+        other["scope"]["conversation"] = json!("room-b");
+        assert_eq!(call(&app, "trend", &other).await.1, empty);
+        other["channel"] = json!(true);
+        assert_eq!(call(&app, "trend", &other).await.0, StatusCode::BAD_REQUEST);
+        let no_client = crate::astrbot::routes(service, 16 * 1024);
+        assert_eq!(
+            call(&no_client, "trend", &query).await.0,
+            StatusCode::FORBIDDEN
+        );
+
+        for days in [1, 90] {
+            query["days"] = json!(days);
+            assert_eq!(call(&app, "trend", &query).await.1["days"], days);
+        }
+        for days in [
+            json!(-1),
+            json!(0),
+            json!(91),
+            json!(1.5),
+            json!("7"),
+            Value::Null,
+        ] {
+            query["days"] = days;
+            assert_eq!(
+                call(&app, "trend", &query).await.0,
+                StatusCode::UNPROCESSABLE_ENTITY
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn both_switches_gate_trends_and_reenabling_does_not_backfill() {
+        let store = crate::Store::open(Path::new(":memory:"), "base".into()).unwrap();
+        let service = MemoryTools::new(store);
+        let app = router(&service, "one");
+        let mut write = request();
+        let query = json!({"scope":write["scope"], "actor":write["actor"]});
+        switches(&service, true, false);
+        let (status, saved) = call(&app, "upsert", &write).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(call(&app, "get", &query).await.1, saved);
+        assert_eq!(call(&app, "trend", &query).await.0, StatusCode::FORBIDDEN);
+        switches(&service, true, true);
+        assert_eq!(call(&app, "trend", &query).await.1["samples"], 0);
+        write["expected_revision"] = json!(1);
+        assert_eq!(call(&app, "upsert", &write).await.0, StatusCode::OK);
+        write["expected_revision"] = json!(2);
+        switches(&service, false, true);
+        assert_eq!(call(&app, "upsert", &write).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(call(&app, "trend", &query).await.0, StatusCode::FORBIDDEN);
+        switches(&service, true, false);
+        assert_eq!(call(&app, "trend", &query).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(call(&app, "upsert", &write).await.0, StatusCode::OK);
+        switches(&service, true, true);
+        assert_eq!(call(&app, "trend", &query).await.1["samples"], 1);
     }
 
     #[tokio::test]

@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
+pub(crate) mod context;
 mod episodes;
 mod facts;
 #[cfg(test)]

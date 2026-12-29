@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::store::MemType;
 
+mod features;
+pub use features::FeatureSettings;
+
 /// Ranking formula: `relevance * w_r + importance * w_i + freshness * w_f`, where
 /// `relevance` fuses the BM25 rank and the query-term coverage rank, and
 /// `freshness = exp(-decay * days_since_last_seen)`.
@@ -631,6 +634,57 @@ impl RerankSettings {
     }
 }
 
+/// A missing model switch preserves the original opt-in through the reranker.
+/// Automatic grants are evaluated at read time, never copied to manual profiles.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProfileSettings {
+    pub model_enabled: Option<bool>,
+    pub learning_enabled: bool,
+    pub auto_create: bool,
+    pub min_messages: usize,
+    pub interval_seconds: u64,
+    pub refresh_minutes: i64,
+    pub auto_clients: Vec<String>,
+    pub auto_mcp: bool,
+    pub inject_clients: bool,
+    pub inject_mcp: bool,
+}
+
+impl Default for ProfileSettings {
+    fn default() -> Self {
+        Self {
+            model_enabled: None,
+            learning_enabled: true,
+            auto_create: false,
+            min_messages: 3,
+            interval_seconds: 60,
+            refresh_minutes: 60,
+            auto_clients: Vec::new(),
+            auto_mcp: false,
+            inject_clients: true,
+            inject_mcp: true,
+        }
+    }
+}
+
+impl ProfileSettings {
+    fn validate(&self) -> Result<(), String> {
+        check(self.min_messages, 3..=12, "profiles.min_messages")?;
+        check(self.interval_seconds, 5..=3600, "profiles.interval_seconds")?;
+        check(self.refresh_minutes, 1..=10_080, "profiles.refresh_minutes")?;
+        let mut seen = HashSet::new();
+        if self
+            .auto_clients
+            .iter()
+            .any(|name| name.trim().is_empty() || !seen.insert(name))
+        {
+            return Err("profiles.auto_clients 不能包含空名称或重复名称".into());
+        }
+        Ok(())
+    }
+}
+
 /// All tunable settings, nested under the `settings` key of the configuration file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
@@ -638,6 +692,8 @@ pub struct Settings {
     pub search: SearchSettings,
     pub limits: Limits,
     pub astrbot: AstrBotSettings,
+    pub features: FeatureSettings,
+    pub profiles: ProfileSettings,
     pub body: BodySettings,
     pub lifecycle: LifecycleSettings,
     pub vector: VectorSettings,
@@ -648,6 +704,10 @@ pub struct Settings {
 }
 
 impl Settings {
+    pub fn profile_model_enabled(&self) -> bool {
+        self.profiles.model_enabled.unwrap_or(self.rerank.enabled)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         self.search.validate()?;
         self.limits.validate()?;
@@ -656,6 +716,14 @@ impl Settings {
         self.lifecycle.validate()?;
         self.vector.validate()?;
         self.rerank.validate()?;
+        self.profiles.validate()?;
+        if self.profile_model_enabled() && !self.rerank.enabled {
+            let mut model = self.rerank.clone();
+            model.enabled = true;
+            model.validate().map_err(|_| {
+                "profiles.model_enabled 需要在聊天模型中配置有效的服务地址和模型名称".to_owned()
+            })?;
+        }
         self.vision.validate()?;
         self.accounts.validate()?;
         self.social.validate()
@@ -673,6 +741,52 @@ mod tests {
         assert_eq!(settings.search.weights(), (0.5, 0.25, 0.25));
         assert_eq!(settings.limits.content_chars, 16_000);
         assert_eq!(settings.astrbot.batch_messages, 120);
+    }
+
+    #[test]
+    fn profile_policy_requires_explicit_creation_and_distinct_grantees() {
+        use serde_json::json;
+        let legacy = Settings::default();
+        assert!(!legacy.profiles.auto_create && !legacy.profile_model_enabled());
+        assert!(legacy.profiles.auto_clients.is_empty() && !legacy.profiles.auto_mcp);
+        let mut doc = json!({"settings":{"profiles":{"model_enabled":true}},
+            "http":{"adapter_tokens":[{"name":"bot", "token":"demo"}]}});
+        assert!(crate::parse_config(&doc).is_err());
+        doc["settings"]["rerank"] = json!({"base_url":"http://localhost/v1", "model":"test"});
+        let cfg = crate::parse_config(&doc).unwrap();
+        assert!(cfg.settings.profile_model_enabled() && !cfg.settings.rerank.enabled);
+        for invalid in [
+            json!({"auto_clients":["unknown"]}),
+            json!({"auto_clients":["bot","bot"]}),
+            json!({"auto_clients":[""]}),
+            json!({"min_messages":2}),
+            json!({"min_messages":13}),
+            json!({"interval_seconds":4}),
+            json!({"refresh_minutes":10081}),
+        ] {
+            doc["settings"]["profiles"] = invalid;
+            assert!(crate::parse_config(&doc).is_err());
+        }
+        doc["settings"]["profiles"] = json!({"auto_clients":["bot"]});
+        doc["settings"]["rerank"]["enabled"] = json!(true);
+        assert!(
+            crate::parse_config(&doc)
+                .unwrap()
+                .settings
+                .profile_model_enabled()
+        );
+        doc["settings"]["profiles"]["model_enabled"] = json!(false);
+        assert!(
+            !crate::parse_config(&doc)
+                .unwrap()
+                .settings
+                .profile_model_enabled()
+        );
+        doc["http"]["adapter_tokens"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"name":"bot", "token":"duplicate"}));
+        assert!(crate::parse_config(&doc).is_err());
     }
 
     #[test]

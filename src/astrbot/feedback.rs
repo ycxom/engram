@@ -41,6 +41,7 @@ async fn apply(
     )?;
     let outcome = service
         .run_store(move |store| {
+            anyhow::ensure!(store.settings().features.feedback, crate::social::Forbidden);
             let (owner, namespace) = personal.resolve(store, &access)?;
             store.feedback(&namespace, &owner, &personal.actor, change)
         })
@@ -77,6 +78,7 @@ async fn history(
     )?;
     let mut items = service
         .run_read(move |store| {
+            anyhow::ensure!(store.settings().features.feedback, crate::social::Forbidden);
             let (owner, namespace) = args.personal.resolve(store, &access)?;
             store.feedback_history(&namespace, &owner, args.memory_id, args.before, limit + 1)
         })

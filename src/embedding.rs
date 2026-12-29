@@ -1,13 +1,11 @@
-//! OpenAI-compatible embedding client.
+//! OpenAI-compatible and Gemini embedding client.
 //!
 //! Configuration is read strictly from [`EmbedderConfig`] fields; this module
 //! never reads environment variables (project rule: config comes from files).
 
-use std::time::Duration;
-
 use serde_json::{Value, json};
 
-use crate::settings::ApiFormat;
+use crate::{rerank::http_post_json, settings::ApiFormat};
 
 /// Provider abstraction so the store can be tested without network access.
 pub trait EmbeddingProvider: Send + Sync {
@@ -267,35 +265,6 @@ fn endpoint_url(base_url: &str, path: &str) -> String {
 /// Splits texts into batches of at most `batch_size` (0 is treated as 1).
 fn split_batches(texts: &[String], batch_size: usize) -> Vec<&[String]> {
     texts.chunks(batch_size.max(1)).collect()
-}
-
-/// POSTs a JSON body with optional provider auth and returns the response body.
-fn http_post_json(
-    url: &str,
-    api_key: &str,
-    api_format: ApiFormat,
-    timeout_seconds: u64,
-    body: &str,
-) -> Result<String, String> {
-    let mut request = ureq::post(url)
-        .set("Content-Type", "application/json")
-        .timeout(Duration::from_secs(timeout_seconds));
-    if !api_key.is_empty() {
-        request = match api_format {
-            ApiFormat::Openai => request.set("Authorization", &format!("Bearer {api_key}")),
-            ApiFormat::Gemini => request.set("x-goog-api-key", api_key),
-        };
-    }
-    match request.send_string(body) {
-        Ok(resp) => resp
-            .into_string()
-            .map_err(|e| format!("failed to read response body: {e}")),
-        Err(ureq::Error::Status(code, resp)) => {
-            let detail = resp.into_string().unwrap_or_default();
-            Err(format!("HTTP {code}: {detail}"))
-        }
-        Err(ureq::Error::Transport(t)) => Err(format!("HTTP request failed: {t}")),
-    }
 }
 
 #[cfg(test)]

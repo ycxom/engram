@@ -362,17 +362,21 @@ pub(crate) fn profile_draft(
     Ok((draft.personality, draft.tone))
 }
 
-/// POSTs a JSON body with optional provider auth and returns the response body.
-fn http_post_json(
+/// Shared by embeddings, reranking and profile drafts.
+pub(crate) fn http_post_json(
     url: &str,
     api_key: &str,
     api_format: ApiFormat,
     timeout_seconds: u64,
     body: &str,
 ) -> Result<String, String> {
-    let mut request = ureq::post(url)
-        .set("Content-Type", "application/json")
-        .timeout(Duration::from_secs(timeout_seconds));
+    let mut request = match api_format {
+        ApiFormat::Openai => ureq::post(url),
+        // ureq strips Authorization on redirects but forwards x-goog-api-key.
+        ApiFormat::Gemini => ureq::AgentBuilder::new().redirects(0).build().post(url),
+    }
+    .set("Content-Type", "application/json")
+    .timeout(Duration::from_secs(timeout_seconds));
     if !api_key.is_empty() {
         request = match api_format {
             ApiFormat::Openai => request.set("Authorization", &format!("Bearer {api_key}")),
@@ -380,6 +384,9 @@ fn http_post_json(
         };
     }
     match request.send_string(body) {
+        Ok(resp) if (300..400).contains(&resp.status()) => {
+            Err(format!("HTTP {}: unexpected redirect", resp.status()))
+        }
         Ok(resp) => resp
             .into_string()
             .map_err(|e| format!("failed to read response body: {e}")),
@@ -394,6 +401,23 @@ fn http_post_json(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn gemini_rejects_redirects_before_forwarding_credentials() {
+        use axum::{Router, response::Redirect, routing::post};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/model", listener.local_addr().unwrap());
+        let app = Router::new().route("/model", post(|| async { Redirect::to("/elsewhere") }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let result = tokio::task::spawn_blocking(move || {
+            http_post_json(&url, "test-only", ApiFormat::Gemini, 5, "{}")
+        })
+        .await
+        .unwrap();
+        server.abort();
+        assert_eq!(result.unwrap_err(), "HTTP 303: unexpected redirect");
+    }
 
     #[test]
     fn extract_bare_json_array() {

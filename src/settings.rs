@@ -498,9 +498,6 @@ impl RouteWeights {
     }
 }
 
-/// OpenAI-compatible embeddings endpoint used for the vector recall route and
-/// for embedding memories on write. Disabled by default: everything then keeps
-/// the lexical-only behaviour.
 /// Wire protocol used by external vector, rerank/chat, and vision endpoints.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -510,6 +507,7 @@ pub enum ApiFormat {
     Gemini,
 }
 
+/// Embeddings for vector recall and embedding memories on write. Disabled by default.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct VectorSettings {

@@ -297,7 +297,7 @@ async def verify_auth(client, base_url):
     print("PASS HTTP bearer authentication and public health endpoint", flush=True)
 
 
-async def exercise_astrbot(client, base_url, token, adapter_token):
+async def exercise_bot_api(client, base_url, token, adapter_token):
     scope = {"adapter": "test-platform", "conversation": "group:17", "persona": "test-persona", "sender": "alice"}
     other_scopes = [{**scope, key: "unrelated"} for key in scope]
     query = "海蓝指南针 AstrBot"
@@ -314,19 +314,28 @@ async def exercise_astrbot(client, base_url, token, adapter_token):
 
     async def post(path, body):
         response = await client.post(
-            f"{base_url}/astrbot/{path}", json=body,
+            f"{base_url}/engram/{path}", json=body,
             headers={"Authorization": f"Bearer {adapter_token}"},
         )
         return response
 
-    for headers in ({}, {"Authorization": f"Bearer {token}"}):
-        response = await client.post(f"{base_url}/astrbot/remember", json=window, headers=headers)
-        assert response.status_code == 401, response.text
+    auth = {"Authorization": f"Bearer {adapter_token}"}
+    for prefix in ("engram", "astrbot"):
+        url = f"{base_url}/{prefix}/remember"
+        for headers in ({}, {"Authorization": f"Bearer {token}"}):
+            response = await client.post(url, json=window, headers=headers)
+            assert response.status_code == 401, response.text
+        for forbidden in ({"Origin": base_url}, {"Host": "elsewhere.invalid"}):
+            response = await client.post(url, json=window, headers={**auth, **forbidden})
+            assert response.status_code == 403, response.text
     response = await client.get(f"{base_url}/mcp", headers={"Authorization": f"Bearer {adapter_token}"})
     assert response.status_code == 401, response.text
     bad = await post("remember", {**window, "messages": [messages[0], messages[0]]})
     assert bad.status_code == 400, bad.text
-    attempts = await asyncio.gather(post("remember", window), post("remember", window))
+    attempts = await asyncio.gather(
+        post("remember", window),
+        client.post(f"{base_url}/astrbot/remember", json=window, headers=auth),
+    )
     assert all(item.is_success for item in attempts), [item.text for item in attempts]
     results = [item.json() for item in attempts]
     assert sorted(item["created"] for item in results) == [False, True], results
@@ -363,7 +372,7 @@ async def exercise_astrbot(client, base_url, token, adapter_token):
         assert (await post("forget", {"scope": other, "id": memory_id})).json() == {"deleted": False}
     body = {"scope": scope, "id": memory_id}
     source_search = {"scope": scope, "query": "zq4872"}
-    assert (await client.post(f"{base_url}/astrbot/search_sources", json=source_search)).status_code == 401
+    assert (await client.post(f"{base_url}/engram/search_sources", json=source_search)).status_code == 401
     assert (await post("recall", source_search)).json()["hits"] == []
     found = (await post("search_sources", {**source_search, "id": memory_id})).json()
     assert len(found["hits"]) == 1, found
@@ -437,19 +446,19 @@ async def exercise_astrbot(client, base_url, token, adapter_token):
     assert (await post("search", {**historical_search, "as_of": "2020-04-01"})).json()["ranked"] == []
     assert (await post("get", {"scope": scope, "id": historical_id})).status_code == 404
     assert (await post("forget", {"scope": scope, "id": historical_id})).json()["deleted"]
-    print("PASS AstrBot auth, isolation, duplicate delivery, budget feedback, Unicode snippets, exact evidence, recent listing and scoped concurrent withdrawal", flush=True)
+    print("PASS Engram bot API auth, isolation, cross-prefix deduplication, budget feedback, Unicode snippets, exact evidence, recent listing and scoped concurrent withdrawal", flush=True)
     return scope, query, shared["id"]
 
 
 async def exercise_memorize(client, base_url, token, adapter_token):
-    """主动记忆写入：/astrbot/memorize 的鉴权、校验、幂等、召回与跨范围隔离。"""
+    """主动记忆写入：/engram/memorize 的鉴权、校验、幂等、召回与跨范围隔离。"""
     scope = {"adapter": "memo-platform", "conversation": "dm:7", "persona": "memo-persona", "sender": "memo-sender"}
     headers = {"Authorization": f"Bearer {adapter_token}"}
 
     async def post(path, body):
-        return await client.post(f"{base_url}/astrbot/{path}", json=body, headers=headers)
+        return await client.post(f"{base_url}/engram/{path}", json=body, headers=headers)
 
-    anonymous = await client.post(f"{base_url}/astrbot/memorize", json={"scope": scope, "content": "无鉴权"})
+    anonymous = await client.post(f"{base_url}/engram/memorize", json={"scope": scope, "content": "无鉴权"})
     assert anonymous.status_code == 401, anonymous.text
     assert (await post("memorize", {"scope": scope, "content": ""})).status_code == 400
     assert (await post("memorize", {"scope": scope, "content": "x", "mem_type": "someday"})).status_code == 400
@@ -515,7 +524,7 @@ async def exercise_memorize(client, base_url, token, adapter_token):
     assert (await post("forget", {"scope": scope, "id": created["id"]})).json() == {"deleted": True}
     after = (await post("stats", {"scope": scope})).json()
     assert after["memories"] == scoped["memories"] - 1, after
-    print("PASS AstrBot proactive memorize, idempotent dedupe, typed recall, scoped stats and scope isolation", flush=True)
+    print("PASS Engram proactive memorize, idempotent dedupe, typed recall, scoped stats and scope isolation", flush=True)
 
 
 async def exercise_personal_records(client, base, adapter_token):
@@ -527,7 +536,7 @@ async def exercise_personal_records(client, base, adapter_token):
         body = {"scope": scope, "actor": actor, **fields}
         if endpoint in ("timeline", "graph/search"):
             del body["actor"]
-        response = await client.post(f"{base}/astrbot/{endpoint}", headers=headers, json=body)
+        response = await client.post(f"{base}/engram/{endpoint}", headers=headers, json=body)
         assert response.status_code == expected, (endpoint, response.status_code, response.text)
         return response.json() if expected == 200 else None
 
@@ -633,11 +642,11 @@ async def exercise_accounts(client, base_url, config_path, admin_login, adapter_
     bot_scope = {"adapter": "qq-adapter", "conversation": "group:5", "persona": "p", "sender": "s", "bot": "qq:10001"}
 
     async def search(scope):
-        response = await client.post(f"{base_url}/astrbot/search", json={"scope": scope, "query": f"accountcheck{marker}"}, headers=headers)
+        response = await client.post(f"{base_url}/engram/search", json={"scope": scope, "query": f"accountcheck{marker}"}, headers=headers)
         response.raise_for_status()
         return [row["memory_id"] for row in response.json()["ranked"]]
 
-    stored = await client.post(f"{base_url}/astrbot/memorize", json={"scope": bot_scope, "content": content}, headers=headers)
+    stored = await client.post(f"{base_url}/engram/memorize", json={"scope": bot_scope, "content": content}, headers=headers)
     assert stored.status_code == 200, stored.text
     memory_id = stored.json()["id"]
     # 同组账号换一个 adapter（模拟另一个平台）依然共享同一命名空间。
@@ -701,6 +710,17 @@ async def exercise_admin(client, base_url, mcp_token, adapter_token, admin_login
     assert 'id="view-memories"' in page.text and 'id="logout"' in page.text
     assert admin_login["password"] not in page.text
     assert 'id="cfg-show-tokens"' in page.text and 'id="cfg-show-keys"' in page.text
+    # Both client generations must appear under the public Engram route in the admin log.
+    for prefix in ("engram", "astrbot"):
+        response = await client.post(
+            f"{base_url}/{prefix}/recent?probe=omit-this", headers={"Authorization": f"Bearer {adapter_token}"},
+            json={"scope": {"adapter": "demo", "conversation": "log", "persona": "demo", "sender": "tester"}},
+        )
+        assert response.status_code == 200 and not response.history
+    logs = (await get_json("/api/admin/logs", ui)).json()
+    assert all(entry["area"] == "机器人接入" and entry["message"].startswith("/engram/recent · HTTP 200 · ")
+               for entry in logs[:2]) and len(logs) >= 2
+    assert all("/astrbot/" not in entry["message"] and "omit-this" not in entry["message"] for entry in logs)
     cross_origin = await client.post(f"{base_url}/logout", headers={"Origin": "https://elsewhere.invalid"})
     assert cross_origin.status_code == 403
     stats = await get_json("/api/stats", ui)
@@ -845,7 +865,7 @@ async def exercise_admin(client, base_url, mcp_token, adapter_token, admin_login
     rest_path = "/api/v1/memories?limit=1"
     assert (await get_json(rest_path, {"Authorization": f"Bearer {mcp_token}"})).status_code == 401
     assert (await get_json(rest_path, {"Authorization": f"Bearer {rotated}", "Host": "engram.test"})).status_code == 200
-    adapter = await client.post(f"{base_url}/astrbot/stats", headers={"Authorization": f"Bearer {adapter_token}"}, json={"scope": {"adapter": "astrbot"}})
+    adapter = await client.post(f"{base_url}/engram/stats", headers={"Authorization": f"Bearer {adapter_token}"}, json={"scope": {"adapter": "astrbot"}})
     assert adapter.status_code == 413, adapter.text
     on_disk = json.loads(config_path.read_text(encoding="utf-8"))
     assert on_disk["namespace"] == "renamed" and on_disk["http"]["admin_login"] == admin_login, on_disk
@@ -914,12 +934,12 @@ async def exercise_history_access(client, base, ui, document, mcp_token, adapter
         response.raise_for_status()
 
     async def recall(headers):
-        response = await client.post(base + "/astrbot/recall", headers=headers, json=recall_body)
+        response = await client.post(base + "/engram/recall", headers=headers, json=recall_body)
         response.raise_for_status()
         return {hit["memory"]["id"] for hit in response.json()["hits"]}
 
     async def expand(headers, source):
-        return await client.post(base + "/astrbot/get", headers=headers,
+        return await client.post(base + "/engram/get", headers=headers,
                                  json={"scope": recall_body["scope"], "id": records[source]})
 
     assert await recall(first) == {records["AstrBot-current"]}
@@ -935,7 +955,7 @@ async def exercise_history_access(client, base, ui, document, mcp_token, adapter
     await set_access(True, True)
     assert await recall(first) == {records["AstrBot-current"], records[custom]}
     archived = records[custom]
-    await client.post(base + "/astrbot/forget", headers=first, json={"scope": recall_body["scope"], "id": archived})
+    await client.post(base + "/engram/forget", headers=first, json={"scope": recall_body["scope"], "id": archived})
     assert (await client.get(f"{base}/api/v1/memories/{archived}", headers=mcp)).status_code == 200
     await set_access(True, False, all_sources=True)
     assert await recall(first) == set(records.values())
@@ -947,9 +967,9 @@ async def exercise_history_access(client, base, ui, document, mcp_token, adapter
         records[source] = record.json()["id"]
     assert await recall(first) == {ident for name, ident in records.items() if name != "Private"}
     assert (await expand(first, "Private")).status_code == 404
-    filtered = await client.post(base + "/astrbot/recall", headers=first, json={**recall_body,"kinds":["message"]})
+    filtered = await client.post(base + "/engram/recall", headers=first, json={**recall_body,"kinds":["message"]})
     assert [h["memory"]["id"] for h in filtered.json()["hits"]] == [archived]
-    filtered = await client.post(base + "/astrbot/recall", headers=first, json={**recall_body,"mem_type":"preference"})
+    filtered = await client.post(base + "/engram/recall", headers=first, json={**recall_body,"mem_type":"preference"})
     assert not filtered.json()["hits"]
     assert await recall(second) == {records[custom]}
     await set_access(True, False)
@@ -959,8 +979,8 @@ async def exercise_history_access(client, base, ui, document, mcp_token, adapter
     assert (await expand(first, "AstrBot-current")).status_code == 404
     assert await recall(second) == {records[custom]}
     (await client.put(base + "/api/config", headers=ui, json=document)).raise_for_status()
-    assert (await client.post(base + "/astrbot/recall", headers=first, json=recall_body)).status_code == 401
-    assert (await client.post(base + "/astrbot/recall", headers=second, json=recall_body)).status_code == 401
+    assert (await client.post(base + "/engram/recall", headers=first, json=recall_body)).status_code == 401
+    assert (await client.post(base + "/engram/recall", headers=second, json=recall_body)).status_code == 401
     for ident in records.values():
         (await client.delete(f"{base}/api/v1/memories/{ident}", headers=mcp)).raise_for_status()
     assert (await client.get(source_endpoint, headers=ui)).json() == initial
@@ -980,7 +1000,7 @@ async def exercise_social(client, base, admin_login, adapter_token, mcp_token):
     audience = dict(owner, conversation="group:200", sender="listener")
 
     async def post(auth, path, scope, status=200, **kwargs):
-        result = await client.post(base + "/astrbot/" + path, json=dict(scope=scope, **kwargs), headers=auth)
+        result = await client.post(base + "/engram/" + path, json=dict(scope=scope, **kwargs), headers=auth)
         assert result.status_code == status, (path, result.status_code, result.text)
         if status == 200:
             return result.json()
@@ -1230,8 +1250,9 @@ async def smoke(binary, db):
 
     async with http_server(binary, db, primary, token) as (base_url, _config_path):
         async with httpx.AsyncClient(trust_env=False) as client:
-            disabled = await client.post(f"{base_url}/astrbot/recall", headers=headers, json={})
-            assert disabled.status_code == 404, disabled.text
+            for prefix in ("engram", "astrbot"):
+                disabled = await client.post(f"{base_url}/{prefix}/recall", headers=headers, json={})
+                assert disabled.status_code == 404, disabled.text
             assert (await client.get(f"{base_url}/")).status_code == 404
 
     adapter_token = secrets.token_urlsafe(32)
@@ -1241,7 +1262,7 @@ async def smoke(binary, db):
     async with http_server(binary, db, primary, token, adapter_token, admin_login, settings=admin_settings) as (base_url, config_path):
         async with httpx.AsyncClient(trust_env=False, timeout=10) as client:
             await verify_auth(client, base_url)
-            scope, query, shared_id = await exercise_astrbot(client, base_url, token, adapter_token)
+            scope, query, shared_id = await exercise_bot_api(client, base_url, token, adapter_token)
             await exercise_memorize(client, base_url, token, adapter_token)
             await exercise_personal_records(client, base_url, adapter_token)
             await exercise_admin(client, base_url, token, adapter_token, admin_login, shared_id, config_path, keys)
@@ -1294,7 +1315,7 @@ async def smoke(binary, db):
     async with http_server(binary, db, primary, token, adapter_token, admin_login) as (base_url, config_path):
         async with httpx.AsyncClient(trust_env=False) as client:
             evidence = await client.post(
-                f"{base_url}/astrbot/evidence", json={"scope": scope, "id": shared_id, "channel": True},
+                f"{base_url}/engram/evidence", json={"scope": scope, "id": shared_id, "channel": True},
                 headers={"Authorization": f"Bearer {adapter_token}"},
             )
             evidence.raise_for_status()
@@ -1339,7 +1360,7 @@ async def verify_snapshot(binary, db, namespace, config_path, scope, shared_id, 
     headers = {"Authorization": f"Bearer {adapter_token}"}
     body = {"scope": scope, "channel": True, "query": "zq4872"}
     async def locate(base):
-        result = await client.post(base + "/astrbot/search_sources", headers=headers, json=body)
+        result = await client.post(base + "/engram/search_sources", headers=headers, json=body)
         result.raise_for_status()
         return result.json()["hits"][0]["source_seq"]
 
@@ -1360,9 +1381,9 @@ async def verify_snapshot(binary, db, namespace, config_path, scope, shared_id, 
     async with http_server(binary, restored, namespace, token, adapter_token) as (base, _):
         assert await locate(base) == seq
         request = {"scope": scope, "channel": True, "id": shared_id, "source_seq": seq}
-        exact = await client.post(base + "/astrbot/evidence", headers=headers, json=request)
+        exact = await client.post(base + "/engram/evidence", headers=headers, json=request)
         assert exact.json()["messages"][0]["id"] == "turn-2", exact.text
-        hidden = await client.post(base + "/astrbot/evidence", headers=headers, json={**request, "channel": False})
+        hidden = await client.post(base + "/engram/evidence", headers=headers, json={**request, "channel": False})
         assert hidden.status_code == 404, hidden.text
         async with httpx.AsyncClient(headers={"Authorization": f"Bearer {token}"}, trust_env=False) as mcp_client:
             async with connect(streamable_http_client(base + "/mcp", http_client=mcp_client)) as session:
@@ -1446,15 +1467,15 @@ async def verify_settings(binary, db):
             adapter = {"Authorization": "Bearer adapter"}
             messages = [{"id": f"m{i}", "role": "user", "content": f"原文 {i}"} for i in range(3)]
             window = {"scope": {"adapter": "a", "conversation": "c", "persona": "p", "sender": "s"}, "batch_id": "b", "summary": "摘要 关键词", "messages": messages}
-            too_many = await client.post(f"{base_url}/astrbot/remember", json=window, headers=adapter)
+            too_many = await client.post(f"{base_url}/engram/remember", json=window, headers=adapter)
             assert too_many.status_code == 400 and "configured limit" in too_many.json()["error"], too_many.text
             window["messages"] = messages[:2]
-            stored = (await client.post(f"{base_url}/astrbot/remember", json=window, headers=adapter)).json()
-            recalled = (await client.post(f"{base_url}/astrbot/recall", json={"scope": {"adapter": "a", "conversation": "c", "persona": "p", "sender": "s"}, "query": "关键词"}, headers=adapter)).json()
+            stored = (await client.post(f"{base_url}/engram/remember", json=window, headers=adapter)).json()
+            recalled = (await client.post(f"{base_url}/engram/recall", json={"scope": {"adapter": "a", "conversation": "c", "persona": "p", "sender": "s"}, "query": "关键词"}, headers=adapter)).json()
             assert [hit["memory"]["id"] for hit in recalled["hits"]] == [stored["id"]], recalled
-            first = (await client.post(f"{base_url}/astrbot/evidence", json={"scope": {"adapter": "a", "conversation": "c", "persona": "p", "sender": "s"}, "id": stored["id"]}, headers=adapter)).json()
+            first = (await client.post(f"{base_url}/engram/evidence", json={"scope": {"adapter": "a", "conversation": "c", "persona": "p", "sender": "s"}, "id": stored["id"]}, headers=adapter)).json()
             assert len(first["messages"]) == 2 and first["next_after"] is None, first
-            body = await client.post(f"{base_url}/astrbot/remember", json={**window, "summary": "长" * 100, "messages": [{"id": "m", "role": "user", "content": "z" * 5000}]}, headers=adapter)
+            body = await client.post(f"{base_url}/engram/remember", json={**window, "summary": "长" * 100, "messages": [{"id": "m", "role": "user", "content": "z" * 5000}]}, headers=adapter)
             assert body.status_code == 400, body.text
     for invalid, message in (
         ({"search": {"freshness_decay": 5}}, "settings.search.freshness_decay must be between 0 and 1"),

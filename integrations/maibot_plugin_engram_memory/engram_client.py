@@ -22,15 +22,16 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 ADAPTER = "maibot"
-SEARCH_PATH = "/astrbot/search"
-RECENT_PATH = "/astrbot/recent"
-REMEMBER_PATH = "/astrbot/remember"
-MEMORIZE_PATH = "/astrbot/memorize"
-STATS_PATH = "/astrbot/stats"
+SEARCH_PATH = "/engram/search"
+RECENT_PATH = "/engram/recent"
+REMEMBER_PATH = "/engram/remember"
+MEMORIZE_PATH = "/engram/memorize"
+STATS_PATH = "/engram/stats"
+DESCRIBE_IMAGE_PATH = "/engram/describe-image"
 HEALTH_PATH = "/health"
 QUERY_MAX_CHARS = 1024
 PROFILE_MAX_CHARS = 900
-#: `/astrbot/recent` 的条数上限，与 Engram `limits.list_limit` 默认值一致。
+#: `/engram/recent` 的条数上限，与 Engram `limits.list_limit` 默认值一致。
 RECENT_MAX_LIMIT = 50
 #: conversation / persona / sender 缺省时的保留身份，平台账号不会以 `~` 开头。
 UNSPECIFIED = "~any"
@@ -303,7 +304,7 @@ class EngramClient:
 
     async def describe_image(self, image: str, timeout: float) -> str:
         result = await asyncio.to_thread(
-            self._blocking_request, "POST", "/astrbot/describe-image", {"image_base64": image}, timeout
+            self._blocking_request, "POST", DESCRIBE_IMAGE_PATH, {"image_base64": image}, timeout
         )
         description = result.get("description") if isinstance(result, dict) else None
         if not isinstance(description, str) or not description.strip():
@@ -381,7 +382,7 @@ def _error_text(raw: str) -> str:
 
 
 def _hits_from_search(data: Mapping[str, Any]) -> List[MemoryHit]:
-    """解析 `/astrbot/search` 的命中。
+    """解析 `/engram/search` 的命中。
 
     响应结构是 ``{"summaries": {"hits": [...]}, "sources": {"hits": [...]}}``：摘要命中带
     ``memory`` 与 ``score``，证据片段按 ``memory_id`` 分组。

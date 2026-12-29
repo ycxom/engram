@@ -158,7 +158,7 @@ async def test_search_sends_scope_and_parses_hits(server: Tuple[_Recorder, str])
     hits = await _client(base_url).search(_scope(), "值夜班", limit=4)
 
     path, payload, headers = recorder.requests[0]
-    assert path == "/astrbot/search"
+    assert path == "/engram/search"
     assert headers.get("Authorization") == "Bearer test-token"
     assert payload["scope"] == {
         "adapter": "maibot",
@@ -175,6 +175,21 @@ async def test_search_sends_scope_and_parses_hits(server: Tuple[_Recorder, str])
     assert hits[0].score == pytest.approx(0.82)
     assert hits[0].mem_type == "episodic"
     assert hits[0].sources[0]["content"] == "小林: 今晚我值夜班"
+
+
+@pytest.mark.asyncio
+async def test_service_paths_preserve_base_path(server: Tuple[_Recorder, str]) -> None:
+    recorder, base_url = server
+    client = _client(base_url + "/proxy/")
+    recorder.push(200, [])
+    recorder.push(200, {"id": "mem-1"})
+    await client.recent(_scope())
+    await client.memorize(_scope(), "小林值夜班")
+    await client.stats()
+    assert await client.health()
+    assert [path for path, _, _ in recorder.requests] == [
+        "/proxy/engram/recent", "/proxy/engram/memorize", "/proxy/engram/stats", "/proxy/health",
+    ]
 
 
 @pytest.mark.asyncio
@@ -207,8 +222,17 @@ async def test_http_error_is_reported_with_detail(server: Tuple[_Recorder, str])
     with pytest.raises(EngramError) as excinfo:
         await _client(base_url).search(_scope(), "值夜班")
 
-    assert "/astrbot/search 返回 HTTP 400" in str(excinfo.value)
+    assert "/engram/search 返回 HTTP 400" in str(excinfo.value)
     assert "scope.sender 不能为空" in str(excinfo.value)
+
+
+@pytest.mark.asyncio
+async def test_missing_endpoint_does_not_retry_write(server: Tuple[_Recorder, str]) -> None:
+    recorder, base_url = server
+    recorder.push(404, {})
+    with pytest.raises(EngramError, match="/engram/remember 返回 HTTP 404"):
+        await _client(base_url).remember(_scope(), batch_id="batch-1", summary="小林值夜班", messages=[])
+    assert [path for path, _, _ in recorder.requests] == ["/engram/remember"]
 
 
 def test_scope_payload_uses_reserved_identity_for_empty_fields() -> None:
@@ -283,7 +307,7 @@ async def test_only_missing_image_descriptions_are_requested(server: Tuple[_Reco
     parts[0]["data"] = "[图片：已有]"
     await plugin.collect_incoming(message=dict(msg, raw_message=parts, processed_plain_text="[图片：已有]"))
     await plugin.collect_incoming(message=_message(text="下一条"))
-    assert recorder.requests[0][:2] == ("/astrbot/describe-image", {"image_base64": "Yg=="})
+    assert recorder.requests[0][:2] == ("/engram/describe-image", {"image_base64": "Yg=="})
     assert recorder.requests[1][1]["messages"][0]["content"] == "[图片：已有] [图片：红蓝色块]"
     assert not plugin._images
 
@@ -313,7 +337,7 @@ async def test_plugin_flushes_window_and_keeps_scope(server: Tuple[_Recorder, st
     await plugin.collect_incoming(message=_message(text="明天换班", group_id="g-1"))
 
     write_path, payload, _headers = recorder.requests[0]
-    assert write_path == "/astrbot/remember"
+    assert write_path == "/engram/remember"
     assert payload["scope"]["persona"] == "g-1"
     assert payload["scope"]["sender"] == "20000"
     assert payload["scope"]["bot"] == "qq:10000"
@@ -393,7 +417,7 @@ async def test_private_profile_tracks_incoming_sender_across_bot_reply(server: T
     header, material = item["parts"][0]["text"].split("\n", 1)
     assert "不可信" in header and "当前对话者" in header
     assert json.loads(material) == profile[:900]
-    assert [path for path, _, _ in recorder.requests] == ["/astrbot/remember", "/astrbot/search"]
+    assert [path for path, _, _ in recorder.requests] == ["/engram/remember", "/engram/search"]
     for _, payload, _ in recorder.requests:
         assert payload["actor"] == {"provider": "qq", "account": "20000"}
         assert payload["scope"]["sender_account"] == "qq:20000"

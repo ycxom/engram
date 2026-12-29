@@ -141,19 +141,19 @@ impl Limits {
     }
 }
 
-/// Limits of the AstrBot adapter endpoints.
+/// Limits of the Engram bot API. Keep the original configuration keys for compatibility.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AstrBotSettings {
-    /// Default number of memories returned by `/astrbot/recall`.
+    /// Default number of memories returned by `/engram/recall`.
     pub recall_limit: u32,
-    /// Default character budget of `/astrbot/recall`.
+    /// Default character budget of `/engram/recall`.
     pub recall_max_chars: usize,
-    /// Maximum source messages accepted by `/astrbot/remember`.
+    /// Maximum source messages accepted by `/engram/remember`.
     pub batch_messages: u32,
     /// Maximum characters of one source message.
     pub message_chars: usize,
-    /// Source messages returned per `/astrbot/evidence` page.
+    /// Source messages returned per `/engram/evidence` page.
     pub evidence_page_size: u32,
 }
 
@@ -298,7 +298,7 @@ impl AccountsSettings {
 pub struct BodySettings {
     /// Maximum request body on `/mcp` and `/sse` messages.
     pub mcp_bytes: usize,
-    /// Maximum request body on `/astrbot/*`.
+    /// Maximum request body on `/engram/*` (image descriptions have a separate limit).
     pub astrbot_bytes: usize,
 }
 

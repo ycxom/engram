@@ -16,7 +16,7 @@ impl Store {
         self.get_by_key_in(&self.namespace, key)
     }
 
-    /// 与 [`Store::get_by_key`] 相同，但在指定命名空间里查找，供 `/astrbot/*`
+    /// 与 [`Store::get_by_key`] 相同，但在指定命名空间里查找，供 `/engram/*`
     /// 这类「每个请求自带命名空间」的调用方使用。
     pub fn get_by_key_in(&self, namespace: &str, key: &str) -> Result<Option<Memory>> {
         if let Some(suffix) = key.strip_prefix("id/") {
@@ -72,7 +72,7 @@ impl Store {
     }
 
     /// 与 [`Store::write_keyed_with_validity`] 相同，但写入指定命名空间。
-    /// 供 `/astrbot/memorize` 在请求所属的命名空间里做逻辑键写入。
+    /// 供 `/engram/memorize` 在请求所属的命名空间里做逻辑键写入。
     pub fn write_keyed_with_validity_in(
         &self,
         namespace: &str,

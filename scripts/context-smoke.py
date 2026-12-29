@@ -37,7 +37,7 @@ def server(binary, folder, tokens, **features):
     def api(path, who, expected=200, token=0, **params):
         headers = {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + tokens[token]['token']}
         with closing(HTTPConnection(bind, timeout=5)) as conn:
-            conn.request('POST', '/astrbot/' + path, json.dumps({**who, **params}), headers)
+            conn.request('POST', '/engram/' + path, json.dumps({**who, **params}), headers)
             res = conn.getresponse()
             raw = res.read()
             assert res.status == expected, (path, res.status, expected, raw[:300])

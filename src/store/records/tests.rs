@@ -411,7 +411,7 @@ fn router(service: &MemoryTools, client: &str) -> Router {
 async fn call(router: &Router, op: &str, mut payload: Value, expected: StatusCode) -> Value {
     payload["scope"] = json!({"adapter":"bot","conversation":"room","persona":"main","sender":"7"});
     payload["actor"] = json!({"provider":"demo","account":"7"});
-    let request = Request::post(format!("/astrbot/{op}"))
+    let request = Request::post(format!("/{op}"))
         .header("content-type", "application/json")
         .body(Body::from(payload.to_string()))
         .unwrap();

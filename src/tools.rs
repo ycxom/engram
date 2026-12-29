@@ -550,7 +550,7 @@ impl MemoryTools {
         self.settings.read().unwrap().clone()
     }
 
-    /// 当前生效的账号共享组。`/astrbot/*` 每次请求用它解析命名空间，
+    /// 当前生效的账号共享组。`/engram/*` 每次请求用它解析命名空间，
     /// 因此 admin 页保存账号组后立刻对新请求生效。
     pub fn accounts(&self) -> AccountsSettings {
         self.settings().accounts.clone()

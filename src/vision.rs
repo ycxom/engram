@@ -75,7 +75,7 @@ struct Vision {
 
 pub fn routes(service: crate::tools::MemoryTools) -> Router {
     Router::new()
-        .route("/astrbot/describe-image", post(describe))
+        .route("/describe-image", post(describe))
         .layer(DefaultBodyLimit::max(MAX_BYTES.div_ceil(3) * 4 + 1024))
         .with_state(Arc::new(Vision {
             service,

@@ -43,7 +43,7 @@ def run(provider, enabled):
         url = 'http://' + address
 
         def check(status, image=PNG, token='adapter-test'):
-            request = urllib.request.Request(url + '/astrbot/describe-image', json.dumps({'image_base64': image}).encode(),
+            request = urllib.request.Request(url + '/engram/describe-image', json.dumps({'image_base64': image}).encode(),
                 {'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
             try:
                 with client.open(request, timeout=5) as response:

@@ -1645,12 +1645,12 @@ impl Store {
         self.stats_in(&self.namespace)
     }
 
-    /// 指定命名空间的记忆统计；`/astrbot/stats` 用它给调用方上报作用域内的规模。
+    /// `/engram/stats` 使用指定命名空间统计调用方作用域内的记忆规模。
     pub fn stats_in(&self, namespace: &str) -> Result<Stats> {
         self.stats_for(namespace, "namespace = ?1")
     }
 
-    /// 本实例全部记忆的合计统计：基础命名空间本身加上它名下的全部 AstrBot 作用域。
+    /// 本实例全部记忆的合计统计，含基础命名空间及其名下的全部机器人作用域。
     pub fn stats_all(&self) -> Result<Stats> {
         self.stats_for(self.namespace(), ALL_SCOPES)
     }

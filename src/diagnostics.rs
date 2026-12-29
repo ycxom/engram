@@ -11,7 +11,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::tools::MemoryTools;
+use crate::{astrbot, tools::MemoryTools};
 
 const LIMIT: usize = 300;
 static LOG: LazyLock<Mutex<VecDeque<Event>>> = LazyLock::new(|| Mutex::new(VecDeque::new()));
@@ -55,14 +55,17 @@ pub(crate) async fn log_request(request: Request, next: Next) -> Response {
     else {
         return next.run(request).await;
     };
-    let area = match route {
-        "/mcp" | "/sse" | "/messages" => "MCP",
-        path if path.starts_with("/astrbot/") => "机器人接入",
-        path if path.starts_with("/api/v1/") => "REST",
-        "/login" | "/logout" | "/api/config" | "/api/search" => "管理后台",
-        _ => return next.run(request).await,
+    let (area, route) = if let Some(op) = astrbot::operation(route) {
+        ("机器人接入", format!("{}{op}", astrbot::PREFIX))
+    } else {
+        let area = match route {
+            "/mcp" | "/sse" | "/messages" => "MCP",
+            path if path.starts_with("/api/v1/") => "REST",
+            "/login" | "/logout" | "/api/config" | "/api/search" => "管理后台",
+            _ => return next.run(request).await,
+        };
+        (area, route.to_owned())
     };
-    let route = route.to_owned();
     let start = Instant::now();
     let response = next.run(request).await;
     let status = response.status();

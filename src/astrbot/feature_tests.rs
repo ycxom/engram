@@ -33,7 +33,7 @@ fn configure(service: &MemoryTools, edit: impl FnOnce(&mut FeatureSettings)) {
 }
 
 async fn post(app: &Router, token: &str, path: &str, body: &Value) -> (StatusCode, Value) {
-    let request = Request::post(format!("/astrbot/{path}"))
+    let request = Request::post(format!("/engram/{path}"))
         .header("host", "localhost")
         .header("authorization", format!("Bearer {token}"))
         .header("content-type", "application/json")
@@ -49,6 +49,33 @@ async fn post(app: &Router, token: &str, path: &str, body: &Value) -> (StatusCod
 
 fn scope() -> Value {
     json!({"adapter":"tyxo:qq:11", "conversation":"group:777", "persona":"test", "sender":"123"})
+}
+
+#[tokio::test]
+async fn bot_api_mounts_both_prefixes_behind_the_same_auth_guard() {
+    let service = MemoryTools::new(Store::open(Path::new(":memory:"), "test".into()).unwrap());
+    let app = app(&service);
+    for operation in [
+        "evidence",
+        "recent",
+        "timeline",
+        "graph/search",
+        "describe-image",
+    ] {
+        for (prefix, expected) in [
+            ("/engram", StatusCode::UNAUTHORIZED),
+            ("/astrbot", StatusCode::UNAUTHORIZED),
+            ("", StatusCode::NOT_FOUND),
+        ] {
+            let path = format!("{prefix}/{operation}");
+            let request = Request::post(&path)
+                .header("host", "localhost")
+                .body(Body::empty())
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), expected, "{path}");
+        }
+    }
 }
 
 async fn remember(app: &Router) -> Value {

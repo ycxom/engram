@@ -5,7 +5,7 @@
 - ``chat.receive.after_process`` 收集收到的消息；
 - ``send_service.after_send`` 收集机器人自己发出的回复；
 - ``maisaka.planner.before_request`` 在请求组装前把检索到的记忆作为系统提示插入；
-- 窗口攒够后通过 ``/astrbot/remember`` 写回，召回通过 ``/astrbot/search``。
+- 窗口攒够后通过 ``/engram/remember`` 写回，召回通过 ``/engram/search``。
 
 三个 hook 都是阻断型钩子（``HookMode.BLOCKING``）之外的旁路：收消息用观察模式
 （``HookMode.OBSERVE``，不能改 kwargs），只有 planner 注入需要改写 ``items``，所以注册成

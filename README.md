@@ -42,6 +42,8 @@ cargo run --locked -- --config ./engram.json
 
 ## 接入客户端
 
+Engram 为各客户端提供 `/engram/` 下的[机器人记忆接口](docs/机器人记忆接口.md)。插件中只填服务根地址，例如 `http://127.0.0.1:8765`。已有部署请先阅读[接口路径升级说明](docs/机器人记忆接口.md#接口路径升级)。
+
 ### VPetLLM 桌宠
 
 1. 在 VPetLLM 中安装与宿主版本匹配的 `EngramMemoryPlugin`，重启桌宠并启用 `engram_memory`。该插件随 VPetLLM 插件项目单独提供。

@@ -30,6 +30,21 @@ mod relationship;
 mod timeline;
 mod walk;
 
+pub const PREFIX: &str = "/engram";
+const LEGACY_PREFIX: &str = "/astrbot";
+
+pub fn mount(routes: Router) -> Router {
+    Router::new()
+        .nest(PREFIX, routes.clone())
+        .nest(LEGACY_PREFIX, routes)
+}
+
+pub fn operation(path: &str) -> Option<&str> {
+    path.strip_prefix(PREFIX)
+        .or_else(|| path.strip_prefix(LEGACY_PREFIX))
+        .filter(|suffix| suffix.starts_with('/'))
+}
+
 pub fn routes(service: MemoryTools, body_bytes: usize) -> Router {
     Router::new()
         .merge(feedback::routes())
@@ -38,20 +53,20 @@ pub fn routes(service: MemoryTools, body_bytes: usize) -> Router {
         .merge(relationship::routes())
         .merge(timeline::routes())
         .merge(walk::routes())
-        .route("/astrbot/search", post(search))
-        .route("/astrbot/recall", post(recall))
-        .route("/astrbot/identity", post(identity))
-        .route("/astrbot/encounters", post(encounters))
-        .route("/astrbot/get", post(get))
-        .route("/astrbot/search_sources", post(search_sources))
-        .route("/astrbot/remember", post(remember))
-        .route("/astrbot/memorize", post(memorize))
-        .route("/astrbot/evidence", post(evidence))
-        .route("/astrbot/forget", post(forget))
-        .route("/astrbot/forget_batch", post(forget_batch))
-        .route("/astrbot/stats", post(stats))
-        .route("/astrbot/recent", post(recent))
-        .route("/astrbot/social", post(social))
+        .route("/search", post(search))
+        .route("/recall", post(recall))
+        .route("/identity", post(identity))
+        .route("/encounters", post(encounters))
+        .route("/get", post(get))
+        .route("/search_sources", post(search_sources))
+        .route("/remember", post(remember))
+        .route("/memorize", post(memorize))
+        .route("/evidence", post(evidence))
+        .route("/forget", post(forget))
+        .route("/forget_batch", post(forget_batch))
+        .route("/stats", post(stats))
+        .route("/recent", post(recent))
+        .route("/social", post(social))
         .layer(DefaultBodyLimit::max(body_bytes))
         .with_state(service)
 }
@@ -1016,7 +1031,7 @@ async fn remember(
     }))
 }
 
-/// 主动写入一条事实记忆：`kind = "fact"`，走与 `/astrbot/remember` 相同的存储路径
+/// 主动写入一条事实记忆：`kind = "fact"`，走与 `/engram/remember` 相同的存储路径
 /// （校验、向量化、类型与有效期副作用一致）。
 async fn memorize(
     State(service): State<MemoryTools>,
@@ -1562,7 +1577,7 @@ mod tests {
         let service = MemoryTools::new(store);
         let (status, fact) = call(
             &service,
-            "/astrbot/memorize",
+            "/memorize",
             json!({"scope":memorize_scope(),"content":"violet note"}),
         )
         .await;
@@ -1570,7 +1585,7 @@ mod tests {
         for (text, calls) in [("!!!", 0), ("violet", 1), ("violet", 2)] {
             let (status, found) = call(
                 &service,
-                "/astrbot/search",
+                "/search",
                 json!({"scope":memorize_scope(),"query":text}),
             )
             .await;
@@ -1622,7 +1637,7 @@ mod tests {
         for content in ["violet one", "violet two"] {
             let (status, _) = call(
                 &service,
-                "/astrbot/memorize",
+                "/memorize",
                 json!({"scope":memorize_scope(), "content":content}),
             )
             .await;
@@ -1640,7 +1655,7 @@ mod tests {
             if !mode.is_empty() {
                 args["mode"] = json!(mode);
             }
-            let (status, result) = call(&service, "/astrbot/recall", args).await;
+            let (status, result) = call(&service, "/recall", args).await;
             assert_eq!(status, StatusCode::OK);
             assert_eq!(counts.embeds.load(Ordering::Relaxed), embeds);
             assert_eq!(counts.reranks.load(Ordering::Relaxed), reranks);
@@ -1651,7 +1666,7 @@ mod tests {
         }
         let (status, result) = call(
             &service,
-            "/astrbot/search",
+            "/search",
             json!({"scope":memorize_scope(),"query":"violet","mode":"fast"}),
         )
         .await;
@@ -1666,7 +1681,7 @@ mod tests {
         let service = service();
         let (status, body) = call(
             &service,
-            "/astrbot/memorize",
+            "/memorize",
             json!({
                 "scope": memorize_scope(),
                 "content": "阿澈的生日是 3 月 14 日",
@@ -1697,7 +1712,7 @@ mod tests {
 
         let (status, found) = call(
             &service,
-            "/astrbot/search",
+            "/search",
             json!({"scope": memorize_scope(), "query": "生日"}),
         )
         .await;
@@ -1717,18 +1732,13 @@ mod tests {
         });
         let (status, found) = call(
             &service,
-            "/astrbot/search",
+            "/search",
             json!({"scope": other_scope, "query": "生日"}),
         )
         .await;
         assert_eq!(status, StatusCode::OK);
         assert!(found["ranked"].as_array().unwrap().is_empty());
-        let (status, _) = call(
-            &service,
-            "/astrbot/get",
-            json!({"scope": other_scope, "id": id}),
-        )
-        .await;
+        let (status, _) = call(&service, "/get", json!({"scope": other_scope, "id": id})).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(
             serde_json::to_value(service.activity.page(Some(0))).unwrap(),
@@ -1744,8 +1754,8 @@ mod tests {
             "content": "同一个事实",
             "dedupe_key": "probe/fact-1",
         });
-        let (first_status, first) = call(&service, "/astrbot/memorize", request.clone()).await;
-        let (replay_status, replay) = call(&service, "/astrbot/memorize", request).await;
+        let (first_status, first) = call(&service, "/memorize", request.clone()).await;
+        let (replay_status, replay) = call(&service, "/memorize", request).await;
         assert_eq!(first_status, StatusCode::OK);
         assert_eq!(replay_status, StatusCode::OK);
         assert_eq!(first["created"], json!(true));
@@ -1755,7 +1765,7 @@ mod tests {
         // 同一个键对应不同内容：409。
         let (status, body) = call(
             &service,
-            "/astrbot/memorize",
+            "/memorize",
             json!({
                 "scope": memorize_scope(),
                 "content": "另一个事实",
@@ -1768,8 +1778,8 @@ mod tests {
 
         // 不带 dedupe_key 时每次都是新记忆。
         let unkeyed = json!({"scope": memorize_scope(), "content": "无键事实"});
-        let (_, a) = call(&service, "/astrbot/memorize", unkeyed.clone()).await;
-        let (_, b) = call(&service, "/astrbot/memorize", unkeyed).await;
+        let (_, a) = call(&service, "/memorize", unkeyed.clone()).await;
+        let (_, b) = call(&service, "/memorize", unkeyed).await;
         assert_eq!(a["created"], json!(true));
         assert_ne!(a["id"], b["id"]);
     }
@@ -1779,7 +1789,7 @@ mod tests {
         let service = service();
         let (status, body) = call(
             &service,
-            "/astrbot/memorize",
+            "/memorize",
             json!({"scope": memorize_scope(), "content": "   "}),
         )
         .await;
@@ -1788,7 +1798,7 @@ mod tests {
 
         let (status, _) = call(
             &service,
-            "/astrbot/memorize",
+            "/memorize",
             json!({"scope": memorize_scope(), "content": "事实", "mem_type": "someday"}),
         )
         .await;
@@ -1796,7 +1806,7 @@ mod tests {
 
         let (status, _) = call(
             &service,
-            "/astrbot/memorize",
+            "/memorize",
             json!({"scope": memorize_scope(), "content": "事实", "valid_from": "2026-02-30"}),
         )
         .await;
@@ -1804,7 +1814,7 @@ mod tests {
 
         let (status, _) = call(
             &service,
-            "/astrbot/memorize",
+            "/memorize",
             json!({"scope": memorize_scope(), "content": "事实", "dedupe_key": "id/1"}),
         )
         .await;
@@ -1815,7 +1825,7 @@ mod tests {
     async fn stats_report_scope_sizes_and_mem_types() {
         let service = service();
         let empty = json!({"scope": memorize_scope()});
-        let (status, body) = call(&service, "/astrbot/stats", empty.clone()).await;
+        let (status, body) = call(&service, "/stats", empty.clone()).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["memories"], json!(0));
         // 五种类型恒定出现，缺省为 0。
@@ -1834,13 +1844,13 @@ mod tests {
         {
             let (status, _) = call(
                 &service,
-                "/astrbot/memorize",
+                "/memorize",
                 json!({"scope": memorize_scope(), "content": content, "mem_type": mem_type}),
             )
             .await;
             assert_eq!(status, StatusCode::OK);
         }
-        let (status, body) = call(&service, "/astrbot/stats", empty).await;
+        let (status, body) = call(&service, "/stats", empty).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["memories"], json!(2));
         assert_eq!(body["facts"], json!(2));
@@ -1863,7 +1873,7 @@ mod tests {
         let other = json!({"scope": {
             "adapter": "tg", "conversation": "other", "persona": "persona", "sender": "sender",
         }});
-        let (status, body) = call(&service, "/astrbot/stats", other).await;
+        let (status, body) = call(&service, "/stats", other).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["memories"], json!(0));
     }

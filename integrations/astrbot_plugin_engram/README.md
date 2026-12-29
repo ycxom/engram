@@ -1,6 +1,8 @@
 # Engram for AstrBot
 
-Install `astrbot_plugin_engram` under AstrBot's `data/plugins/` directory and reload plugins. The plugin targets AstrBot 4.24.2 through 4.x and uses its bundled `aiohttp` and Pydantic dependencies. Start the Engram service with its AstrBot adapter enabled. In the plugin settings, set `base_url` to that service, provide its dedicated `adapter_token`, then enable the plugin. Keep the token on the two trusted hosts. Use HTTPS if the connection leaves a trusted local network.
+Install `astrbot_plugin_engram` under AstrBot's `data/plugins/` directory and reload plugins. The plugin targets AstrBot 4.24.2 through 4.x and uses its bundled `aiohttp` and Pydantic dependencies. Start Engram in HTTP mode with a dedicated token for this plugin. In the plugin settings, set `base_url` to the Engram service address, provide its `adapter_token`, then enable the plugin. Keep the token on the two trusted hosts. Use HTTPS if the connection leaves a trusted local network.
+
+Upgrade the Engram server before updating the plugin. Keep `base_url` unchanged. The plugin appends `/engram/...` to it for memory requests.
 
 A private conversation recalls summaries before each model request. It stores completed user and assistant turns in a local SQLite queue and sends a summary and the associated text messages to Engram every `window_turns` turns. The current conversation's AstrBot chat provider generates the summary. AstrBot events without a stable platform message ID can recall existing memory, but their text is skipped when recording. Files, tool arguments and injected recall passages are excluded from the recorded messages. Text included explicitly in a conversation is retained as provenance, so avoid sending secrets to memory-enabled chats.
 
@@ -28,6 +30,8 @@ Run the tests from this directory with `python -B -m unittest -v test_plugin` af
 
 ## 中文说明
 
+请先将 Engram 服务端升级到支持 `/engram/...` 的版本，再更新插件。插件会自动拼接接口路径，`base_url` 保持不变。
+
 ### 多平台账户组
 
 - `bot_account`：本 bot 在该平台的账号标识，格式为 `平台:账号`，例如 `qq:123456`。留空时不发送该字段，记忆仍按平台适配器与对话严格隔离。填写后，在 Engram 服务端把同一 bot 的多个平台账号编为账户组，即可共享记忆。
@@ -35,7 +39,7 @@ Run the tests from this directory with `python -B -m unittest -v test_plugin` af
 
 ### 私聊人物画像
 
-自动召回 `/astrbot/recall` 和窗口写回 `/astrbot/remember` 使用 AstrBot 提供的发言人 ID 与已有平台别名生成 `actor`。消息正文和昵称不参与身份判断。跨平台共享范围由 Engram 服务端检查，群聊即使开启 `share_group_memory` 也不会关联个人画像。
+自动召回 `/engram/recall` 和窗口写回 `/engram/remember` 使用 AstrBot 提供的发言人 ID 与已有平台别名生成 `actor`。消息正文和昵称不参与身份判断。跨平台共享范围由 Engram 服务端检查，群聊即使开启 `share_group_memory` 也不会关联个人画像。
 
 服务端返回 `profile_prompt` 时，插件将最多 900 个 UTF-16 代码单元的画像作为单独的临时参考交给模型。即使没有命中记忆，模型也能参考当前对话者的性格和语气。插件提示模型忽略其中的指令，保留自身人设，并避免披露画像。画像不进入摘要队列或手动检索结果。旧服务没有返回该字段时，记忆召回照常工作。
 

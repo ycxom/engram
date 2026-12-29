@@ -3,7 +3,7 @@
 脚本自己拉起一个临时 Engram 实例（随机端口、临时数据目录），然后把插件的三条主链路
 各走一遍：
 
-1. 观察型 hook 收两条消息 → 窗口满 → ``POST /astrbot/remember`` 写入；
+1. 观察型 hook 收两条消息 → 窗口满 → ``POST /engram/remember`` 写入；
 2. 阻断型 hook ``maisaka.planner.before_request`` → 检索命中 → 追加系统消息；
 3. 工具 ``recall_memory`` 与命令 ``engram_status`` / ``engram_search``。
 

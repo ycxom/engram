@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 use tower::ServiceExt;
 
-const ENDPOINT: &str = "/astrbot/encounters";
+const ENDPOINT: &str = "/engram/encounters";
 
 fn request() -> Value {
     json!({"scope":{"adapter":"tyxo:qq:11", "conversation":"group:777", "persona":"test", "sender":"123"},
@@ -101,7 +101,7 @@ async fn exact_adapter_and_provider_are_both_required() -> Result<()> {
         );
     }
     // The new grant never permits asking about someone else through a sender-only API.
-    for path in ["/astrbot/recall", "/astrbot/identity"] {
+    for path in ["/engram/recall", "/engram/identity"] {
         let mut args =
             json!({"scope":request()["scope"], "actor":{"provider":"qq", "account":"456"}});
         if path.ends_with("identity") {
@@ -211,7 +211,7 @@ async fn ordered_flags_follow_accounts_across_personas_and_respect_bindings() ->
             "actor":{"provider":"qq","account":account,"display_name":name}
         });
         assert_eq!(
-            post(&app, "unit-b", "/astrbot/remember", &body).await.0,
+            post(&app, "unit-b", "/engram/remember", &body).await.0,
             StatusCode::OK
         );
     }

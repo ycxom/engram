@@ -109,7 +109,7 @@ def check(binary):
         def remember(account, batch, texts):
             messages = [dict(id=f'{batch}-{i}', role='user', content=s) for i, s in enumerate(texts)]
             messages.append(dict(id=batch + '-reply', role='assistant', content='助手回复不能参与学习'))
-            request('/astrbot/remember', dict(who(account), batch_id=batch, summary='个人发言 ' + batch,
+            request('/engram/remember', dict(who(account), batch_id=batch, summary='个人发言 ' + batch,
                                              messages=messages), token=allowed)
 
         def current(account):
@@ -136,7 +136,7 @@ def check(binary):
         def grants(account, target, client_prompt, mcp_prompt):
             query = dict(who(account), query='unmatched')
             for token, expected in [(allowed, client_prompt), (denied, None)]:
-                result = request('/astrbot/recall', query, token=token)
+                result = request('/engram/recall', query, token=token)
                 assert result.get('profile_prompt') == expected, result
             # The REST search endpoint calls the MCP memory_search tool with the MCP token.
             args = dict(query='unmatched', profile_id=target['target_id'])
@@ -264,7 +264,7 @@ def check(binary):
             remember('new', 'headless', SAMPLES['new'])
             deadline = time.monotonic() + 20
             while True:
-                reply = request('/astrbot/search', dict(who('new'), query='unmatched'), token=allowed)
+                reply = request('/engram/search', dict(who('new'), query='unmatched'), token=allowed)
                 if reply.get('profile_prompt') == new['prompt']:
                     break
                 assert not model.error and time.monotonic() < deadline, (model.error, model.calls)

@@ -16,27 +16,27 @@ pub(super) fn routes() -> Router<MemoryTools> {
     let episodes = |f: &FeatureSettings| f.episodes;
     Router::new()
         .route(
-            "/astrbot/person_facts",
+            "/person_facts",
             endpoint::<FactSearch>(facts, true, |db, args| db.facts(args)),
         )
         .route(
-            "/astrbot/person_fact_upsert",
+            "/person_fact_upsert",
             endpoint::<FactWrite>(facts, false, |db, args| db.upsert_fact(args)),
         )
         .route(
-            "/astrbot/person_fact_correct",
+            "/person_fact_correct",
             endpoint::<FactCorrection>(facts, false, |db, args| db.correct_fact(args)),
         )
         .route(
-            "/astrbot/episodes/search",
+            "/episodes/search",
             endpoint::<EpisodeSearch>(episodes, true, |db, args| db.episodes(args)),
         )
         .route(
-            "/astrbot/episodes/get",
+            "/episodes/get",
             endpoint::<EpisodeGet>(episodes, true, |db, args| db.episode(args)),
         )
         .route(
-            "/astrbot/episodes/upsert",
+            "/episodes/upsert",
             endpoint::<EpisodeWrite>(episodes, false, |db, args| db.upsert_episode(args)),
         )
 }

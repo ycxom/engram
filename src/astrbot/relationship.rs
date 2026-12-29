@@ -7,9 +7,9 @@ use serde::Deserialize;
 
 pub(super) fn routes() -> Router<MemoryTools> {
     Router::new()
-        .route("/astrbot/relationship/get", post(get))
-        .route("/astrbot/relationship/upsert", post(upsert))
-        .route("/astrbot/relationship/trend", post(trend))
+        .route("/relationship/get", post(get))
+        .route("/relationship/upsert", post(upsert))
+        .route("/relationship/trend", post(trend))
 }
 
 #[derive(Deserialize)]
@@ -138,7 +138,7 @@ mod tests {
     }
 
     async fn call(router: &Router, op: &str, body: &Value) -> (StatusCode, Value) {
-        let request = Request::post(format!("/astrbot/relationship/{op}"))
+        let request = Request::post(format!("/relationship/{op}"))
             .header("content-type", "application/json")
             .body(Body::from(body.to_string()))
             .unwrap();

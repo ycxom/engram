@@ -83,7 +83,7 @@ impl Store {
         // Each branch contributes at most one reciprocal rank to a memory.
         let weight = |rank: usize| 1.0 / (60.0 + rank as f64);
         // 主动写入的 fact 没有摘要与消息来源。若不为它单独取一路，
-        // /astrbot/memorize 写入的事实永远无法出现在联合搜索里；
+        // /engram/memorize 写入的事实永远无法出现在联合搜索里；
         // 该分支与既有两路同样用 RRF 倒数排名融合，不改变既有排序。
         let facts = self.search_in_scope(
             SearchScope::local(namespace),

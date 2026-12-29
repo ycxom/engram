@@ -160,7 +160,7 @@ class EngramPlugin(Star):
 
     async def post(self, operation: str, payload: dict) -> dict:
         async with self.client.post(
-            f"{self.base_url}/astrbot/{operation}", json=payload, allow_redirects=False,
+            f"{self.base_url}/engram/{operation}", json=payload, allow_redirects=False,
         ) as response:
             if not 200 <= response.status < 300:
                 raise EngramHttpError(response.status)

@@ -204,14 +204,28 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
 
-    async def start_service(self, handler):
+    async def start_service(self, handler, path="/engram/{kind}"):
         app = web.Application()
-        app.router.add_post("/astrbot/{kind}", handler)
+        app.router.add_post(path, handler)
         runner = web.AppRunner(app)
         await runner.setup()
         self.addAsyncCleanup(runner.cleanup)
         await web.TCPSite(runner, "127.0.0.1", 0).start()
         return f"http://127.0.0.1:{runner.addresses[0][1]}"
+
+    async def test_missing_endpoint_preserves_base_path_without_fallback(self):
+        paths = []
+
+        async def handle(request):
+            paths.append(request.path)
+            return web.Response(status=404)
+
+        url = await self.start_service(handle, "/{path:.*}")
+        plugin = await self.start_plugin(url + "/proxy/", "fixture")
+        with self.assertRaises(plugin_module.EngramHttpError) as error:
+            await plugin.post("remember", {})
+        self.assertEqual(error.exception.status, 404)
+        self.assertEqual(paths, ["/proxy/engram/remember"])
 
     async def test_scope_reports_bot_and_aliased_sender_account(self):
         scopes = []
@@ -408,7 +422,7 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
             return web.json_response({'id': 42})
 
         app = web.Application()
-        app.router.add_post('/astrbot/remember', remember)
+        app.router.add_post('/engram/remember', remember)
         runner = web.AppRunner(app)
         await runner.setup()
         self.addAsyncCleanup(runner.cleanup)
@@ -474,7 +488,7 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
             return web.json_response({"id": payload["id"], "messages": messages, "next_after": None})
 
         app = web.Application()
-        app.router.add_post("/astrbot/{kind}", handle)
+        app.router.add_post("/engram/{kind}", handle)
         runner = web.AppRunner(app)
         await runner.setup()
         self.addAsyncCleanup(runner.cleanup)

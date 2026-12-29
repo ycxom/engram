@@ -43,5 +43,5 @@ result = call('/api/v1/memories/search', {'query': query, 'kind': 'fact', 'limit
 assert result['hits'] and result['vector_used'] and not result.get('degraded')
 scope = dict(adapter='maibot', conversation='deployment-check', persona='deployment-check', sender='deployment-check')
 adapter_token = http.get('astrbot_token') or http['adapter_tokens'][0]['token']
-assert 'summaries' in call('/astrbot/search', {'scope':scope,'query':'deployment-check','limit':1},adapter_token)
+assert 'summaries' in call('/engram/search', {'scope':scope,'query':'deployment-check','limit':1},adapter_token)
 print('Admin, vector search and adapter OK')

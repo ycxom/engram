@@ -154,11 +154,11 @@ pub(super) fn routes() -> Router<MemoryTools> {
     let topics = |f: &FeatureSettings| f.conversation_policy && f.episodes && f.followups;
     Router::new()
         .route(
-            "/astrbot/source/resolve",
+            "/source/resolve",
             endpoint(Either, |_| true, true, |db, req| db.resolve(req)),
         )
         .route(
-            "/astrbot/relationship/event",
+            "/relationship/event",
             endpoint(
                 Personal,
                 |f| f.relationship && f.relationship_events,
@@ -167,19 +167,19 @@ pub(super) fn routes() -> Router<MemoryTools> {
             ),
         )
         .route(
-            "/astrbot/room_terms/search",
+            "/room_terms/search",
             endpoint(Room, |f| f.room_terms, true, |db, req| db.terms(req)),
         )
         .route(
-            "/astrbot/room_terms/upsert",
+            "/room_terms/upsert",
             endpoint(Room, |f| f.room_terms, false, |db, req| db.save_term(req)),
         )
         .route(
-            "/astrbot/persona/get",
+            "/persona/get",
             endpoint(Either, |f| f.persona_state, true, |db, req| db.persona(req)),
         )
         .route(
-            "/astrbot/persona/upsert",
+            "/persona/upsert",
             endpoint(
                 Either,
                 |f| f.persona_state,
@@ -188,31 +188,31 @@ pub(super) fn routes() -> Router<MemoryTools> {
             ),
         )
         .route(
-            "/astrbot/conversation/get",
+            "/conversation/get",
             endpoint(Personal, policy, true, |db, req| db.get_policy(req)),
         )
         .route(
-            "/astrbot/conversation/upsert",
+            "/conversation/upsert",
             endpoint(Personal, policy, false, |db, req| db.save_policy(req)),
         )
         .route(
-            "/astrbot/conversation/check",
+            "/conversation/check",
             endpoint(Personal, policy, true, |db, req| db.decide(req, false)),
         )
         .route(
-            "/astrbot/conversation/claim",
+            "/conversation/claim",
             endpoint(Personal, policy, false, |db, req| db.decide(req, true)),
         )
         .route(
-            "/astrbot/followups/upsert",
+            "/followups/upsert",
             endpoint(Personal, topics, false, |db, req| db.schedule(req)),
         )
         .route(
-            "/astrbot/followups/cancel",
+            "/followups/cancel",
             endpoint(Personal, topics, false, |db, req| db.cancel(req)),
         )
         .route(
-            "/astrbot/followups/due",
+            "/followups/due",
             endpoint(Personal, topics, true, |db, req| db.due(req)),
         )
 }

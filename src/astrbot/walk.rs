@@ -6,7 +6,7 @@ use crate::store::walk::GraphResult;
 use serde::Deserialize;
 
 pub(super) fn routes() -> Router<MemoryTools> {
-    Router::new().route("/astrbot/graph/search", post(search))
+    Router::new().route("/graph/search", post(search))
 }
 
 #[derive(Deserialize)]
@@ -79,7 +79,7 @@ mod tests {
     async fn call(service: &MemoryTools, data: Value) -> (StatusCode, Value) {
         let response = crate::astrbot::routes(service.clone(), 16384)
             .oneshot(
-                Request::post("/astrbot/graph/search")
+                Request::post("/graph/search")
                     .header("content-type", "application/json")
                     .body(Body::from(data.to_string()))
                     .unwrap(),

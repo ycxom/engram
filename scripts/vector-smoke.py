@@ -18,7 +18,7 @@ from pathlib import Path
 
 MEMORIES = '/api/v1/memories'
 SEARCH = MEMORIES + '/search'
-RECALL = '/astrbot/recall'
+RECALL = '/engram/recall'
 SCOPE = dict(adapter='demo', conversation='private:one', persona='demo', sender='one')
 
 # Orthogonal vectors let a query match a document with no shared words.
@@ -75,7 +75,7 @@ class Fixture:
 
     def request(self, path, data=None, *, method=None, expected=200, sent=None):
         headers = self.admin
-        if path.startswith('/astrbot/'):
+        if path.startswith(('/engram/', '/astrbot/')):
             headers = {'Authorization': 'Bearer ' + self.adapter}
         elif path.startswith(MEMORIES):
             headers = {'Authorization': 'Bearer ' + self.token}
@@ -222,7 +222,7 @@ def check_history(api):
     assert ids(recall('nebula type', mode='semantic', mem_type='preference')) == {fact}
     assert ids(recall('nebula date', mode='semantic', kinds=['summary'], as_of='2010-05-01')) == {past}
     assert not ids(recall('nebula strict', mode='semantic', strict=True))
-    api.request('/astrbot/get', dict(scope=SCOPE, id=hidden), expected=404)
+    api.request('/engram/get', dict(scope=SCOPE, id=hidden), expected=404)
     configure(linked_history_only=True)
     assert not ids(recall('nebula unlinked', mode='semantic'))
     configure(linked_history_only=False)
@@ -232,7 +232,7 @@ def check_history(api):
         configure(history_sources=['Archive*'])
         assert not job.done(), 'request completed before the blocked embedding returned'
     assert ids(recall(query, mode='semantic')) == {hidden}
-    api.request('/astrbot/get', dict(scope=SCOPE, id=fact), expected=404)
+    api.request('/engram/get', dict(scope=SCOPE, id=fact), expected=404)
     assert all(model == 'embed' and text.startswith('nebula ') for model, text in calls[start:]), calls[start:]
     configure(history_semantic=False)
     start = len(calls)
@@ -240,7 +240,7 @@ def check_history(api):
     assert not calls[start:], calls[start:]
     configure(history_sources=[])
     assert not ids(recall('archiveprobe', mode='semantic'))
-    api.request('/astrbot/get', dict(scope=SCOPE, id=hidden), expected=404)
+    api.request('/engram/get', dict(scope=SCOPE, id=hidden), expected=404)
     print('PASS explicit archive opt-in, query-only disclosure, filters and in-flight revocation')
 
 
@@ -251,16 +251,16 @@ def check_account_revocation(api):
     shared = dict(enabled=True, groups=[dict(name='shared', members=bots, share_across_chats=False)])
     source, peer = (dict(SCOPE, bot=bot) for bot in bots)
     api.request(path, shared, method='PUT')
-    saved = api.request('/astrbot/memorize', dict(scope=source, content='compass shared'))
-    for endpoint in [RECALL, '/astrbot/search']:
+    saved = api.request('/engram/memorize', dict(scope=source, content='compass shared'))
+    for endpoint in [RECALL, '/engram/search', '/astrbot/recall', '/astrbot/search']:
         api.request(path, shared, method='PUT')
         query = dict(scope=peer, query='magnet shared', mode='semantic')
-        if endpoint == RECALL:
+        if endpoint.endswith('/recall'):
             query['kinds'] = ['fact']
 
         def results():
             reply = api.request(endpoint, query)
-            return ids(reply) if endpoint == RECALL else {hit['memory_id'] for hit in reply['ranked']}
+            return ids(reply) if endpoint.endswith('/recall') else {hit['memory_id'] for hit in reply['ranked']}
 
         assert results() == {saved['id']}
         with api.blocked(query['query'], endpoint, query, expected=403):

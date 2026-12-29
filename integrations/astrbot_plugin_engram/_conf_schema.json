@@ -1,7 +1,7 @@
 {
   "enabled": {"description": "Enable Engram memory", "type": "bool", "default": false},
   "base_url": {"description": "Engram service base URL", "type": "string", "default": "http://127.0.0.1:8765"},
-  "adapter_token": {"description": "Dedicated Engram AstrBot adapter token", "type": "string", "default": "", "obvious_hint": true},
+  "adapter_token": {"description": "Dedicated Engram adapter token for this plugin", "type": "string", "default": "", "obvious_hint": true},
   "adapter_namespace": {"description": "Stable installation namespace", "type": "string", "default": "", "hint": "Leave blank to generate and persist an installation ID. Changing it isolates future memories from prior ones."},
   "bot_account": {"description": "This bot's account on this platform", "type": "string", "default": "", "hint": "本 bot 在该平台的账号，如 qq:123456；与 Engram 服务端账户组配置配合，实现同一 bot 多平台共享记忆；留空则记忆按平台适配器与对话严格隔离"},
   "platform_alias": {"description": "Platform name aliases for sender accounts", "type": "string", "default": "", "hint": "覆盖发送者账号的平台名映射，格式如 aiocqhttp=qq,telegram=tg；默认将 aiocqhttp/onebot/qq 归为 qq，telegram/tg 归为 telegram，wechat/wecom/gewechat 归为 wechat。"},

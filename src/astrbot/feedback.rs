@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 
 pub(super) fn routes() -> Router<MemoryTools> {
     Router::new()
-        .route("/astrbot/feedback", post(apply))
-        .route("/astrbot/feedback/history", post(history))
+        .route("/feedback", post(apply))
+        .route("/feedback/history", post(history))
 }
 
 #[derive(Deserialize)]

@@ -124,7 +124,7 @@ mod tests {
     }
 
     async fn post(app: &Router, token: &str, path: &str, args: &Value) -> Value {
-        let request = Request::post(format!("/astrbot/{path}"))
+        let request = Request::post(format!("/engram/{path}"))
             .header("host", "localhost")
             .header("authorization", format!("Bearer {token}"))
             .header("content-type", "application/json")

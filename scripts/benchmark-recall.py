@@ -346,7 +346,7 @@ async def main(args):
             args.binary.resolve(), db, "eval", secrets.token_hex(24), token, settings=settings
         ) as (url, _):
             async with httpx.AsyncClient(
-                base_url=url + "/astrbot/",
+                base_url=url + "/engram/",
                 trust_env=False,
                 headers={"Authorization": f"Bearer {token}"},
             ) as client:

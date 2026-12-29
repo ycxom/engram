@@ -196,11 +196,11 @@ mod tests {
         if args.get("scope").is_none() {
             args["scope"] = scope();
         }
-        request(app, "unit-a", "/astrbot/timeline", args, StatusCode::OK).await
+        request(app, "unit-a", "/engram/timeline", args, StatusCode::OK).await
     }
 
     async fn seed(app: &Router) -> Value {
-        request(app, "unit-a", "/astrbot/remember", json!({
+        request(app, "unit-a", "/engram/remember", json!({
             "scope":scope(), "batch_id":"b", "summary":"summaryonly green light", "mem_type":"episodic",
             "messages":[
                 {"id":"a","role":"user","content":"蓝色 green", "occurred_at":20},
@@ -250,7 +250,7 @@ mod tests {
         let evidence = request(
             &app,
             "unit-a",
-            "/astrbot/evidence",
+            "/engram/evidence",
             json!({
                 "scope":scope(), "id":id, "source_seq":hit["source_seq"]
             }),
@@ -310,7 +310,7 @@ mod tests {
         request(
             &app,
             "unit-a",
-            "/astrbot/remember",
+            "/engram/remember",
             json!({
                 "scope":scope(), "batch_id":"trip", "summary":"确认出行准备",
                 "messages":[
@@ -347,7 +347,7 @@ mod tests {
         request(
             &app,
             "unit-b",
-            "/astrbot/timeline",
+            "/engram/timeline",
             json!({"scope":scope(),"cursor":cursor}),
             StatusCode::FORBIDDEN,
         )
@@ -382,7 +382,7 @@ mod tests {
         request(
             &app,
             "unit-a",
-            "/astrbot/remember",
+            "/engram/remember",
             json!({
                 "scope":scope(), "batch_id":"plan", "summary":"plan", "mem_type":"planned",
                 "valid_from":"2024-01-01", "valid_until":"2024-01-02",
@@ -429,7 +429,7 @@ mod tests {
             request(
                 &app,
                 "unit-a",
-                "/astrbot/timeline",
+                "/engram/timeline",
                 args,
                 StatusCode::BAD_REQUEST,
             )

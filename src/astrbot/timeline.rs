@@ -15,7 +15,7 @@ use axum::{
 use serde::Deserialize;
 
 pub(super) fn routes() -> Router<MemoryTools> {
-    Router::new().route("/astrbot/timeline", post(timeline))
+    Router::new().route("/timeline", post(timeline))
 }
 
 #[derive(Deserialize)]

@@ -43,7 +43,7 @@ async def server(binary, db, readers):
                            settings={"search": {"freshness_decay": 0.0}}) as (url, _):
         connections = readers * 2 + 1
         async with httpx.AsyncClient(
-            base_url=url + "/astrbot/", trust_env=False, timeout=60,
+            base_url=url + "/engram/", trust_env=False, timeout=60,
             headers={"Authorization": f"Bearer {token}", "Accept-Encoding": "identity"},
             limits=httpx.Limits(max_connections=connections, max_keepalive_connections=connections),
         ) as client:

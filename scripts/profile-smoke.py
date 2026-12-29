@@ -56,7 +56,7 @@ def check(binary, scenario):
         admin = {'Origin': 'http://' + bind}
 
         def request(path, data=None, method=None):
-            headers = {'Authorization': 'Bearer ' + token} if path.startswith('/astrbot/') else admin
+            headers = {'Authorization': 'Bearer ' + token} if path.startswith('/engram/') else admin
             with closing(HTTPConnection(bind, timeout=3)) as connection:
                 connection.request(method or ('GET' if data is None else 'POST'), path,
                                    json.dumps(data) if data is not None else None,
@@ -83,7 +83,7 @@ def check(binary, scenario):
             statements = ['我喜欢简短回答', '请先给一句结论', '细节放在后面']
             messages = [dict(id=str(i), role='user', content=s) for i, s in enumerate(statements)]
             messages.append(dict(id='3', role='assistant', content='助手回复不能参与学习'))
-            request('/astrbot/remember', dict(who, batch_id='one', summary='本人发言', messages=messages))
+            request('/engram/remember', dict(who, batch_id='one', summary='本人发言', messages=messages))
 
             def current():
                 person, = request('/api/people')['people']
@@ -97,7 +97,7 @@ def check(binary, scenario):
             assert model.samples == [statements[::-1]]
             # The model is blocked until both retrieval and the optional edit have finished.
             query = dict(who, query='unmatched')
-            before = request('/astrbot/recall', query)['profile_prompt']
+            before = request('/engram/recall', query)['profile_prompt']
             assert '人工设定' in before and '偏爱短句' not in before
             if model.timed_out:
                 for _ in range(100):
@@ -106,7 +106,7 @@ def check(binary, scenario):
                         break
                     time.sleep(.04)
                 assert '失败' in saved['learning_status'] and not saved['learned_count']
-                assert request('/astrbot/recall', query)['profile_prompt'] == before
+                assert request('/engram/recall', query)['profile_prompt'] == before
                 print('PASS timeout keeps the manual profile')
                 return
             cancel = scenario == 'cancel'
@@ -119,15 +119,15 @@ def check(binary, scenario):
                     break
                 time.sleep(.04)
             saved, _ = current()
-            result = request('/astrbot/recall', query)
+            result = request('/engram/recall', query)
             if cancel:
                 assert not saved['learning'] and not saved['learned_count'] and 'profile_prompt' not in result
             else:
                 assert saved['learning'] and saved['learned_count'] == 3
                 assert saved['prompt'] == result['profile_prompt'] and len(saved['prompt']) <= 900
                 assert all(s in saved['prompt'] for s in ['人工设定', '偏爱短句', '先给结论'])
-                request('/astrbot/forget_batch', dict(scope=scope, batch_id='one'))
-                assert request('/astrbot/recall', query)['profile_prompt'] == before
+                request('/engram/forget_batch', dict(scope=scope, batch_id='one'))
+                assert request('/engram/recall', query)['profile_prompt'] == before
             print('PASS', 'revoke during inference' if cancel else 'learn then withdraw evidence')
         finally:
             model.release.set()

@@ -454,7 +454,10 @@ async fn guard_adapter(
         )
             .into_response();
     };
-    let recall = matches!(request.uri().path(), "/astrbot/recall" | "/astrbot/search");
+    let recall = matches!(
+        astrbot::operation(request.uri().path()),
+        Some("/recall" | "/search")
+    );
     let settings = recall.then(|| access.service.settings());
     request.extensions_mut().insert(history.clone());
     let response = check_http(
@@ -927,16 +930,16 @@ impl HttpRoutes {
                 guard_rest,
             ));
         let adapter = (!adapter_tokens.is_empty()).then(|| {
-            astrbot::routes(service.clone(), body.astrbot_bytes)
-                .merge(self.vision.clone())
-                .layer(middleware::from_fn_with_state(
-                    AdapterAccess {
-                        tokens: Arc::new(adapter_tokens),
-                        hosts: allowed_hosts.clone(),
-                        service: Arc::new(service.clone()),
-                    },
-                    guard_adapter,
-                ))
+            let routes =
+                astrbot::routes(service.clone(), body.astrbot_bytes).merge(self.vision.clone());
+            astrbot::mount(routes).route_layer(middleware::from_fn_with_state(
+                AdapterAccess {
+                    tokens: Arc::new(adapter_tokens),
+                    hosts: allowed_hosts.clone(),
+                    service: Arc::new(service.clone()),
+                },
+                guard_adapter,
+            ))
         });
         let streamable = StreamableHttpService::new(
             move || Ok(service.clone()),

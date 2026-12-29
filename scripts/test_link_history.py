@@ -64,7 +64,7 @@ def verify(args, folder):
     def recall(query, scope):
         payload = json.dumps(dict(scope=scope, query=query, channel=False, limit=20, max_chars=100000,
                                   linked_history_only=False, all_history_sources=True)).encode()
-        request = urllib.request.Request(base + '/astrbot/recall', payload, headers={
+        request = urllib.request.Request(base + '/engram/recall', payload, headers={
             'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token})
         with client.open(request, timeout=5) as reply:
             return {hit['memory']['id'] for hit in json.load(reply)['hits']}

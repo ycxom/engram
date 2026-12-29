@@ -46,7 +46,7 @@ def verify(config):
     result = json.loads(call('/api/v1/memories/search', {'query':'聊天记录','limit':3}, http_config['mcp_token']))
     assert result['vector_used'] and result['hits'] and not result.get('degraded')
     scope = dict(adapter='maibot', conversation='deployment-check', persona='deployment-check', sender='deployment-check')
-    assert 'summaries' in json.loads(call('/astrbot/search', {'scope':scope,'query':'deployment-check','limit':1}, adapter_token(http_config)))
+    assert 'summaries' in json.loads(call('/engram/search', {'scope':scope,'query':'deployment-check','limit':1}, adapter_token(http_config)))
     init = dict(protocolVersion='2025-06-18', capabilities={}, clientInfo=dict(name='engram-check',version='1'))
     assert b'protocolVersion' in call('/mcp', dict(jsonrpc='2.0',id=1,method='initialize',params=init), http_config['mcp_token'])
     print('Admin, vector search, adapter and MCP verified')

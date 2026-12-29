@@ -84,6 +84,7 @@
     },
     "vector": {
       "enabled": false,
+      "api_format": "openai",
       "base_url": "https://api.openai.com/v1",
       "api_key": "",
       "model": "text-embedding-3-small",
@@ -107,6 +108,7 @@
     },
     "vision": {
       "enabled": false,
+      "api_format": "openai",
       "base_url": "https://api.openai.com/v1",
       "api_key": "",
       "model": "gpt-4o-mini",
@@ -114,6 +116,7 @@
     },
     "rerank": {
       "enabled": false,
+      "api_format": "openai",
       "base_url": "https://api.openai.com/v1",
       "api_key": "",
       "model": "gpt-4o-mini",

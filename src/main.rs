@@ -669,6 +669,7 @@ fn embedding_provider(
         settings.api_key.clone(),
         settings.model.clone(),
     );
+    config.api_format = settings.api_format;
     config.dimensions = settings.dimensions;
     config.timeout_seconds = settings.timeout_seconds;
     config.batch_size = settings.batch_size as usize;
@@ -687,6 +688,7 @@ fn rerank_provider(
         settings.api_key.clone(),
         settings.model.clone(),
     );
+    config.api_format = settings.api_format;
     config.top_n = settings.top_n as usize;
     config.timeout_seconds = settings.timeout_seconds;
     Some(Arc::new(config))

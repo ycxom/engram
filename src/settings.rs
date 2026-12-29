@@ -501,11 +501,21 @@ impl RouteWeights {
 /// OpenAI-compatible embeddings endpoint used for the vector recall route and
 /// for embedding memories on write. Disabled by default: everything then keeps
 /// the lexical-only behaviour.
+/// Wire protocol used by external vector, rerank/chat, and vision endpoints.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ApiFormat {
+    #[default]
+    Openai,
+    Gemini,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct VectorSettings {
     pub enabled: bool,
-    /// Base URL of the endpoint, e.g. `https://api.openai.com/v1`.
+    pub api_format: ApiFormat,
+    /// Base URL of the endpoint, e.g. `https://api.openai.com/v1` or `https://generativelanguage.googleapis.com`.
     pub base_url: String,
     pub api_key: String,
     pub model: String,
@@ -541,6 +551,7 @@ impl Default for VectorSettings {
     fn default() -> Self {
         Self {
             enabled: false,
+            api_format: ApiFormat::Openai,
             base_url: String::new(),
             api_key: String::new(),
             model: String::new(),
@@ -595,6 +606,7 @@ impl VectorSettings {
 #[serde(default, deny_unknown_fields)]
 pub struct RerankSettings {
     pub enabled: bool,
+    pub api_format: ApiFormat,
     pub base_url: String,
     pub api_key: String,
     pub model: String,
@@ -607,6 +619,7 @@ impl Default for RerankSettings {
     fn default() -> Self {
         Self {
             enabled: false,
+            api_format: ApiFormat::Openai,
             base_url: String::new(),
             api_key: String::new(),
             model: String::new(),

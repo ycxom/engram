@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::settings::ApiFormat;
+
 /// Provider abstraction so the store can be tested without network access.
 pub trait EmbeddingProvider: Send + Sync {
     /// Embeds each text and returns one vector per input, in input order.
@@ -24,15 +26,17 @@ pub const DEFAULT_TIMEOUT_SECONDS: u64 = 30;
 /// Default number of texts sent per request.
 pub const DEFAULT_BATCH_SIZE: usize = 32;
 
-/// Configuration for an OpenAI-compatible embeddings endpoint.
+/// Configuration for an OpenAI-compatible or Gemini native embeddings endpoint.
 pub struct EmbedderConfig {
+    /// Wire protocol (`openai` or `gemini`).
+    pub api_format: ApiFormat,
     /// Service base URL; a trailing "/" is allowed but not required.
     pub base_url: String,
-    /// API key; when empty no `Authorization` header is sent.
+    /// API key; when empty no auth header is sent.
     pub api_key: String,
     /// Embedding model name.
     pub model: String,
-    /// Optional output dimensionality (`dimensions` request parameter).
+    /// Optional output dimensionality (`dimensions` / `outputDimensionality` request parameter).
     pub dimensions: Option<usize>,
     /// Per-request timeout in seconds.
     pub timeout_seconds: u64,
@@ -41,13 +45,14 @@ pub struct EmbedderConfig {
 }
 
 impl EmbedderConfig {
-    /// Builds a config with the default timeout (30 s) and batch size (32).
+    /// Builds a config with the default `openai` format, timeout (30 s) and batch size (32).
     pub fn new(
         base_url: impl Into<String>,
         api_key: impl Into<String>,
         model: impl Into<String>,
     ) -> Self {
         Self {
+            api_format: ApiFormat::Openai,
             base_url: base_url.into(),
             api_key: api_key.into(),
             model: model.into(),
@@ -63,12 +68,32 @@ impl EmbedderConfig {
         if texts.is_empty() {
             return Ok(Vec::new());
         }
-        let url = endpoint_url(&self.base_url, "embeddings");
+        let url = match self.api_format {
+            ApiFormat::Openai => endpoint_url(&self.base_url, "embeddings"),
+            ApiFormat::Gemini => {
+                crate::rerank::gemini_model_url(&self.base_url, &self.model, "batchEmbedContents")
+            }
+        };
         let mut out = Vec::with_capacity(texts.len());
         for batch in split_batches(texts, self.batch_size) {
-            let body = build_embeddings_request(&self.model, self.dimensions, batch);
-            let resp = http_post_json(&url, &self.api_key, self.timeout_seconds, &body)?;
-            out.extend(parse_embeddings_response(&resp, batch.len())?);
+            let body = match self.api_format {
+                ApiFormat::Openai => build_embeddings_request(&self.model, self.dimensions, batch),
+                ApiFormat::Gemini => {
+                    build_gemini_batch_embed_request(&self.model, self.dimensions, batch)
+                }
+            };
+            let resp = http_post_json(
+                &url,
+                &self.api_key,
+                self.api_format,
+                self.timeout_seconds,
+                &body,
+            )?;
+            let parsed = match self.api_format {
+                ApiFormat::Openai => parse_embeddings_response(&resp, batch.len())?,
+                ApiFormat::Gemini => parse_gemini_batch_embed_response(&resp, batch.len())?,
+            };
+            out.extend(parsed);
         }
         Ok(out)
     }
@@ -173,6 +198,67 @@ pub fn parse_embeddings_response(body: &str, expected: usize) -> Result<Vec<Vec<
     Ok(indexed.into_iter().map(|(_, vector)| vector).collect())
 }
 
+/// Builds a Gemini `:batchEmbedContents` request body.
+pub fn build_gemini_batch_embed_request(
+    model: &str,
+    dimensions: Option<usize>,
+    texts: &[String],
+) -> String {
+    let model_name = format!("models/{}", model.trim().trim_start_matches("models/"));
+    let requests: Vec<Value> = texts
+        .iter()
+        .map(|text| {
+            let mut item = json!({
+                "model": model_name,
+                "content": {"parts": [{"text": text}]}
+            });
+            if let Some(dims) = dimensions {
+                item["outputDimensionality"] = json!(dims);
+            }
+            item
+        })
+        .collect();
+    json!({ "requests": requests }).to_string()
+}
+
+/// Parses a Gemini `:batchEmbedContents` response body (`embeddings[i].values`).
+pub fn parse_gemini_batch_embed_response(
+    body: &str,
+    expected: usize,
+) -> Result<Vec<Vec<f32>>, String> {
+    let value: Value =
+        serde_json::from_str(body).map_err(|e| format!("invalid JSON response: {e}"))?;
+    let embeddings = value
+        .get("embeddings")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "response is missing the embeddings array".to_string())?;
+    if embeddings.len() != expected {
+        return Err(format!(
+            "response item count mismatch: expected {expected}, got {}",
+            embeddings.len()
+        ));
+    }
+    let mut out = Vec::with_capacity(embeddings.len());
+    for (pos, item) in embeddings.iter().enumerate() {
+        let values = item
+            .get("values")
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("item {pos} is missing the values array"))?;
+        let mut vector = Vec::with_capacity(values.len());
+        for (dim, x) in values.iter().enumerate() {
+            let x = x
+                .as_f64()
+                .ok_or_else(|| format!("item {pos} embedding value {dim} is not a number"))?;
+            vector.push(x as f32);
+        }
+        if vector.is_empty() {
+            return Err(format!("item {pos} has an empty embedding"));
+        }
+        out.push(vector);
+    }
+    Ok(out)
+}
+
 /// Joins `base_url` (with or without a trailing "/") and an endpoint path.
 fn endpoint_url(base_url: &str, path: &str) -> String {
     format!("{}/{}", base_url.trim_end_matches('/'), path)
@@ -183,10 +269,11 @@ fn split_batches(texts: &[String], batch_size: usize) -> Vec<&[String]> {
     texts.chunks(batch_size.max(1)).collect()
 }
 
-/// POSTs a JSON body with optional bearer auth and returns the response body.
+/// POSTs a JSON body with optional provider auth and returns the response body.
 fn http_post_json(
     url: &str,
     api_key: &str,
+    api_format: ApiFormat,
     timeout_seconds: u64,
     body: &str,
 ) -> Result<String, String> {
@@ -194,7 +281,10 @@ fn http_post_json(
         .set("Content-Type", "application/json")
         .timeout(Duration::from_secs(timeout_seconds));
     if !api_key.is_empty() {
-        request = request.set("Authorization", &format!("Bearer {api_key}"));
+        request = match api_format {
+            ApiFormat::Openai => request.set("Authorization", &format!("Bearer {api_key}")),
+            ApiFormat::Gemini => request.set("x-goog-api-key", api_key),
+        };
     }
     match request.send_string(body) {
         Ok(resp) => resp
@@ -239,6 +329,25 @@ mod tests {
         let value: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(value["dimensions"], 64);
         assert_eq!(value["input"], json!(["a"]));
+    }
+
+    #[test]
+    fn build_and_parse_gemini_batch_embed() {
+        let texts = vec!["hello".to_string(), "world".to_string()];
+        let body = build_gemini_batch_embed_request("text-embedding-004", Some(768), &texts);
+        let value: Value = serde_json::from_str(&body).unwrap();
+        let reqs = value["requests"].as_array().unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[0]["model"], "models/text-embedding-004");
+        assert_eq!(reqs[0]["content"]["parts"][0]["text"], "hello");
+        assert_eq!(reqs[0]["outputDimensionality"], 768);
+
+        let resp = r#"{"embeddings":[{"values":[0.1,0.2]},{"values":[0.3,0.4]}]}"#;
+        let parsed = parse_gemini_batch_embed_response(resp, 2).unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_vec32(&parsed[0], &[0.1, 0.2]);
+        assert_vec32(&parsed[1], &[0.3, 0.4]);
+        assert!(parse_gemini_batch_embed_response(resp, 1).is_err());
     }
 
     #[test]

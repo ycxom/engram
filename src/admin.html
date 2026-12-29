@@ -6080,9 +6080,10 @@
       headings: {'route_weights.lexical':'多路融合权重 · 不可同时为 0'},
       fields: [
         ['enabled', '启用向量召回', '关闭后仍可使用全文检索和直接图谱关联。', null, null, 'bool'],
-        ['base_url', '服务地址', 'OpenAI 兼容端点，如 https://api.openai.com/v1', null, null, 'text'],
-        ['api_key', 'API 密钥', '为空时不发送 Authorization 头', null, null, 'text'],
-        ['model', '向量模型', '如 text-embedding-3-small', null, null, 'text'],
+        ['api_format', '接口协议', 'OpenAI 兼容（/embeddings）或 Gemini 原生（:batchEmbedContents）', null, null, 'api_format'],
+        ['base_url', '服务地址', 'OpenAI 如 https://api.openai.com/v1；Gemini 如 https://generativelanguage.googleapis.com', null, null, 'text'],
+        ['api_key', 'API 密钥', '为空时不发送鉴权头（OpenAI 用 Bearer，Gemini 用 x-goog-api-key）', null, null, 'text'],
+        ['model', '向量模型', '如 text-embedding-3-small 或 gemini-embedding-001', null, null, 'text'],
         ['dimensions', '向量维度', '留空使用模型默认维度（1–8192）', '1', '1'],
         ['top_k', '向量候选条数', '余弦过滤后保留的候选数（1–200，默认 30）', '1', '1'],
         ['min_cosine', '最小余弦相似度', '低于该值的候选丢弃（0–1，默认 0.35）', '0.01', '0'],
@@ -6105,7 +6106,8 @@
       code: 'settings.vision',
       fields: [
         ['enabled', '启用图片补描述', '需同时开启 MaiBot 插件的图片补描述。缺少描述时，原图会发送到以下服务。', null, null, 'bool'],
-        ['base_url', '视觉服务地址', 'OpenAI 兼容地址，含 /v1，不含 /chat/completions', null, null, 'text'],
+        ['api_format', '接口协议', 'OpenAI 兼容（/chat/completions）或 Gemini 原生（:generateContent）', null, null, 'api_format'],
+        ['base_url', '视觉服务地址', 'OpenAI 含 /v1；Gemini 填根地址或 /v1beta（如 https://generativelanguage.googleapis.com）', null, null, 'text'],
         ['api_key', 'API 密钥', '仅用于服务端调用视觉模型', null, null, 'text'],
         ['model', '视觉模型', '填写支持图片输入的模型名称', null, null, 'text'],
         ['timeout_seconds', '请求超时（秒）', '1–120，默认 30，建议小于插件的图片请求超时', '1', '1'],
@@ -6117,9 +6119,10 @@
       code: 'settings.rerank',
       fields: [
         ['enabled', '启用精排', '对融合后的前 top_n 条候选调用模型重排，失败自动忽略', null, null, 'bool'],
-        ['base_url', '服务地址', 'OpenAI 兼容聊天端点，如 https://api.openai.com/v1', null, null, 'text'],
-        ['api_key', 'API 密钥', '为空时不发送 Authorization 头', null, null, 'text'],
-        ['model', '聊天模型', '如 gpt-4o-mini', null, null, 'text'],
+        ['api_format', '接口协议', 'OpenAI 兼容（/chat/completions）或 Gemini 原生（:generateContent）', null, null, 'api_format'],
+        ['base_url', '服务地址', 'OpenAI 如 https://api.openai.com/v1；Gemini 如 https://generativelanguage.googleapis.com', null, null, 'text'],
+        ['api_key', 'API 密钥', '为空时不发送鉴权头（OpenAI 用 Bearer，Gemini 用 x-goog-api-key）', null, null, 'text'],
+        ['model', '聊天模型', '如 gpt-4o-mini 或 gemini-2.5-flash', null, null, 'text'],
         ['top_n', '精排候选条数', '只重排前 N 条内部顺序（1–100，默认 10）', '1', '1'],
         ['timeout_seconds', '请求超时（秒）', '单次聊天模型请求超时（1–600，默认 30）', '1', '1'],
       ],
@@ -6382,6 +6385,12 @@
         if (type === 'clients') {
           input = document.createElement('div');
           input.setAttribute('role','group');
+        } else if (type === 'api_format') {
+          input = document.createElement('select');
+          input.className = 'cfg-input';
+          input.innerHTML = '<option value="openai">OpenAI 兼容</option><option value="gemini">Gemini 原生</option>';
+          input.value = val === 'gemini' ? 'gemini' : 'openai';
+          input.onchange = () => commit(input.value);
         } else if (type === 'bool' || type === 'inherit') {
           input = document.createElement('select');
           input.className = 'cfg-input';

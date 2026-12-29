@@ -1,0 +1,87 @@
+name: Build Engram
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo +stable test --locked
+
+  build:
+    if: github.event_name != 'pull_request'
+    name: Build ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            runner: ubuntu-24.04
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+          - platform: windows-x86_64
+            runner: windows-2025
+          - platform: macos-arm64
+            runner: macos-15
+          - platform: macos-x86_64
+            runner: macos-15-intel
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compile release binary
+        run: cargo +stable build --release --locked
+      - name: Verify SQLite migration and package files
+        shell: bash
+        env:
+          PACKAGE: engram-${{ matrix.platform }}
+        run: |
+          binary=engram
+          if [[ "$RUNNER_OS" == Windows ]]; then binary=engram.exe; fi
+          "target/release/$binary" --version
+          cp examples/engram.json "$RUNNER_TEMP/engram.json"
+          "target/release/$binary" --config "$RUNNER_TEMP/engram.json" migrate
+          test -s "$RUNNER_TEMP/engram.sqlite3"
+
+          mkdir "$PACKAGE"
+          cp "target/release/$binary" LICENSE "$PACKAGE/"
+          cp examples/engram.json "$PACKAGE/engram.example.json"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python -m zipfile -c "$PACKAGE.zip" "$PACKAGE"
+          else
+            tar -czf "$PACKAGE.tar.gz" "$PACKAGE"
+          fi
+      - name: Upload package
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: engram-${{ matrix.platform }}.*
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+      - name: Show download link and SHA-256
+        shell: bash
+        run: |
+          echo '[${{ matrix.platform }}](${{ steps.upload.outputs.artifact-url }}) · SHA-256 `${{ steps.upload.outputs.artifact-digest }}`' >> "$GITHUB_STEP_SUMMARY"

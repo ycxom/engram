@@ -22,7 +22,17 @@ VPetLLM 会把超出上下文窗口的对话整理成摘要。Engram 将这些�
 
 ## 启动 Engram
 
-准备 Rust 1.89 或更高版本、Cargo 和 C 编译工具链。在项目根目录将 [示例配置](examples/engram.json) 复制为 `engram.json`，把 `http.adapter_tokens` 中的占位令牌换成随机生成的私密令牌。接入多个客户端时，为每个客户端分配独立令牌。
+### 下载编译好的程序
+
+登录 GitHub，打开 [Build Engram](https://github.com/ycxom/engram/actions/workflows/build.yml)，选择一次成功的推送或手动构建，在 **Artifacts** 下载对应平台的压缩包。Windows 提供 x86_64 版，Linux 和 macOS 各提供 x86_64 和 ARM64 版。Linux 包在 Ubuntu 24.04 上构建，使用 glibc。
+
+解压后进入程序所在目录，将 `engram.example.json` 复制为 `engram.json`。把 `http.adapter_tokens` 中的占位令牌换成随机生成的私密令牌，每个客户端使用独立令牌。Windows 运行 `./engram.exe --config ./engram.json`，Linux 和 macOS 运行 `./engram --config ./engram.json`。
+
+推送到 `main`、推送 `v` 开头的标签或点击 **Run workflow** 都会运行测试并编译五个平台的发布包。压缩包保留 30 天，构建摘要提供下载链接和 SHA-256 校验值。面向 `main` 的拉取请求只运行测试。
+
+### 从源码运行
+
+准备 Rust 1.89 或更高版本、Cargo 和 C 编译工具链。在项目根目录将 [示例配置](examples/engram.json) 复制为 `engram.json`，按上文设置接入令牌后运行以下命令。
 
 ```sh
 cargo run --locked -- --config ./engram.json

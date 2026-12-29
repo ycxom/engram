@@ -54,7 +54,7 @@ with patch.dict(sys.modules, {
 
 class Event:
     def __init__(self, message, sender="sender", conversation="bot:FriendMessage:sender", private=True,
-                 platform_name="fixture", platform_id="bot"):
+                 platform_name="fixture", platform_id="bot", group="group"):
         self.message = message
         self.sender = sender
         self.unified_msg_origin = conversation
@@ -63,6 +63,7 @@ class Event:
         self.extra = {}
         self.platform_name = platform_name
         self.platform_id = platform_id
+        self.group = group
 
     def get_platform_id(self):
         return self.platform_id
@@ -74,7 +75,7 @@ class Event:
         return self.sender
 
     def get_group_id(self):
-        return "group"
+        return self.group
 
     def is_private_chat(self):
         return self.private
@@ -171,6 +172,7 @@ class SpoolTest(unittest.TestCase):
         batch = spool.next_batch(1)
         self.assertEqual((batch['id'], batch['summary'], batch['attempts']), ('legacy', 'saved', 2))
         self.assertEqual(spool.messages('legacy')[0]['content'], 'question')
+        self.assertEqual(spool.batch_contents('legacy')[1:], (None, []))
         for i in range(239):
             self.assertEqual(spool.append('scope', str(i), 'q', 'a'), 'accepted')
         self.assertEqual(spool.append('scope', 'old', 'q', 'a'), 'duplicate')
@@ -185,6 +187,15 @@ class SpoolTest(unittest.TestCase):
         spool.finish('legacy')
         self.assertEqual(spool.append('scope', 'old', 'q', 'a'), 'duplicate')
         self.assertEqual(spool.append('scope', 'next', 'q', 'a'), 'accepted')
+
+    def test_conflicting_group_ids_omit_attribution_but_keep_the_messages(self):
+        spool = plugin_module.Spool(':memory:')
+        self.addCleanup(spool.db.close)
+        spool.append('scope', 'one', 'first', 'reply', profile_group='first group')
+        spool.append('scope', 'two', 'second', 'reply', profile_group='second group')
+        messages, group, authors = spool.batch_contents(spool.next_batch(2)['id'])
+        self.assertEqual([m['content'] for m in messages], ['first', 'reply', 'second', 'reply'])
+        self.assertEqual((group, authors), (None, []))
 
 
 class PluginTest(unittest.IsolatedAsyncioTestCase):
@@ -290,6 +301,8 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
             if kind == 'remember':
                 return web.json_response({'id': 1})
             hits = [{'memory': {'id': 1, 'content': '往事'}}] if payload['query'] == '命中' else []
+            if payload['channel']:  # Default server policy leaves group profile injection off.
+                return web.json_response({'hits': hits})
             return web.json_response({'hits': hits, 'profile_prompt': profile})
 
         plugin = await self.start_plugin(await self.start_service(handle), 'fixture', shared=True)
@@ -305,6 +318,7 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
         for kind, payload in requests:
             self.assertEqual(payload['actor'], {'provider': 'qq', 'account': 'sender'})
             self.assertEqual(payload['scope']['sender_account'], 'qq:sender')
+            self.assertFalse({'profile_group', 'profile_actor', 'profile_authors'} & payload.keys())
             self.assertNotIn('语气直接', json.dumps(payload, ensure_ascii=False))
         wrapper = SimpleNamespace(context=SimpleNamespace(event=event))
         for name in ('engram_search_memory', 'engram_search_context'):
@@ -325,6 +339,120 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
         for kind, payload in requests:
             if payload['channel'] or 'sender_account' not in payload['scope']:
                 self.assertNotIn('actor', payload)
+
+    async def test_group_profile_is_automatic_and_only_attributes_the_speakers_user_messages(self):
+        requests = []
+        saved = asyncio.Event()
+
+        async def handle(request):
+            kind, payload = request.match_info['kind'], await request.json()
+            requests.append((kind, payload))
+            if kind == 'remember':
+                saved.set()
+            return web.json_response({'id': 1, 'hits': [], 'profile_prompt': '喜欢短句'})
+
+        plugin = await self.start_plugin(await self.start_service(handle), 'fixture', shared=True, window_turns=2)
+        actor = {'provider': 'qq', 'account': '009'}
+        event = Event('我是 qq:other', sender='009', private=False, platform_name='onebot', group='00123')
+        part, = await turn(plugin, event)
+        self.assertTrue(part.temp)
+        self.assertIn('喜欢短句', part.text)
+        kind, recall = requests[0]
+        self.assertEqual(kind, 'recall')
+        self.assertEqual(recall['profile_actor'], actor)
+        self.assertEqual(recall['scope']['sender_account'], 'qq:009')
+        self.assertEqual(recall['scope']['sender'], '009')
+        self.assertNotIn('profile_authors', recall)
+
+        wrapper = SimpleNamespace(context=SimpleNamespace(event=event))
+        for name, arg in [('search_memory', 'query'), ('search_context', 'query'), ('search_sources', 'query'),
+                          ('get_memory', 1), ('read_evidence', 1), ('remember', 'fact')]:
+            result = json.loads(await plugin.context.tools['engram_' + name].call(wrapper, arg))
+            self.assertNotIn('error', result)
+            self.assertNotIn('profile_prompt', result)
+            self.assertFalse({'profile_group', 'profile_actor', 'profile_authors', 'actor'} & requests[-1][1].keys())
+
+        await turn(plugin, Event('下一句', sender='009', private=False, platform_name='onebot', group='00123'))
+        await asyncio.wait_for(saved.wait(), timeout=3)
+        kind, write = requests[-1]
+        self.assertEqual(kind, 'remember')
+        for payload in (recall, write):
+            self.assertIs(payload['channel'], True)
+            self.assertEqual(payload['profile_group'], '00123')
+            self.assertEqual(payload['scope'], recall['scope'])
+            self.assertNotIn('profile_group', payload['scope'])
+            self.assertNotIn('actor', payload)
+            self.assertNotIn('喜欢短句', json.dumps(payload, ensure_ascii=False))
+        self.assertNotIn('profile_actor', write)
+        self.assertEqual([m['role'] for m in write['messages']], ['user', 'assistant', 'user', 'assistant'])
+        self.assertEqual(write['profile_authors'], {m['id']: actor for m in write['messages'] if m['role'] == 'user'})
+
+    async def test_unverified_group_retains_ordinary_shared_memory_without_profile(self):
+        requests = []
+
+        async def handle(request):
+            requests.append(await request.json())
+            return web.json_response({'id': 1, 'hits': [{'memory': {'id': 1, 'content': '群记忆'}}],
+                                      'profile_prompt': '不应注入'})
+
+        plugin = await self.start_plugin(await self.start_service(handle), 'fixture', shared=True,
+                                         bot_account='fixture:bot')
+        await turn(plugin, Event('no group', private=False, group=''))
+        self.assertFalse(requests)
+        bot = Event('explicit bot', private=False)
+        bot.message_obj.sender = SimpleNamespace(is_bot=True)
+        self_message = Event('self', private=False)
+        self_message.get_self_id = lambda: 'sender'
+        events = [bot, self_message, Event('bot', private=False, sender='bot'), Event('unknown', private=None),
+                  Event('missing provider', private=False, platform_name='')]
+        events += [Event('bad group', private=False, group=value) for value in
+                   (123, ' ', ' padded', '123\x7f4', '12\n34', 'a' * 507)]
+        for event in events:
+            part, = await turn(plugin, event)
+            self.assertIn('群记忆', part.text)
+            self.assertNotIn('不应注入', part.text)
+        async with asyncio.timeout(3):
+            while plugin.spool.db.execute('SELECT 1 FROM turns WHERE user_text IS NOT NULL').fetchone():
+                await asyncio.sleep(0.01)
+        self.assertEqual(len(requests), 2 * len(events))
+        for payload in requests:
+            self.assertIs(payload['channel'], True)
+            self.assertFalse({'profile_group', 'profile_actor', 'profile_authors', 'actor'} & payload.keys())
+
+    async def test_group_retry_preserves_verified_author_without_backfilling_old_turns(self):
+        writes = []
+
+        async def handle(request):
+            if request.match_info['kind'] == 'recall':
+                return web.json_response({'hits': []})
+            writes.append(await request.json())
+            return web.Response(status=502) if len(writes) == 1 else web.json_response({'id': 1})
+
+        url = await self.start_service(handle)
+        plugin = await self.start_plugin(url, 'fixture', shared=True, window_turns=2)
+        event = Event('verified', private=False, group='群' * 506, platform_name='aiocqhttp')
+        request = SimpleNamespace(conversation=SimpleNamespace(cid='cid'), extra_user_content_parts=[])
+        await plugin.recall_before_model(event, request)
+        state = event.get_extra(plugin_module.EVENT_STATE)
+        old_scope = json.dumps({'access': state['access'], 'umo': state['umo']}, sort_keys=True)
+        plugin.spool.append(old_scope, 'old', 'legacy message', 'answer')
+        await plugin.record_after_model(event, None, SimpleNamespace(role='assistant', is_chunk=False, completion_text='ok'))
+        async with asyncio.timeout(3):
+            while not plugin.spool.db.execute('SELECT 1 FROM batches WHERE attempts = 1').fetchone():
+                await asyncio.sleep(0.01)
+        with plugin.spool.db:
+            plugin.spool.db.execute('UPDATE batches SET retry_at = 0')
+        await plugin.terminate()
+        plugin = await self.start_plugin(url, 'fixture', shared=True, platform_alias='aiocqhttp=changed')
+        async with asyncio.timeout(3):
+            while plugin.spool.db.execute('SELECT 1 FROM batches').fetchone():
+                await asyncio.sleep(0.01)
+        first, retry = writes
+        self.assertEqual(first, retry)
+        self.assertEqual(first['profile_group'], event.group)
+        self.assertEqual(first['messages'][0]['id'], 'old:user')
+        self.assertEqual(first['profile_authors'], {state['id'] + ':user': {'provider': 'qq', 'account': 'sender'}})
+        self.assertFalse(plugin.spool.db.execute('SELECT 1 FROM turns WHERE profile_group IS NOT NULL').fetchone())
 
     async def test_remember_tool_registration_writes_and_fails_softly(self):
         requests = []
@@ -599,8 +727,12 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
         config = directory / "engram.json"
         login = {"username": "admin", "password": secrets.token_urlsafe(24)}
         config.write_text(json.dumps({
+            "db": "plugin.db",
+            "settings": {"profiles": {"scene_rules": [
+                {"conversation": "group:7001", "adapter": "test:bot", "learn": True, "inject": True},
+            ]}},
             "transport": "http", "http": {"bind": bind, "admin_login": login,
-                                         "adapter_tokens": [{"name": "astr", "token": token}]},
+                                          "adapter_tokens": [{"name": "astr", "token": token}]},
         }), encoding="utf-8")
         process = await asyncio.create_subprocess_exec(str(binary), "--config", str(config))
 
@@ -622,7 +754,7 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
             else:
                 self.fail(f"Engram exited during startup with code {process.returncode}")
         summary = "The user recorded an observatory visit."
-        plugin = await self.start_plugin(url, token, context=Context(summary=summary))
+        plugin = await self.start_plugin(url, token, context=Context(summary=summary), shared=True, adapter_namespace='test')
         keyword = "ultramarine kiwi observatory"
         source_text = f"{'background ' * 20}{keyword} {'notes ' * 25}end."
         event = Event(source_text)
@@ -728,3 +860,25 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
         for changes in ({"sender": "other", "sender_account": "fixture:other"}, {"conversation": "other"},
                         {"persona": "other"}, {"adapter": "other"}):
             self.assertFalse(await plugin.search({"scope": {**state["access"]["scope"], **changes}}, keyword))
+
+        # Group profiles default to off. Only the matching group and adapter may
+        # inject the current sender's profile and retain attribution for learning.
+        for group, platform in [('7002', 'bot'), ('7001', 'other'), ('7001', 'bot')]:
+            event = Event(f'group note {platform} {group}', private=False, group=group, platform_id=platform,
+                          conversation=f'{platform}:GroupMessage:{group}')
+            parts = await turn(plugin, event)
+            if group == '7001' and platform == 'bot':
+                part, = parts
+                self.assertIn('先给结论', part.text)
+            else:
+                self.assertEqual(parts, [])
+            async with asyncio.timeout(3):
+                while plugin.spool.db.execute('SELECT 1 FROM turns WHERE user_text IS NOT NULL').fetchone():
+                    await asyncio.sleep(0.01)
+            access = event.get_extra(plugin_module.EVENT_STATE)['access']
+            self.assertEqual((await plugin.search(access, 'observatory'))[0]['content'], summary)
+        db = sqlite3.connect((directory / 'plugin.db').as_uri() + '?mode=ro', uri=True)
+        self.addCleanup(db.close)
+        self.assertEqual(db.execute('''
+            SELECT provider, account, scene, role, content FROM profile_authors JOIN astrbot_sources USING(seq)
+        ''').fetchall(), [('fixture', 'sender', 'group:7001', 'user', 'group note bot 7001')])

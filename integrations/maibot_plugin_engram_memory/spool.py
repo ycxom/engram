@@ -33,6 +33,8 @@ class SpoolMessage:
     user_id: str = ""
     group_id: str = ""
     private: bool = False
+    verified_group: bool = False  # 原始群号、平台与接收账号均已确认，旧缓存不补认。
+    group_author: bool = False
 
     def to_dict(self) -> Dict[str, object]:
         """序列化为落盘结构。"""
@@ -48,6 +50,8 @@ class SpoolMessage:
             "user_id": self.user_id,
             "group_id": self.group_id,
             "private": self.private,
+            "verified_group": self.verified_group,
+            "group_author": self.group_author,
         }
 
     @classmethod
@@ -65,6 +69,8 @@ class SpoolMessage:
             user_id=str(raw.get("user_id") or ""),
             group_id=str(raw.get("group_id") or ""),
             private=raw.get("private") is True,
+            verified_group=raw.get("verified_group") is True,
+            group_author=raw.get("group_author") is True and raw.get("role") == "user",
         )
 
 
@@ -195,7 +201,7 @@ class MessageSpool:
         return buffer.recent[-1]
 
     def recent_messages(self, stream_id: str) -> List[SpoolMessage]:
-        """保留角色与宿主身份信息，用于检查近期消息是否属于同一私聊。"""
+        """保留角色与宿主身份信息，用于核对近期消息的会话归属。"""
 
         buffer = self._streams.get(stream_id)
         return list(buffer.recent) if buffer else []

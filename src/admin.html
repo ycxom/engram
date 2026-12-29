@@ -1886,6 +1886,16 @@
   #feature-overview span { font-size:12px; color:var(--ink-2); }
   #feature-overview span.on { color:var(--accent); }
   #cfg-auto-clients { font-size:13px; overflow-wrap:anywhere; }
+  #profile-scenes { display:grid; gap:10px; margin:6px 0 12px; }
+  #profile-scenes .scene-actions { display:flex; gap:8px; flex-wrap:wrap; }
+  #profile-scenes .scene-rule { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; border:1px solid var(--border); border-radius:var(--radius-sm); padding:12px; }
+  #profile-scenes .scene-rule label { min-width:0; display:grid; gap:4px; color:var(--ink-2); font-size:13px; }
+  #profile-scenes .scene-rule header { grid-column:1/-1; display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:13px; }
+  #profile-scenes .btn { min-height:38px; }
+  @media(max-width:520px) {
+    #profile-scenes .scene-rule label:has(input) { grid-column:1/-1; }
+    #profile-scenes .btn { min-height:44px; }
+  }
   #view-people .page-head { flex-wrap:wrap; }
   @media (pointer:coarse) { #view-config #advanced-settings .cfg-input, .config-tabs button, #cfg-auto-clients label { min-height:44px; } }
   #view-config { max-width:1160px; }
@@ -5616,7 +5626,7 @@
       ${saved ? `<dl><dt>管理方式</dt><dd>${saved.automatic ? 'Engram 自动建档 · 跟随全局授权' : '单独设置'}</dd>
         ${saved.personality ? `<dt>性格与偏好</dt><dd>${escapeHtml(saved.personality)}</dd>` : ''}
         ${saved.tone ? `<dt>回复语气</dt><dd>${escapeHtml(saved.tone)}</dd>` : ''}
-        <dt>当前可读取</dt><dd>${grants.map(name => `<span class="tag fact">${escapeHtml(name)}</span>`).join('') || (saved.prompt ? '无 · 请检查授权和全局开关' : '等待生成有效画像')}</dd></dl>
+        <dt>读取授权</dt><dd>${grants.map(name => `<span class="tag fact">${escapeHtml(name)}</span>`).join('') || (saved.prompt ? '无 · 请检查授权和全局开关' : '等待生成有效画像')}${grants.length ? '<small>机器人还需满足当前场景的注入规则。</small>' : ''}</dd></dl>
         ${/^[ab]_/.test(target.id) ? profileLearningStatus(saved) : ''}
         ${saved.prompt ? `<details><summary>预览注入内容</summary><div class="profile-text">${escapeHtml(saved.prompt)}</div></details>` : ''}
         <div class="person-action"><small>${grants.includes('MCP / REST') && saved.mcp && profilePolicy.inject_mcp ? 'MCP / REST 可按此 ID 检索画像。' : 'MCP / REST 当前不可读取。'}</small>
@@ -5993,11 +6003,16 @@
     },
     profiles: {
       title: '人物画像',
-      headings: {min_messages:'学习频率与依据', auto_clients:'自动创建的画像 · 默认读取授权', inject_clients:'所有画像 · 注入总开关'},
+      headings: {learn_private:'全局场景默认值', scene_rules:'指定场景', min_messages:'学习频率与依据', auto_clients:'自动创建的画像 · 默认读取授权', inject_clients:'所有画像 · 注入总开关'},
       fields: [
         ['auto_create', '允许 Engram 自动创建画像', '检查已有和新增的稳定账号及绑定身份。保留单独设置，跳过已排除的身份。关闭后暂停自动画像的更新和读取。', null, null, 'bool'],
         ['learning_enabled', '后台自动学习', '控制自动建档和逐人开启的学习任务。暂停后保留已有画像和读取授权。', null, null, 'bool'],
         ['model_enabled', '允许画像使用聊天模型', '用于草拟和后台学习。可独立启用，与精排共用服务地址、模型、密钥和超时。', null, null, 'inherit'],
+        ['learn_private', '从私聊学习', '允许草拟和后台学习使用私聊中的本人发言。', null, null, 'bool'],
+        ['learn_group', '从群聊学习', '仅采集能确认作者的本人发言。群聊与私聊中同一平台账号的发言共同形成一份画像。', null, null, 'bool'],
+        ['inject_private', '私聊注入画像', '在私聊检索时向获授权的机器人提供当前发言者的画像。', null, null, 'bool'],
+        ['inject_group', '群聊注入画像', '在群聊中按当前发言者提供画像，可能包含从私聊学到的交流偏好。', null, null, 'bool'],
+        ['scene_rules', '指定场景', '', null, null, 'scenes'],
         ['min_messages', '最少本人发言数', '从最近 96 条有效本人发言中去重，达到门槛才调用模型（3–12 条）。', '1', '3', 'number', '12'],
         ['interval_seconds', '任务间隔（秒）', '每轮最多请求一次模型，完成后再等待 5–3600 秒。', '1', '5', 'number', '3600'],
         ['refresh_minutes', '成功后复查间隔（分钟）', '每人学习成功后等待 1–10080 分钟再检查，依据未变时跳过模型调用。', '1', '1', 'number', '10080'],
@@ -6263,6 +6278,50 @@
     if (!panel.childElementCount) panel.textContent = '请先在「基础设置」中添加机器人令牌。';
   }
 
+  function renderProfileScenes(card, initial) {
+    const rules = Array.isArray(initial) ? initial.map(rule => ({...rule})) : [];
+    const panel = document.createElement('div');
+    panel.id = 'profile-scenes';
+    panel.innerHTML = `<p class="social-note">可单独覆盖学习或注入。适配器留空时匹配所有平台的同一群号或会话 ID，填写后该规则优先。关闭学习会停用依赖该场景的学习结果，保留手写内容和原始记忆。</p>
+      <div class="scene-actions"><button type="button" id="add-profile-group" class="btn sm">添加群聊</button><button type="button" id="add-profile-chat" class="btn sm">添加会话</button></div>`;
+    const actions = $('.scene-actions',panel);
+    const save = () => mutateTopConfig(doc => { ((doc.settings ??= {}).profiles ??= {}).scene_rules = rules; });
+    function append(rule, group) {
+      const row = document.createElement('div');
+      row.className = 'scene-rule';
+      row.innerHTML = `<header><strong>${group ? '群聊' : '指定会话'}</strong><button type="button" class="btn sm danger">移除</button></header>
+        <label>${group ? '群号 / 群 ID' : '完整会话 ID'}<input class="cfg-input" data-scene="conversation" placeholder="${group ? '例如 123456' : '例如 private:123456'}"></label>
+        <label>适配器（可选）<input class="cfg-input" data-scene="adapter" placeholder="全部适配器"></label>`;
+      for (const key of ['conversation','adapter']) {
+        const field = $(`[data-scene="${key}"]`,row);
+        const prefix = group && key === 'conversation' ? 'group:' : '';
+        field.value = (rule[key] || '').slice(prefix.length);
+        field.oninput = () => { rule[key] = prefix + field.value.trim(); save(); };
+      }
+      for (const [key, name] of [['learn','学习'],['inject','注入']]) {
+        const label = document.createElement('label'), select = document.createElement('select');
+        select.className = 'cfg-input'; select.dataset.scene = key;
+        select.add(new Option('继承','')); select.add(new Option('启用','true')); select.add(new Option('停用','false'));
+        select.value = rule[key] == null ? '' : String(rule[key]);
+        select.onchange = () => { rule[key] = select.value === '' ? null : select.value === 'true'; save(); };
+        label.append(name,select); row.append(label);
+      }
+      $('button',row).onclick = () => {
+        rules.splice(rules.indexOf(rule),1); row.remove(); save(); $('button',actions).focus();
+      };
+      actions.before(row);
+      return row;
+    }
+    for (const rule of rules) append(rule, rule.conversation?.startsWith('group:'));
+    for (const group of [true,false]) {
+      $(group ? '#add-profile-group' : '#add-profile-chat',panel).onclick = () => {
+        const rule = {conversation:group ? 'group:' : '', adapter:'', learn:null, inject:null};
+        rules.push(rule); save(); $('input',append(rule,group)).focus();
+      };
+    }
+    card.append(panel);
+  }
+
   function syncFormsFromConfig(value) {
     $('#cfg-namespace').value = value?.namespace ?? '';
     $('#cfg-transport').value = value?.transport ?? 'stdio';
@@ -6306,6 +6365,7 @@
         row.className = 'cfg-field';
         const path = key.split('.'), field = path.pop();
         const val = path.reduce((v,k) => v?.[k],value?.settings?.[group])?.[field];
+        if (type === 'scenes') { renderProfileScenes(card,val); continue; }
         const id = `cfg-${group}-${key.replaceAll('.','-')}`;
         const human = meta.isBytes && val ? ' · ' + fmtBytes(val) : '';
         const tag = type === 'clients' ? 'div' : 'label';
@@ -6328,7 +6388,7 @@
           input.innerHTML = '<option value="true">启用</option><option value="false">停用</option>';
           if (type === 'inherit') input.prepend(new Option('跟随精排开关',''));
           const defaultOn = group === 'features' || group === 'lifecycle' ||
-            (group === 'profiles' && ['learning_enabled','inject_clients','inject_mcp'].includes(key)) ||
+            (group === 'profiles' && ['learning_enabled','inject_clients','inject_mcp','learn_private','inject_private'].includes(key)) ||
             (group === 'vector' && key === 'embed_on_write');
           input.value = type === 'inherit' && val == null ? '' : String(val ?? defaultOn);
           input.onchange = () => commit(input.value === '' ? null : input.value === 'true');
@@ -6610,6 +6670,22 @@
       return;
     }
     const p = value?.settings?.profiles || {}, chat = value?.settings?.rerank || {};
+    const seen = new Set();
+    for (const [index,rule] of (Array.isArray(p.scene_rules) ? p.scene_rules : []).entries()) {
+      const chat = rule?.conversation, adapter = rule?.adapter ?? '';
+      const key = JSON.stringify([chat,adapter]);
+      const problem = (!chat || chat === 'group:' || chat === 'private:' || [chat,adapter].some(s => typeof s !== 'string' || s.trim() !== s || [...s].length > 512 || /[*\u0000-\u001f\u007f-\u009f]/.test(s)))
+        ? '请填写有效的群号或会话 ID，不能使用通配符。'
+        : seen.has(key) ? '同一适配器与会话只能配置一次。'
+        : rule.learn == null && rule.inject == null ? '请至少指定学习或注入中的一项。' : '';
+      if (problem) {
+        selectConfigTab('profiles');
+        $('#config-status').textContent = `第 ${index+1} 条场景规则 · ${problem}`;
+        $$('.scene-rule', $('#profile-scenes'))[index]?.querySelector(rule?.learn == null && rule?.inject == null && chat && chat !== 'group:' ? 'select' : 'input')?.focus();
+        return;
+      }
+      seen.add(key);
+    }
     if ((p.model_enabled ?? chat.enabled) && (typeof chat.model !== 'string' || !chat.model.trim() || !/^https?:\/\//.test(chat.base_url))) {
       selectConfigTab('rerank');
       $('#config-status').textContent = '请填写聊天模型名称和以 http:// 或 https:// 开头的服务地址。';

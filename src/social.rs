@@ -147,7 +147,7 @@ impl Binding {
         serde_json::json!([base, self.id, self.client, self.fields(), self.person]).to_string()
     }
 
-    fn group(&self) -> bool {
+    pub(crate) fn group(&self) -> bool {
         // Existing opaque conversation IDs represented private local sessions.
         self.conversation_kind
             .or_else(|| prefixed_kind(&self.conversation))

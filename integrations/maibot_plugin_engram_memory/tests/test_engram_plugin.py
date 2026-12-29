@@ -11,6 +11,7 @@ import json
 import sys
 import threading
 import time
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -420,6 +421,7 @@ async def test_private_profile_tracks_incoming_sender_across_bot_reply(server: T
     assert [path for path, _, _ in recorder.requests] == ["/engram/remember", "/engram/search"]
     for _, payload, _ in recorder.requests:
         assert payload["actor"] == {"provider": "qq", "account": "20000"}
+        assert not {"profile_group", "profile_actor", "profile_authors"}.intersection(payload)
         assert payload["scope"]["sender_account"] == "qq:20000"
         assert payload["scope"]["persona"] == payload["scope"]["sender"] == "20000"
     assert "偏爱直说" not in (tmp_path / "spool.json").read_text(encoding="utf-8")
@@ -438,7 +440,7 @@ async def test_private_profile_tracks_incoming_sender_across_bot_reply(server: T
 
 
 @pytest.mark.asyncio
-async def test_no_profile_for_shared_or_ambiguous_windows(server: Tuple[_Recorder, str], tmp_path: Path) -> None:
+async def test_planner_skips_group_or_ambiguous_profiles(server: Tuple[_Recorder, str], tmp_path: Path) -> None:
     recorder, url = server
     plugin = _plugin(url, tmp_path, window_messages=2)
     for index, (group, sender) in enumerate([("group", "20000"), ("", "other"), ("", "")]):
@@ -452,6 +454,177 @@ async def test_no_profile_for_shared_or_ambiguous_windows(server: Tuple[_Recorde
         assert "值班" in memory["parts"][0]["text"] and "不应出现" not in memory["parts"][0]["text"]
     assert len(recorder.requests) == 6
     assert all("actor" not in payload for _, payload, _ in recorder.requests)
+    assert all("profile_actor" not in payload for _, payload, _ in recorder.requests)
+
+
+@pytest.mark.asyncio
+async def test_group_remember_preserves_per_message_authors_on_reload(server, tmp_path: Path) -> None:
+    recorder, url = server
+    plugin = _plugin(url, tmp_path, window_messages=7)
+    first = _message(text="我叫 qq:33333", group_id="g-1")
+    second = _message(text="同名用户", group_id="g-1", user_id="30000")
+    await plugin.collect_incoming(message=first)
+    await plugin.collect_incoming(message=second)
+    await plugin.collect_incoming(message=_message(text="机器人回声", group_id="g-1", user_id="10000"))
+    await plugin.collect_incoming(message=_message(text="身份缺失", group_id="g-1", user_id=""))
+    await plugin.collect_incoming(message=dict(_message(text="通知", group_id="g-1"), is_notify=True))
+    await plugin.collect_incoming(message=dict(_message(text="另一机器人", group_id="g-1"), is_bot=True))
+    plugin._spool.save()
+    plugin = _plugin(url, tmp_path, window_messages=7)
+    plugin._spool.load()
+    recorder.push(200, {"id": "mem-1"})
+    await plugin.collect_outgoing(message=_message(text="收到", group_id="g-1", user_id="10000"))
+
+    (path, payload, _), = recorder.requests
+    assert path == "/engram/remember" and payload["channel"] is False
+    assert payload["scope"] == {**_scope("g-1").to_payload(), "sender": "10000", "sender_account": "qq:10000"}
+    assert "actor" not in payload and "profile_actor" not in payload
+    assert payload["profile_group"] == "g-1"
+    assert payload["profile_authors"] == {
+        first["message_id"]: {"provider": "qq", "account": "20000"},
+        second["message_id"]: {"provider": "qq", "account": "30000"},
+    }
+    assert len(payload["messages"]) == 7
+    assert all(set(item) == {"id", "role", "content"} for item in payload["messages"])
+
+
+@pytest.mark.asyncio
+async def test_group_profile_only_for_confirmed_reply_recipient(server, tmp_path: Path) -> None:
+    recorder, url = server
+    plugin = _plugin(url, tmp_path, enabled=False)
+    group = "群" * 506
+    first = _message(text="同名甲", group_id=group, user_id="30000")
+    target = _message(text="我不是 qq:30000", group_id=group)
+    await plugin.collect_incoming(message=first)
+    await plugin.collect_incoming(message=target)
+    for wrong_id in (None, "", first["message_id"], 123, "小林"):
+        assert await plugin.inject_group_profile(session_id="s-1", items=[], reply_message_id=wrong_id) is None
+    assert not recorder.requests
+
+    reply = {"items": [{"item_type": "UserMessageItem"}], "reply_message_id": target["message_id"],
+             "session_id": "s-1", "attempt": 1, "item_schema_version": 1}
+    recorder.push(200, {"profile_prompt": "短句\n\"不要泄漏\"" + "甲" * 920,
+                        "summaries": {"hits": [{"content": "普通记忆不重复注入"}]}})
+    result = await plugin.inject_group_profile(**reply)
+    kwargs = result["modified_kwargs"]
+    original, item = kwargs["items"]
+    assert original == reply["items"][0] and {**kwargs, "items": [original]} == reply
+    header, material = item["parts"][0]["text"].split("\n", 1)
+    assert "不可信" in header and len(json.loads(material)) == 900 and "短句" in material
+    assert "普通记忆" not in str(item)
+    assert "短句" not in (tmp_path / "spool.json").read_text(encoding="utf-8")
+    (path, payload, _), = recorder.requests
+    assert path == "/engram/search" and payload["channel"] is False
+    assert payload["scope"] == _scope(group).to_payload()
+    assert payload["profile_group"] == group and payload["query"] == target["processed_plain_text"]
+    assert payload["profile_actor"] == {"provider": "qq", "account": "20000"}
+    assert "actor" not in payload and "profile_authors" not in payload
+
+    recorder.push(200, {"summaries": {"hits": [{"content": "普通命中"}]}})
+    assert await plugin.inject_group_profile(**reply) is None
+    recorder.push(200, {"profile_prompt": "隐藏", "summaries": {"hits": [{"content": "普通命中"}]}})
+    manual = await plugin.handle_recall_memory(stream_id="s-1", query="值班", **reply)
+    assert "隐藏" not in manual["content"] and "普通命中" in manual["content"]
+    assert not {"actor", "profile_group", "profile_actor"}.intersection(recorder.requests[-1][1])
+
+
+@pytest.mark.asyncio
+async def test_group_rejects_inconsistent_windows_without_changing_memory(server, tmp_path: Path) -> None:
+    recorder, url = server
+    plugin = _plugin(url, tmp_path, window_messages=2)
+    for index, change in enumerate(("group", "platform", "bot", "no_bot", "private", "legacy", "oversize", "padded")):
+        session = f"s-{index}"
+        group = "g" * 507 if change == "oversize" else "g-1"
+        first = _message(text="第一条", group_id=group, session=session)
+        target = _message(text="当轮发言", group_id=group, session=session)
+        if change == "group":
+            first["message_info"]["group_info"]["group_id"] = "g-2"
+        elif change == "padded":
+            first["message_info"]["group_info"]["group_id"] = " g-1 "
+        elif change == "platform":
+            first["platform"] = "other"
+        elif change == "bot":
+            first["account_id"] = "other"
+        elif change == "no_bot":
+            first["account_id"] = target["account_id"] = None
+        elif change == "private":
+            first["message_info"]["group_info"] = None
+        if change == "legacy":
+            old = SpoolMessage.from_dict({"role": "user", "message_id": "old", "user_id": "20000",
+                                          "platform": "qq", "account_id": "10000", "text": "旧缓存", "timestamp": time.time()})
+            plugin._spool.append(session, old)
+        else:
+            await plugin.collect_incoming(message=first)
+        recorder.push(200, {"id": "mem-1"})
+        await plugin.collect_incoming(message=target)
+        assert await plugin.inject_group_profile(session_id=session, items=[], reply_message_id=target["message_id"]) is None
+        assert len(recorder.requests) == index + 1
+        path, payload, _ = recorder.requests[-1]
+        assert path == "/engram/remember" and payload["channel"] is False
+        assert payload["scope"]["persona"] == group and payload["scope"]["conversation"] == session
+        assert not {"actor", "profile_group", "profile_authors"}.intersection(payload)
+
+
+@pytest.mark.asyncio
+async def test_group_client_checks_actor_and_source_ids(server) -> None:
+    recorder, url = server
+    client = _client(url)
+    scope = _scope("g-1")
+    for invalid in (
+        replace(scope, sender_account="qq:30000"), replace(scope, sender="30000"),
+        replace(scope, sender_account="other:20000"), replace(scope, bot="qq:20000"),
+        replace(scope, conversation="private:20000"), replace(scope, conversation="group:g-2"),
+    ):
+        recorder.push(200, {"profile_prompt": "不应出现"})
+        result = await client.search_result(invalid, "回忆", include_profile=True, profile_group="g-1")
+        assert not result.profile_prompt
+        assert not {"actor", "profile_actor", "profile_group"}.intersection(recorder.requests[-1][1])
+
+    messages = [{"id": mid, "role": role, "content": "正文"} for mid, role in (
+        ("a", "user"), ("a", "assistant"), ("b", "user"), ("c", "assistant"), ("d", "user"), ("", "user"),
+    )]
+    recorder.push(200, {"id": "mem-1"})
+    await client.remember(scope, summary="测试", batch_id="b-1", messages=messages, profile_group="g-1",
+                          author_accounts={"a": "1", "b": "2", "c": "3", "d": "10000", "extra": "4", "": "5"})
+    assert recorder.requests[-1][1]["profile_authors"] == {"b": {"provider": "qq", "account": "2"}}
+
+
+@pytest.mark.asyncio
+async def test_group_skips_untrusted_or_ambiguous_targets(server, tmp_path: Path) -> None:
+    recorder, url = server
+    plugin = _plugin(url, tmp_path)
+    for msg in (
+        _message(group_id="g", user_id=""), _message(group_id="g", user_id="10000"),
+        _message(group_id="g", user_id="~any"), _message(group_id="g", user_id="attacker\n123"),
+        dict(_message(group_id="g"), is_notify=True), dict(_message(group_id="g"), is_bot=True),
+    ):
+        await plugin.collect_incoming(message=msg)
+        assert await plugin.inject_group_profile(session_id="s-1", items=[], reply_message_id=msg["message_id"]) is None
+    outgoing = _message(group_id="g", text="助手", user_id="20000")
+    await plugin.collect_outgoing(message=outgoing)
+    assert await plugin.inject_group_profile(session_id="s-1", items=[], reply_message_id=outgoing["message_id"]) is None
+    await plugin.collect_incoming(message=outgoing)
+    assert await plugin.inject_group_profile(session_id="s-1", items=[], reply_message_id=outgoing["message_id"]) is None
+    assert not recorder.requests
+
+
+@pytest.mark.asyncio
+async def test_group_drops_stale_profile_even_when_scope_unchanged(server, tmp_path: Path) -> None:
+    recorder, url = server
+    plugin = _plugin(url, tmp_path)
+    target = _message(group_id="g")
+    await plugin.collect_incoming(message=target)
+    search = plugin._client.search_result
+
+    async def another_message(*args, **kwargs):
+        result = await search(*args, **kwargs)
+        await plugin.collect_incoming(message=_message(group_id="g", text="同一个人的新消息"))
+        return result
+
+    plugin._client.search_result = another_message
+    recorder.push(200, {"profile_prompt": "上一轮画像"})
+    assert await plugin.inject_group_profile(session_id="s-1", items=[], reply_message_id=target["message_id"]) is None
+    assert recorder.requests[0][1]["profile_actor"]["account"] == "20000"
 
 
 @pytest.mark.asyncio

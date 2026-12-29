@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use axum::{
     Extension, Json, Router,
@@ -444,6 +444,34 @@ impl Scope {
                 .is_none_or(|s| *s == format!("{}:{}", actor.provider, actor.account))
     }
 
+    fn validate_profile_group(&self, group: Option<&str>) -> Result<(), ApiError> {
+        if let Some(id) = group {
+            require(
+                valid_text(id, 506)
+                    && id.trim() == id
+                    && !id.chars().any(char::is_control)
+                    && !self.conversation.starts_with("private:")
+                    && self
+                        .conversation
+                        .strip_prefix("group:")
+                        .is_none_or(|room| room == id),
+                "invalid or inconsistent profile_group",
+            )?;
+        }
+        Ok(())
+    }
+
+    fn group_author(
+        &self,
+        actor: &crate::store::actors::Actor,
+        accounts: &AccountsSettings,
+    ) -> bool {
+        let key = format!("{}:{}", actor.provider, actor.account);
+        actor.validate().is_ok()
+            && self.bot.as_ref() != Some(&key)
+            && accounts.group_of(&key).is_none()
+    }
+
     fn individual(&self, accounts: &AccountsSettings) -> bool {
         !self
             .bot
@@ -483,6 +511,8 @@ struct ScopedQuery {
     scope: Scope,
     #[serde(default)]
     channel: bool,
+    profile_group: Option<String>,
+    profile_actor: Option<crate::store::actors::Actor>,
     query: String,
     mem_type: Option<MemType>,
     #[serde(flatten)]
@@ -507,16 +537,11 @@ impl ScopedQuery {
             return Ok(None);
         };
         let scope = &self.scope;
-        if !grant.unique_client || self.channel || !scope.individual(&store.settings().accounts) {
+        let settings = store.settings();
+        if !grant.unique_client || !scope.individual(&settings.accounts) {
             return Ok(None);
         }
-        if let Some(actor) = actor {
-            if !scope.matches_actor(actor) {
-                return Ok(None);
-            }
-            return store.actor_profile(&grant.client, actor, namespace);
-        }
-        if let Some(binding) = store.settings().social.bindings.iter().find(|b| {
+        let binding = settings.social.bindings.iter().find(|b| {
             b.client == grant.client.as_ref()
                 && b.fields()
                     == (
@@ -526,7 +551,47 @@ impl ScopedQuery {
                         &scope.sender,
                     )
                 && b.namespace(store.namespace()) == namespace
-        }) {
+        });
+        let room = self.profile_group.as_ref().map(|id| format!("group:{id}"));
+        let group = self.channel
+            || room.is_some()
+            || scope.conversation.starts_with("group:")
+            || binding.is_some_and(|b| b.group());
+        if !settings
+            .profiles
+            .scene(
+                &scope.adapter,
+                room.as_deref().unwrap_or(&scope.conversation),
+                group,
+            )
+            .1
+        {
+            return Ok(None);
+        }
+        // Channel memory can be shared, but the profile recipient must always
+        // be the current, individually identified sender. No recognition side effects.
+        if let Some(speaker) = &self.profile_actor {
+            if !group
+                || actor.is_some()
+                || !scope.matches_actor(speaker)
+                || !scope.group_author(speaker, &settings.accounts)
+            {
+                return Ok(None);
+            }
+            return store.actor_profile(&grant.client, speaker, namespace);
+        }
+        if self.channel || room.is_some() {
+            return Ok(None);
+        }
+        if let Some(actor) = actor {
+            if !scope.matches_actor(actor)
+                || (group && !scope.group_author(actor, &settings.accounts))
+            {
+                return Ok(None);
+            }
+            return store.actor_profile(&grant.client, actor, namespace);
+        }
+        if let Some(binding) = binding {
             return store.binding_profile(binding);
         }
         Ok(None)
@@ -544,6 +609,8 @@ impl ScopedQuery {
 
     fn validate(&self, settings: &Settings) -> Result<(), ApiError> {
         self.scope.validate()?;
+        self.scope
+            .validate_profile_group(self.profile_group.as_deref())?;
         require(
             valid_text(self.query.trim(), settings.limits.query_chars),
             "query must contain 1–configured limit characters and no NUL",
@@ -600,6 +667,9 @@ struct RememberArgs {
     when_to_read: Option<String>,
     messages: Vec<SourceMessage>,
     actor: Option<crate::store::actors::Actor>,
+    profile_group: Option<String>,
+    #[serde(default)]
+    profile_authors: HashMap<String, crate::store::actors::Actor>,
     /// 记忆类型（episodic/planned/factual/relational/preference），缺省 factual。
     #[serde(default)]
     mem_type: crate::store::MemType,
@@ -953,6 +1023,13 @@ async fn remember(
     Json(args): Json<RememberArgs>,
 ) -> Result<Json<Remembered>, ApiError> {
     args.scope.validate()?;
+    args.scope
+        .validate_profile_group(args.profile_group.as_deref())?;
+    require(
+        (args.profile_authors.is_empty() || args.profile_group.is_some())
+            && !(args.actor.is_some() && args.profile_group.is_some()),
+        "group profile authors require profile_group and cannot use a batch actor",
+    )?;
     let settings = service.settings();
     require(
         valid_text(&args.batch_id, 256),
@@ -979,7 +1056,18 @@ async fn remember(
         )?;
     }
     let mut ids = HashSet::new();
+    let mut attributed = 0;
     for message in &args.messages {
+        if let Some(author) = args.profile_authors.get(&message.id) {
+            require(
+                message.role == "user"
+                    && author.validate().is_ok()
+                    && args.scope.bot.as_ref()
+                        != Some(&format!("{}:{}", author.provider, author.account)),
+                "profile_authors requires actual user messages",
+            )?;
+            attributed += 1;
+        }
         require(
             valid_text(&message.id, 256) && ids.insert(&message.id),
             "message IDs must be unique and contain 1–256 characters and no NUL",
@@ -999,6 +1087,10 @@ async fn remember(
             "occurred_at must be Unix seconds in 1970–9999",
         )?;
     }
+    require(
+        attributed == args.profile_authors.len(),
+        "unknown profile_authors message ID",
+    )?;
     let (id, created, mem_type) = service
         .run_store(move |store| {
             let namespace = args.scope.checked_namespace(store, args.channel, &access)?;
@@ -1009,6 +1101,16 @@ async fn remember(
                 args.channel,
                 args.actor.as_ref(),
             );
+            let settings = store.settings();
+            let room = args.profile_group.as_ref().map(|id| format!("group:{id}"));
+            let authors = room
+                .as_deref()
+                .filter(|scene| {
+                    access.as_ref().is_some_and(|Extension(g)| g.unique_client)
+                        && args.scope.individual(&settings.accounts)
+                        && settings.profiles.scene(&args.scope.adapter, scene, true).0
+                })
+                .map(|scene| (scene, &args.profile_authors));
             store.archive_batch(
                 &namespace,
                 &args.batch_id,
@@ -1021,6 +1123,11 @@ async fn remember(
                     .as_ref()
                     .filter(|_| args.scope.individual(&store.settings().accounts)),
                 origin.as_deref(),
+                crate::store::ProfileArchive {
+                    adapter: Some(&args.scope.adapter),
+                    multi_author: room.is_some() || args.channel,
+                    authors,
+                },
             )
         })
         .await?;

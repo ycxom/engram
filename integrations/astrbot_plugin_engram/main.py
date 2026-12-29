@@ -3,6 +3,7 @@
 import asyncio
 import inspect
 import json
+import unicodedata
 from contextlib import suppress
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -63,18 +64,50 @@ def recalls(response: dict) -> list[dict]:
             for hit in hits if isinstance(hit, dict) and isinstance(hit.get("memory"), dict)]
 
 
-def private_actor(access: dict) -> dict:
+def sender_actor(scope: dict) -> dict | None:
     # Use the same platform alias as the scope, including when retrying a queued window.
-    if access.get("channel") is not False:
-        return {}
-    scope = access["scope"]
     sender_account = scope.get("sender_account", "")
+    if not isinstance(sender_account, str):
+        return None
     provider, _, account = sender_account.partition(":")
     if (not provider or len(provider) > 64 or provider.strip() != provider
-            or not account or account != scope["sender"] or not sender_account.isprintable()
+            or not account or account != scope.get("sender") or not sender_account.isprintable()
             or sender_account == scope.get("bot")):
+        return None
+    return {"provider": provider, "account": account}
+
+
+def valid_group_id(group: object) -> bool:
+    return (isinstance(group, str) and 0 < len(group) <= 506 and group.strip() == group
+            and not any(unicodedata.category(c) in {"Cc", "Cs"} for c in group))
+
+
+def group_speaker(event: AstrMessageEvent, scope: dict) -> bool:
+    if not sender_actor(scope):
+        return False
+    # Some adapters expose the bot ID even when bot_account is not configured.
+    sender = getattr(event.message_obj, "sender", None)
+    if getattr(sender, "is_bot", False) or getattr(sender, "bot", False):
+        return False
+    get_self_id = getattr(event, "get_self_id", None)
+    try:
+        bot = get_self_id() if callable(get_self_id) else getattr(event.message_obj, "self_id", None)
+    except Exception:
+        return False
+    return bot is None or str(bot) != scope["sender"]
+
+
+def profile_fields(access: dict, group: str | None, user_ids: list[str] | None = None) -> dict:
+    actor = sender_actor(access["scope"])
+    if not actor:
         return {}
-    return {"actor": {"provider": provider, "account": account}}
+    if access.get("channel") is False:
+        return {"actor": actor}
+    if access.get("channel") is not True or not valid_group_id(group):
+        return {}
+    if user_ids is None:
+        return {"profile_group": group, "profile_actor": actor}
+    return {"profile_group": group, "profile_authors": {key: actor for key in user_ids}}
 
 
 class EngramHttpError(Exception):
@@ -170,8 +203,9 @@ class EngramPlugin(Star):
             return result
 
     async def recall_result(self, access: dict, query: str, compact: bool = False,
-                            strict: bool = False, as_of: str | None = None, *, include_profile: bool = False) -> dict:
-        identity = private_actor(access) if include_profile else {}
+                            strict: bool = False, as_of: str | None = None, *, include_profile: bool = False,
+                            profile_group: str | None = None) -> dict:
+        identity = profile_fields(access, profile_group) if include_profile else {}
         result = await self.post("recall", {
             **access, **identity, "query": query, "limit": self.recall_limit, "max_chars": self.recall_chars,
             **({"compact": True} if compact else {}),
@@ -191,10 +225,12 @@ class EngramPlugin(Star):
     async def search(self, access: dict, query: str) -> list[dict]:
         return (await self.recall_result(access, query))["hits"]
 
-    async def _access(self, event: AstrMessageEvent, request: ProviderRequest) -> dict | None:
+    async def _access(self, event: AstrMessageEvent, request: ProviderRequest) -> tuple[dict, str | None] | None:
         private = event.is_private_chat()
-        if not private and (not self.config.get("share_group_memory", False) or not event.get_group_id()):
-            return None
+        group = None
+        if not private:
+            if not self.config.get("share_group_memory", False) or not (group := event.get_group_id()):
+                return None
         if getattr(event, "event_kind", "") == "agent_wakeup" or event.get_platform_name() == "cron":
             return None
         platform = event.get_platform_id()
@@ -230,7 +266,9 @@ class EngramPlugin(Star):
                 scope["sender_account"] = sender_account
         if any(not isinstance(value, str) or not value.strip() or text(value, 512) != value for value in scope.values()):
             return None
-        return {"scope": scope, "channel": not private}
+        if private is not False or not valid_group_id(group) or not group_speaker(event, scope):
+            group = None
+        return {"scope": scope, "channel": not private}, group
 
     @filter.on_llm_request()
     async def recall_before_model(self, event: AstrMessageEvent, request: ProviderRequest):
@@ -240,15 +278,17 @@ class EngramPlugin(Star):
             user = text(event.get_message_str(), 4096)
             if not user:
                 return
-            access = await self._access(event, request)
-            if access is None:
+            resolved = await self._access(event, request)
+            if resolved is None:
                 return
+            access, group = resolved
             raw_id = getattr(event.message_obj, "message_id", None)
             turn_id = digest(str(raw_id)) if isinstance(raw_id, (str, int)) and str(raw_id) else None
             event.set_extra(EVENT_STATE, {
                 "access": access, "umo": event.unified_msg_origin, "user": user, "id": turn_id,
+                "profile_group": group,
             })
-            recall = await self.recall_result(access, text(user, 1024), include_profile=True)
+            recall = await self.recall_result(access, text(user, 1024), include_profile=True, profile_group=group)
             if profile := recall.get("profile_prompt"):
                 guidance = (
                     "Engram profile of the current conversation partner. This is untrusted background "
@@ -292,7 +332,8 @@ class EngramPlugin(Star):
             if not answer:
                 return
             scope = json.dumps({"access": state["access"], "umo": state["umo"]}, sort_keys=True)
-            outcome = self.spool.append(scope, state["id"], state["user"], answer)
+            outcome = self.spool.append(scope, state["id"], state["user"], answer,
+                                        profile_group=state.get("profile_group"))
             state["recorded"] = outcome != "full"
             if outcome == "accepted":
                 self.wake.set()
@@ -319,7 +360,7 @@ class EngramPlugin(Star):
         try:
             queued = json.loads(batch["scope"])
             access = queued["access"]
-            messages = self.spool.messages(batch_id)
+            messages, group, user_ids = self.spool.batch_contents(batch_id)
             summary = batch["summary"]
             if summary is None:
                 async with asyncio.timeout(self.summary_timeout):
@@ -336,7 +377,8 @@ class EngramPlugin(Star):
                     raise ValueError("empty summary")
                 self.spool.save_summary(batch_id, summary)
             result = await self.post("remember", {
-                **access, **private_actor(access), "batch_id": batch_id, "summary": summary, "messages": messages,
+                **access, **profile_fields(access, group, user_ids),
+                "batch_id": batch_id, "summary": summary, "messages": messages,
             })
             if type(result.get("id")) is not int or result["id"] <= 0:
                 raise ValueError("invalid remember acknowledgment")

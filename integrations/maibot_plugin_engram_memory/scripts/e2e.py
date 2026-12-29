@@ -1,11 +1,11 @@
 """端到端验证：真实 Engram 服务 + 插件 hook 流程。
 
-脚本自己拉起一个临时 Engram 实例（随机端口、临时数据目录），然后把插件的三条主链路
-各走一遍：
+脚本自己拉起一个临时 Engram 实例（随机端口、临时数据目录），验证以下流程。
 
 1. 观察型 hook 收两条消息 → 窗口满 → ``POST /engram/remember`` 写入；
 2. 阻断型 hook ``maisaka.planner.before_request`` → 检索命中 → 追加系统消息；
 3. 工具 ``recall_memory`` 与命令 ``engram_status`` / ``engram_search``。
+4. 私聊授权、群场景规则、多人原文作者和定向回复。
 
 用法（在 MaiBot 仓库根目录执行）::
 
@@ -23,15 +23,17 @@ import importlib.util
 import json
 import os
 import secrets
-import socket
 import shutil
+import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
 DEFAULT_BIN = PLUGIN_DIR.parents[2] / "Engram" / "target" / "debug" / "engram.exe"
@@ -67,6 +69,9 @@ def write_config(root: Path, port: int, login: Dict[str, str]) -> Path:
         "db": str(root / "engram.sqlite3"),
         "namespace": "default",
         "transport": "http",
+        "settings": {"profiles": {"scene_rules": [
+            {"adapter": "maibot", "conversation": "group:g-2", "learn": True, "inject": True},
+        ]}},
         "http": {
             "bind": f"127.0.0.1:{port}",
             "allowed_hosts": [],
@@ -189,7 +194,8 @@ async def run(binary: Path, *, keep: bool) -> None:
         assert plugin._spool is not None and plugin._spool.pending_count("e2e-session") == 0, "写回后仍有待写消息"
         checks.append("hook 收消息 → 窗口写回")
 
-        await plugin.collect_incoming(message=message("我夜班几点去机房？", role_user="20000", group="g-1"))
+        question = message("我夜班几点去机房？", role_user="20000", group="g-1")
+        await plugin.collect_incoming(message=question)
         injected = await plugin.inject_recall(
             session_id="e2e-session",
             items=[{"item_type": "UserMessageItem", "meta": {"item_id": "u-1"}, "parts": [{"type": "text", "text": "我夜班几点去机房？"}]}],
@@ -233,7 +239,37 @@ async def run(binary: Path, *, keep: bool) -> None:
         assert "轻松调侃" in item["parts"][0]["text"] and "画展" not in item["parts"][0]["text"]
         group = await plugin.inject_recall(session_id="e2e-session", items=[])
         assert "轻松调侃" not in str(group)
-        checks.append("私聊跨会话注入已授权画像，群聊跳过")
+        assert await plugin.inject_group_profile(
+            session_id="e2e-session", items=[], reply_message_id=question["message_id"]
+        ) is None
+        checks.append("私聊跨会话注入已授权画像，默认群不开启画像")
+
+        other = message("我明天值班", role_user="30000", session="enabled", group="g-2")
+        target = message("今晚听音乐", role_user="20000", session="enabled", group="g-2")
+        await plugin.collect_incoming(message=other)
+        assert await plugin.inject_group_profile(
+            session_id="enabled", items=[], reply_message_id=other["message_id"]
+        ) is None
+        await plugin.collect_incoming(message=target)
+        assert await plugin.inject_group_profile(
+            session_id="enabled", items=[], reply_message_id=other["message_id"]
+        ) is None
+        group = await plugin.inject_group_profile(session_id="enabled", items=[], reply_message_id=target["message_id"])
+        assert group is not None, "已授权群的回复器未收到画像"
+        item, = group["modified_kwargs"]["items"]
+        assert "轻松调侃" in item["parts"][0]["text"] and "画展" not in str(group)
+        checks.append("群场景按回复目标注入画像，未授权用户及过期目标跳过")
+
+        with closing(sqlite3.connect((root / "engram.sqlite3").as_uri() + "?mode=ro", uri=True)) as db:
+            rows = db.execute(
+                "SELECT s.message_id,p.provider,p.account,p.scene,s.actor_node_id "
+                "FROM profile_authors p JOIN astrbot_sources s USING(seq) ORDER BY p.seq"
+            ).fetchall()
+        assert rows == [
+            (other["message_id"], "qq", "30000", "group:g-2", None),
+            (target["message_id"], "qq", "20000", "group:g-2", None),
+        ], rows
+        checks.append("仅允许学习的群按原文记录各自作者，不关联整批人物")
 
         await plugin.on_unload()
     finally:

@@ -212,7 +212,7 @@ def run(binary):
                 assert not restored.execute('PRAGMA foreign_key_check').fetchall()
             print('PASS online backup and restore of v20 policy, topic and trend')
         with closing(sqlite3.connect(folder/'context.db')) as db:
-            assert db.execute('PRAGMA user_version').fetchone() == (20,)
+            assert db.execute('PRAGMA user_version').fetchone() == (21,)
             assert not db.execute('PRAGMA foreign_key_check').fetchall()
             assert db.execute('PRAGMA integrity_check').fetchone() == ('ok',)
             assert db.execute('SELECT term,meaning FROM room_terms').fetchone() == (None, None)

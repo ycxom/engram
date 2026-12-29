@@ -5,11 +5,11 @@
 - ``chat.receive.after_process`` 收集收到的消息；
 - ``send_service.after_send`` 收集机器人自己发出的回复；
 - ``maisaka.planner.before_request`` 在请求组装前把检索到的记忆作为系统提示插入；
+- ``maisaka.replyer.before_model_request`` 仅在群回复目标明确时请求该用户的画像；
 - 窗口攒够后通过 ``/engram/remember`` 写回，召回通过 ``/engram/search``。
 
-三个 hook 都是阻断型钩子（``HookMode.BLOCKING``）之外的旁路：收消息用观察模式
-（``HookMode.OBSERVE``，不能改 kwargs），只有 planner 注入需要改写 ``items``，所以注册成
-阻断模式并回传完整 kwargs —— 宿主对 ``modified_kwargs`` 是整体替换，不是增量合并。
+收消息用观察模式（``HookMode.OBSERVE``，不能改 kwargs）。向模型请求注入时使用阻断模式
+并回传完整 kwargs，宿主会用 ``modified_kwargs`` 整体替换原参数。
 """
 
 from __future__ import annotations
@@ -55,6 +55,7 @@ EngramClient = _engram_client.EngramClient
 EngramError = _engram_client.EngramError
 EngramScope = _engram_client.EngramScope
 EngramSettings = _engram_client.EngramSettings
+valid_profile_id = _engram_client.valid_profile_id
 MessageSpool = _spool_module.MessageSpool
 SpoolMessage = _spool_module.SpoolMessage
 
@@ -281,6 +282,14 @@ class EngramMemoryPlugin(MaiBotPlugin):
         if not stream_id or not text:
             return
         info = self._as_mapping(data.get("message_info"))
+        group = self._as_mapping(info.get("group_info"))
+        user = self._as_mapping(info.get("user_info"))
+        # 普通记忆仍沿用原作用域的字符串转换。画像仅使用未被改写的宿主标识。
+        verified_group = (
+            valid_profile_id(group.get("group_id"), _engram_client.PROFILE_GROUP_MAX_CHARS)
+            and valid_profile_id(data.get("platform"), 64)
+            and valid_profile_id(data.get("account_id"), 512)
+        )
         message = SpoolMessage(
             role=default_role,
             name=self._sender_name(data),
@@ -292,6 +301,13 @@ class EngramMemoryPlugin(MaiBotPlugin):
             user_id=self._sender_id(data),
             group_id=self._group_id(data),
             private="group_info" in info and info["group_info"] is None,
+            verified_group=verified_group,
+            group_author=(
+                verified_group and default_role == "user" and not data.get("is_notify") and not data.get("is_bot")
+                and not user.get("is_bot") and user.get("user_id") != data.get("account_id")
+                and valid_profile_id(user.get("user_id"), 512)
+                and valid_profile_id(data.get("message_id"), 256)
+            ),
         )
         self._spool.append(stream_id, message)
         if not self._write_enabled():
@@ -315,46 +331,84 @@ class EngramMemoryPlugin(MaiBotPlugin):
         所以这里回传完整 kwargs；没有可注入内容时返回 ``None``，请求按原样发出。
         """
 
+        return await self._inject(kwargs, group_reply=False)
+
+    @HookHandler(
+        "maisaka.replyer.before_model_request",
+        name="engram_inject_group_profile",
+        description="为明确的群聊回复目标注入已授权的画像参考",
+        mode=HookMode.BLOCKING,
+        order=HookOrder.LATE,
+    )
+    async def inject_group_profile(self, **kwargs: Any) -> Optional[Dict[str, Any]]:
+        """规划器尚未选定回复对象。只有回复器给出的原始消息 ID 能确认目标。"""
+
+        return await self._inject(kwargs, group_reply=True)
+
+    async def _inject(self, kwargs: Dict[str, Any], *, group_reply: bool) -> Optional[Dict[str, Any]]:
         if self._client is None or not self._plugin_enabled() or not self._recall_enabled():
             return None
         stream_id = self._text(kwargs.get("session_id"), "")
         items = kwargs.get("items")
         if not stream_id or not isinstance(items, list):
             return None
-        blocks = await self._recall_blocks(stream_id)
+        reply_id = kwargs.get("reply_message_id") if group_reply else None
+        if group_reply and (not isinstance(reply_id, str) or not reply_id):
+            return None
+        blocks = await self._recall_blocks(stream_id, reply_id)
         if not blocks:
             return None
         kwargs["items"] = list(items) + [self._system_item(block) for block in blocks]
         self._log("debug", f"注入记忆成功：stream={stream_id}")
         return {"action": "continue", "modified_kwargs": kwargs}
 
-    async def _recall_blocks(self, stream_id: str) -> List[str]:
+    async def _recall_blocks(self, stream_id: str, reply_id: Optional[str] = None) -> List[str]:
         """画像独立于命中条数和记忆分数阈值。"""
 
         if self._spool is None or self._client is None:
             return []
-        query_limit = max(1, int(self._number(self.config.recall.query_messages, 3)))
-        lines = self._spool.recent_lines(stream_id, query_limit)
-        if not lines:
+        recent = self._spool.recent_messages(stream_id)
+        if not recent:
             return []
-        scope = self._scope_for_stream(stream_id)
+        scope = self._scope_for_stream(stream_id, recent)
+        group = ""
+        if reply_id is not None:
+            group = self._profile_group(recent)
+            latest = recent[-1]
+            if (not group or not scope.group_actor(group) or not latest.group_author
+                    or latest.role != "user" or latest.message_id != reply_id
+                    or sum(item.message_id == reply_id for item in recent) != 1):
+                return []
+            # 普通记忆已在规划阶段召回。这里只提交目标原文，忽略附带的记忆命中。
+            query, limit = latest.text, 1
+        else:
+            query_limit = max(1, int(self._number(self.config.recall.query_messages, 3)))
+            query = "\n".join(self._spool.recent_lines(stream_id, query_limit))
+            limit = max(1, int(self._number(self.config.recall.limit, 4)))
+        if not query:
+            return []
         client = self._client
         min_score = self._number(self.config.recall.min_score, 0.0)
         try:
             result = await client.search_result(
                 scope,
-                "\n".join(lines),
-                limit=max(1, int(self._number(self.config.recall.limit, 4))),
-                include_profile=True,
+                query,
+                limit=limit,
+                include_profile=scope.private or bool(group),
+                profile_group=group,
             )
         except EngramError as exc:
             self._log("warning", f"召回失败：{exc}")
             return []
         if client is not self._client or scope != self._scope_for_stream(stream_id):
             return []
+        if group and self._spool.latest(stream_id) is not recent[-1]:
+            return []  # 即使同一个人再次发言，等待期间的目标消息也已改变。
         blocks = []
-        if result.profile_prompt:
+        if result.profile_prompt and (scope.private or group):
             blocks.append(f"{PROFILE_HEADER}\n{json.dumps(result.profile_prompt, ensure_ascii=False)}")
+        if group:
+            return blocks
         selected = [hit for hit in result.hits if hit.content and hit.score >= min_score]
         if selected:
             body = "\n".join(f"{index}. {hit.content}" for index, hit in enumerate(selected, start=1))
@@ -390,6 +444,7 @@ class EngramMemoryPlugin(MaiBotPlugin):
             self._spool.commit(stream_id, len(window))
             return
         scope = self._scope_for_stream(stream_id, window)
+        group = self._profile_group(window)
         batch_id = self._batch_id(stream_id, window)
         try:
             result = await self._client.remember(
@@ -398,6 +453,8 @@ class EngramMemoryPlugin(MaiBotPlugin):
                 summary=summary,
                 messages=[{"id": item.message_id, "role": item.role, "content": item.text} for item in window],
                 mem_type=self._text(self.config.write.mem_type, "episodic"),
+                profile_group=group,
+                author_accounts={item.message_id: item.user_id for item in window if item.group_author} if group else None,
             )
         except EngramError as exc:
             self._last_write_error = str(exc)
@@ -519,8 +576,20 @@ class EngramMemoryPlugin(MaiBotPlugin):
 
     # ---- 作用域与工具函数 ----
 
+    @staticmethod
+    def _profile_group(window: Sequence[SpoolMessage]) -> str:
+        """只用同平台、同接收账号、同群的宿主元数据；会话 ID 和昵称不参与推断。"""
+
+        last = window[-1]
+        if (last.platform and ":" not in last.platform and last.account_id and last.group_id and all(
+            item.verified_group and not item.private and item.group_id == last.group_id and item.platform == last.platform
+            and item.account_id == last.account_id for item in window
+        )):
+            return last.group_id
+        return ""
+
     def _scope_for_stream(self, stream_id: str, window: Optional[Sequence[SpoolMessage]] = None) -> EngramScope:
-        """只有同一平台、接收账号、单一用户的明确私聊才关联人物。
+        """只有同一平台、接收账号、单一用户的明确私聊才设置整批 actor。
 
         写回检查整个窗口，检索检查近期上下文。机器人回复不能代替私聊发言人。
         群聊、旧缓存和身份不明的窗口保持原来的记忆作用域。

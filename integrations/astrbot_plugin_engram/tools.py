@@ -21,6 +21,12 @@ SEARCH_FILTERS = {
 MEM_TYPES = ("episodic", "planned", "factual", "relational", "preference")
 
 
+def tool_result(result: dict) -> str:
+    # Only automatic recall may put a profile in the model's context.
+    result.pop("profile_prompt", None)
+    return json.dumps(result, ensure_ascii=False)
+
+
 def remember_parameters():
     return {
         "type": "object",
@@ -68,7 +74,7 @@ class MemorySearch(FunctionTool):
                      **({"matched_terms": hit["matched_terms"]} if "matched_terms" in hit else {})}
                     for hit in result["hits"]
                 ]
-            return json.dumps(result, ensure_ascii=False)
+            return tool_result(result)
         except Exception:
             return '{"error":"Engram memory search is currently unavailable."}'
 
@@ -94,7 +100,7 @@ class Remember(FunctionTool):
         if when_to_read:
             payload["when_to_read"] = when_to_read
         try:
-            return json.dumps(await self.plugin.post("memorize", payload), ensure_ascii=False)
+            return tool_result(await self.plugin.post("memorize", payload))
         except Exception:
             return '{"error":"Engram memory write is currently unavailable."}'
 
@@ -125,8 +131,7 @@ class ContextSearch(FunctionTool):
                 **({"strict": True} if strict is True else {}),
                 **({"as_of": as_of} if as_of is not None else {}),
             })
-            result.pop("profile_prompt", None)
-            return json.dumps(result, ensure_ascii=False)
+            return tool_result(result)
         except Exception:
             return '{"error":"Engram context search is currently unavailable."}'
 
@@ -165,7 +170,7 @@ class SourceSearch(FunctionTool):
                 return '{"error":"Invalid Engram memory ID."}'
             payload["id"] = memory_id
         try:
-            return json.dumps(await self.plugin.post("search_sources", payload), ensure_ascii=False)
+            return tool_result(await self.plugin.post("search_sources", payload))
         except Exception:
             return '{"error":"Engram source search is currently unavailable."}'
 
@@ -189,7 +194,7 @@ class MemoryGet(FunctionTool):
         try:
             result = await self.plugin.post("get", {**state["access"], "id": memory_id,
                                                    **({"as_of": as_of} if as_of is not None else {})})
-            return json.dumps(result, ensure_ascii=False)
+            return tool_result(result)
         except Exception:
             return '{"error":"Engram summary is unavailable."}'
 
@@ -232,6 +237,6 @@ class MemoryEvidence(FunctionTool):
                 return '{"error":"Invalid evidence source reference."}'
             payload["source_seq"] = source_seq
         try:
-            return json.dumps(await self.plugin.post("evidence", payload), ensure_ascii=False)
+            return tool_result(await self.plugin.post("evidence", payload))
         except Exception:
             return '{"error":"Engram evidence is currently unavailable."}'

@@ -649,6 +649,21 @@ pub struct ProfileSettings {
     pub auto_mcp: bool,
     pub inject_clients: bool,
     pub inject_mcp: bool,
+    pub learn_private: bool,
+    pub learn_group: bool,
+    pub inject_private: bool,
+    pub inject_group: bool,
+    pub scene_rules: Vec<ProfileSceneRule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileSceneRule {
+    pub conversation: String,
+    #[serde(default)]
+    pub adapter: String,
+    pub learn: Option<bool>,
+    pub inject: Option<bool>,
 }
 
 impl Default for ProfileSettings {
@@ -664,11 +679,37 @@ impl Default for ProfileSettings {
             auto_mcp: false,
             inject_clients: true,
             inject_mcp: true,
+            learn_private: true,
+            learn_group: false,
+            inject_private: true,
+            inject_group: false,
+            scene_rules: Vec::new(),
         }
     }
 }
 
 impl ProfileSettings {
+    /// Resolve each permission independently. An adapter-specific decision wins
+    /// over a conversation-wide one regardless of configuration order.
+    pub(crate) fn scene(&self, adapter: &str, conversation: &str, group: bool) -> (bool, bool) {
+        let (mut learn, mut inject) = if group || conversation.starts_with("group:") {
+            (self.learn_group, self.inject_group)
+        } else {
+            (self.learn_private, self.inject_private)
+        };
+        for key in ["", adapter] {
+            if let Some(rule) = self
+                .scene_rules
+                .iter()
+                .find(|r| r.conversation == conversation && r.adapter == key)
+            {
+                learn = rule.learn.unwrap_or(learn);
+                inject = rule.inject.unwrap_or(inject);
+            }
+        }
+        (learn, inject)
+    }
+
     fn validate(&self) -> Result<(), String> {
         check(self.min_messages, 3..=12, "profiles.min_messages")?;
         check(self.interval_seconds, 5..=3600, "profiles.interval_seconds")?;
@@ -681,7 +722,52 @@ impl ProfileSettings {
         {
             return Err("profiles.auto_clients 不能包含空名称或重复名称".into());
         }
+        let mut scenes = HashSet::new();
+        for rule in &self.scene_rules {
+            if matches!(rule.conversation.as_str(), "" | "private:" | "group:")
+                || [&rule.adapter, &rule.conversation].iter().any(|value| {
+                    value.trim() != value.as_str()
+                        || value.chars().count() > 512
+                        || value.contains('*')
+                        || value.chars().any(char::is_control)
+                })
+                || (rule.learn.is_none() && rule.inject.is_none())
+                || !scenes.insert((&rule.adapter, &rule.conversation))
+            {
+                return Err("profiles.scene_rules 请填写唯一的会话与适配器组合，至少指定一项开关，不支持通配符。".into());
+            }
+        }
         Ok(())
+    }
+}
+
+#[test]
+fn profile_scene_inheritance_is_per_action_and_order_independent() {
+    use serde_json::json;
+    let specific = json!({"adapter":"demo","conversation":"group:1","learn":false});
+    let shared = json!({"conversation":"group:1","learn":true,"inject":true});
+    let mut profiles: ProfileSettings = serde_json::from_value(json!({
+        "scene_rules":[specific, shared, {"conversation":"private:2","inject":false}]
+    }))
+    .unwrap();
+    for _ in 0..2 {
+        assert!(profiles.validate().is_ok());
+        assert_eq!(profiles.scene("demo", "group:1", true), (false, true));
+        assert_eq!(profiles.scene("other", "group:1", true), (true, true));
+        assert_eq!(profiles.scene("demo", "group:2", false), (false, false));
+        assert_eq!(profiles.scene("demo", "opaque", true), (false, false));
+        assert_eq!(profiles.scene("demo", "private:2", false), (true, false));
+        profiles.scene_rules.reverse();
+    }
+    for rules in [
+        json!([shared, shared]),
+        json!([{"conversation":"group:","learn":true}]),
+        json!([{"conversation":"group:*","inject":true}]),
+        json!([{"conversation":"private:1"}]),
+        json!([{"conversation":"group:1","adapter":" demo","learn":true}]),
+    ] {
+        profiles.scene_rules = serde_json::from_value(rules).unwrap();
+        assert!(profiles.validate().is_err());
     }
 }
 

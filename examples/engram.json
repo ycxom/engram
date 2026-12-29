@@ -39,7 +39,12 @@
       "auto_clients": [],
       "auto_mcp": false,
       "inject_clients": true,
-      "inject_mcp": true
+      "inject_mcp": true,
+      "learn_private": true,
+      "learn_group": false,
+      "inject_private": true,
+      "inject_group": false,
+      "scene_rules": []
     },
     "search": {
       "weight_relevance": 0.5,

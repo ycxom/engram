@@ -44,9 +44,10 @@ impl Progress {
         let (low, high) = namespace_bounds(base)?;
         let mut stmt = store.db.prepare_cached(
             "SELECT provider,account FROM actors WHERE namespace>CAST(?1 AS TEXT)
-             AND namespace<CAST(?2 AS TEXT)",
+             AND namespace<CAST(?2 AS TEXT)
+             UNION ALL SELECT DISTINCT provider,account FROM profile_authors WHERE base=?3",
         )?;
-        let mut rows = stmt.query(params![low, high])?;
+        let mut rows = stmt.query(params![low, high, base])?;
         while let Some(row) = rows.next()? {
             let account = Account {
                 provider: row.get(0)?,

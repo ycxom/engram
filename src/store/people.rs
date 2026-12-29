@@ -173,6 +173,35 @@ impl Store {
                 r.get::<_, bool>(8)?,
             ));
         }
+        // Group speakers need a revocable endpoint, not ownership of a shared
+        // summary or an implicit link to another person in that conversation.
+        let mut authors = self.db.prepare(&format!(
+            "SELECT DISTINCT p.provider,p.account,b.profile_adapter,p.scene FROM profile_authors p
+             JOIN astrbot_sources s ON s.seq=p.seq
+             JOIN astrbot_batches b ON b.namespace=s.namespace AND b.batch_id=s.batch_id
+             JOIN memories m ON m.id=b.memory_id AND m.namespace=b.namespace
+             WHERE p.base=?1 AND p.revision=m.revision AND {active}"
+        ))?;
+        let mut rows = authors.query([base])?;
+        let mut speakers = Vec::new();
+        while let Some(r) = rows.next()? {
+            let a = Account {
+                provider: r.get(0)?,
+                account: r.get(1)?,
+            };
+            let key = account_id(base, &a.provider, &a.account);
+            graph.entry(key.clone()).or_default();
+            if display {
+                let label = format!("{} / {}", a.provider, a.account);
+                labels.entry(key.clone()).or_insert_with(|| label.clone());
+                speakers.push((
+                    key,
+                    a,
+                    label,
+                    format!("{} · {}", r.get_ref(2)?.as_str()?, r.get_ref(3)?.as_str()?),
+                ));
+            }
+        }
         let mut groups = HashMap::<&str, String>::new();
         for b in &self.settings.social.bindings {
             let key = binding_id(base, b);
@@ -204,6 +233,12 @@ impl Store {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let roots = components(graph, &links);
         let mut people = BTreeMap::<String, Person>::new();
+        for (key, a, label, scene) in speakers {
+            let p = people.entry(roots[&key].clone()).or_default();
+            p.name(&label, 0);
+            p.accounts.insert(a);
+            p.scopes.insert(scene);
+        }
         for (key, node, ns, label, account, alias, actor, fixed) in nodes {
             let p = people.entry(roots[&key].clone()).or_default();
             p.nodes.push(node);

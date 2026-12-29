@@ -25,6 +25,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/v18.sql"),
     include_str!("migrations/v19.sql"),
     include_str!("migrations/v20.sql"),
+    include_str!("migrations/v21.sql"),
 ];
 pub(crate) const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
 
@@ -93,6 +94,53 @@ fn apply(db: &Connection, from: u32, target: u32) -> Result<()> {
 }
 
 #[test]
+fn v20_upgrade_keeps_original_adapters_without_guessing_speakers() -> Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    reference_schema(&db, 20)?;
+    let ns = "\0astrbot:[\"base\",\"bot:99\",\"group:42\",\"p\",\"user\"]";
+    db.execute(
+        "INSERT INTO memories(id,namespace,kind,content,normalized,terms,importance)
+        VALUES(7,?1,'summary','test','test','test',0.5)",
+        [ns],
+    )?;
+    let personal = serde_json::json!([
+        "client", ns, "actual", "group:42", "p", "user", "bot:99", null, "demo", "user"
+    ]);
+    let room = serde_json::json!([
+        "room", "client", "base", "shared", "bot:99", "group:42", "p"
+    ]);
+    db.execute(
+        "INSERT INTO astrbot_batches(namespace,batch_id,memory_id,origin)
+        VALUES(?1,'one',7,?2),(?1,'many',7,?3),(?1,'old',7,NULL)",
+        params![ns, personal.to_string(), room.to_string()],
+    )?;
+    initialize(&mut db)?;
+    let batches = db
+        .prepare(
+            "SELECT batch_id,profile_adapter,multi_author FROM astrbot_batches ORDER BY batch_id",
+        )?
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, bool>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    assert_eq!(
+        batches,
+        [
+            ("many".into(), Some("shared".into()), true),
+            ("old".into(), None, false),
+            ("one".into(), Some("actual".into()), false),
+        ]
+    );
+    assert!(!db.prepare("SELECT 1 FROM profile_authors")?.exists([])?);
+    assert!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?);
+    Ok(())
+}
+
+#[test]
 fn v19_upgrade_does_not_assign_authorship_or_manufacture_trends() -> Result<()> {
     let mut db = Connection::open_in_memory()?;
     reference_schema(&db, 19)?;
@@ -148,7 +196,8 @@ fn v16_upgrade_keeps_profiles_and_sources_without_guessing_event_metadata() -> R
             "SELECT 1 FROM astrbot_source_fts f JOIN astrbot_sources s ON s.seq=f.rowid
          JOIN astrbot_batches b USING(namespace,batch_id) JOIN memories m ON m.id=b.memory_id
          WHERE astrbot_source_fts MATCH 'green' AND s.seq=91 AND s.content='green tea'
-           AND s.actor_node_id IS NULL AND s.occurred_at IS NULL AND m.id=42 AND m.revision=3",
+            AND s.actor_node_id IS NULL AND s.occurred_at IS NULL AND m.id=42 AND m.revision=3
+            AND b.profile_adapter IS NULL AND b.multi_author=0 AND NOT EXISTS(SELECT 1 FROM profile_authors)",
         )?
         .exists([])?
     );

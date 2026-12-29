@@ -18,6 +18,7 @@ import asyncio
 import json
 import urllib.error
 import urllib.request
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
@@ -31,6 +32,7 @@ DESCRIBE_IMAGE_PATH = "/engram/describe-image"
 HEALTH_PATH = "/health"
 QUERY_MAX_CHARS = 1024
 PROFILE_MAX_CHARS = 900
+PROFILE_GROUP_MAX_CHARS = 506  # 服务端场景键还会加上 group: 前缀。
 #: `/engram/recent` 的条数上限，与 Engram `limits.list_limit` 默认值一致。
 RECENT_MAX_LIMIT = 50
 #: conversation / persona / sender 缺省时的保留身份，平台账号不会以 `~` 开头。
@@ -39,6 +41,13 @@ UNSPECIFIED = "~any"
 
 class EngramError(RuntimeError):
     """Engram 返回非 2xx、无法解析的响应，或连接失败。"""
+
+
+def valid_profile_id(value: object, limit: int) -> bool:
+    return (
+        isinstance(value, str) and 0 < len(value) <= limit and value != UNSPECIFIED
+        and value == value.strip() and value.isprintable()
+    )
 
 
 @dataclass(frozen=True)
@@ -62,6 +71,24 @@ class EngramScope:
                 or not self.sender_account.isprintable() or self.bot == self.sender_account):
             return {}
         return {"provider": provider, "account": account}
+
+    def group_provider(self, group: str) -> str:
+        """只接受与 MaiBot 现有群作用域和接收账号一致的真实群号。"""
+
+        provider, _, bot = self.bot.partition(":")
+        if (self.private or not valid_profile_id(group, PROFILE_GROUP_MAX_CHARS) or group != self.persona
+                or not valid_profile_id(provider, 64) or not valid_profile_id(bot, 512)
+                or not self.conversation or self.conversation.startswith("private:")
+                or (self.conversation.startswith("group:") and self.conversation != f"group:{group}")):
+            return ""
+        return provider
+
+    def group_actor(self, group: str) -> Dict[str, str]:
+        provider = self.group_provider(group)
+        if (not provider or not valid_profile_id(self.sender, 512) or self.bot == self.sender_account
+                or self.sender_account != f"{provider}:{self.sender}"):
+            return {}
+        return {"provider": provider, "account": self.sender}
 
     def to_payload(self) -> Dict[str, Any]:
         """Engram 要求 adapter/conversation/persona/sender 四项都非空。
@@ -174,6 +201,7 @@ class EngramClient:
         limit: int = 4,
         channel: bool = False,
         include_profile: bool = False,
+        profile_group: str = "",
     ) -> SearchResult:
         """把画像与本次检索结果一起返回，避免并发会话复用上次响应。"""
 
@@ -181,11 +209,13 @@ class EngramClient:
         if not clean_query:
             return SearchResult([])
         self._search_calls += 1
-        actor = scope.private_actor() if include_profile and not channel else {}
+        actor = scope.private_actor() if include_profile and not channel and not profile_group else {}
+        group_actor = scope.group_actor(profile_group) if include_profile and profile_group else {}
         payload = {
             "scope": scope.to_payload(),
             "channel": bool(channel),
             **({"actor": actor} if actor else {}),
+            **({"profile_group": profile_group, "profile_actor": group_actor} if group_actor else {}),
             "query": clean_query[-QUERY_MAX_CHARS:],
             "limit": max(1, int(limit)),
         }
@@ -198,7 +228,7 @@ class EngramClient:
         if not isinstance(data, dict):
             raise EngramError(f"{SEARCH_PATH} 返回的 JSON 不是对象")
         raw = data.get("profile_prompt")
-        profile = raw.strip()[:PROFILE_MAX_CHARS] if actor and isinstance(raw, str) else ""
+        profile = raw.strip()[:PROFILE_MAX_CHARS] if (actor or group_actor) and isinstance(raw, str) else ""
         return SearchResult(_hits_from_search(data), profile.encode("utf-8", "replace").decode("utf-8"))
 
     async def remember(
@@ -210,6 +240,8 @@ class EngramClient:
         messages: Sequence[Mapping[str, str]],
         channel: bool = False,
         mem_type: str = "episodic",
+        profile_group: str = "",
+        author_accounts: Optional[Mapping[str, str]] = None,
     ) -> RememberResult:
         """把一段消息窗口连同摘要写入 Engram，``batch_id`` 保证重放幂等。"""
 
@@ -224,9 +256,23 @@ class EngramClient:
             "summary": clean_summary,
             "messages": [dict(item) for item in messages],
         }
-        if not channel and any(item.get("role") == "user" for item in messages):
-            if actor := scope.private_actor():
-                payload["actor"] = actor
+        if provider := scope.group_provider(profile_group):
+            # 同一个 ID 若被多条原文占用，就无法确定对应的作者。
+            ids = Counter(item.get("id", "") for item in messages)
+            accounts = author_accounts or {}
+            authors = {}
+            for item in messages:
+                mid = item.get("id", "")
+                if item.get("role") != "user" or ids[mid] != 1 or not valid_profile_id(mid, 256):
+                    continue
+                account = accounts.get(mid, "")
+                if valid_profile_id(account, 512) and f"{provider}:{account}" != scope.bot:
+                    authors[mid] = {"provider": provider, "account": account}
+            payload["profile_group"] = profile_group
+            payload["profile_authors"] = authors
+        elif (not profile_group and not channel and (actor := scope.private_actor())
+              and any(item.get("role") == "user" for item in messages)):
+            payload["actor"] = actor
         if mem_type:
             payload["mem_type"] = mem_type
         try:

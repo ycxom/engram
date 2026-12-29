@@ -364,7 +364,7 @@ def run(args):
     with closing(connection(args.db, args.apply)) as db, db:
         db.execute("BEGIN IMMEDIATE" if args.apply else "BEGIN")
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        require(not args.apply or 10 <= version <= 20, "--apply requires an Engram v10–v20 database")
+        require(not args.apply or 10 <= version <= 21, "--apply requires an Engram v10–v21 database")
         memories = targets(db, args.namespace, time.time())
         if not args.from_package:
             package, counts = build(args.backup_root, args.namespace, memories, time.time())

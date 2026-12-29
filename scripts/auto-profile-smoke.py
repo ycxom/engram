@@ -153,6 +153,105 @@ def check(binary):
                     time.sleep(.05)
             raise TimeoutError('Engram did not become ready')
 
+        def scene_checks():
+            from concurrent.futures import ThreadPoolExecutor
+
+            request('/login', login)
+            path = '/api/people/profile/learning'
+            room = dict(adapter='demo', bot='demo:bot', conversation='opaque-room',
+                        persona='demo', sender='existing', sender_account='demo:existing')
+            messages, authors = [], {}
+            # A shared window includes two speakers, a bot reply and an unknown sender.
+            for account, texts in SAMPLES.items():
+                for i, content in enumerate(texts):
+                    if account == 'existing' and i == 0:
+                        continue  # supplied by a separate single-sender group below
+                    key = account + str(i)
+                    messages.append(dict(id=key, role='user', content=content))
+                    authors[key] = who(account)['actor']
+            messages.extend([dict(id='unknown', role='user', content='没有身份'),
+                             dict(id='reply', role='assistant', content='助手的回答')])
+            body = dict(scope=room, channel=True, batch_id='mixed', summary='群里讨论了回答方式',
+                        profile_group='42', profile_authors=authors, messages=messages)
+            for invalid in [dict(profile_authors={'reply': authors['new0']}),
+                            dict(profile_authors={'missing': authors['new0']}),
+                            dict(profile_authors={'new0': dict(provider='demo', account='bot')}),
+                            dict(profile_group=None), dict(actor=authors['new0']),
+                            dict(scope=dict(room, conversation='group:777'))]:
+                request('/engram/remember', {**body, **invalid}, token=allowed, expected=400)
+            # Disabled group learning preserves ordinary memories and cannot be bypassed by retries.
+            before = dict(body, batch_id='before', messages=[dict(m, content='旧的未授权消息') for m in messages])
+            request('/engram/remember', before, token=allowed)
+            assert not request('/api/people')['people']
+            rules = [dict(conversation='group:42', learn=True, inject=True),
+                     dict(conversation='group:42', adapter='demo', inject=False),
+                     dict(conversation='group:43', adapter='demo', learn=True)]
+            configure(learn_private=False, scene_rules=rules)
+            request('/engram/remember', before, token=allowed)
+            assert not request('/api/people')['people']
+            # A bot account replaces the adapter in storage, but not in policy matching.
+            request('/engram/remember', dict(scope=dict(room, conversation='group:43'),
+                    actor=who('existing')['actor'], batch_id='one', summary='单人群窗口',
+                    messages=[dict(id='one', role='user', content=SAMPLES['existing'][0])]), token=allowed)
+            remember('existing', 'private', ['禁用私聊采样'])
+            request('/engram/remember', body, token=allowed)
+            assert request(path)['progress']['pending'] == 2
+            for account in ('existing', 'new'):
+                request(path, method='POST', expected=202)
+                learned(account)
+            assert model.calls == ['existing', 'new']
+            assert request(path)['progress']['learned'] == 2
+            print('PASS mixed speaker attribution, group-only automatic profiles, disabled history and bot alias')
+
+            def check_room(account, expected, *, adapter='demo', token=allowed, speaker=None, group='42'):
+                scope = dict(room, adapter=adapter, sender=account, sender_account='demo:' + account)
+                query = dict(scope=scope, channel=True, profile_group=group, query='unmatched',
+                             profile_actor=who(speaker or account)['actor'])
+                for route in ['search', 'recall']:
+                    response = request('/engram/' + route, query, token=token)
+                    assert response.get('profile_prompt') == expected, (route, response)
+
+            first, target = current('existing')
+            second = current('new')[0]
+            check_room('existing', None)
+            check_room('existing', first['prompt'], adapter='second')
+            check_room('new', second['prompt'], adapter='second')
+            check_room('new', None, adapter='second', speaker='existing')
+            check_room('new', None, adapter='second', token=denied)
+            check_room('new', None, group='44')
+            grants('existing', target, first['prompt'], first['prompt'])
+            configure(inject_private=False, inject_group=True)
+            grants('existing', target, None, first['prompt'])
+            check_room('new', None)
+            check_room('new', second['prompt'], group='44')
+            configure(inject_clients=False)
+            check_room('new', None, group='44')
+            configure(inject_clients=True, inject_private=True, scene_rules=rules[:1])
+            grants('existing', target, None, None)
+            check_room('new', second['prompt'])
+            print('PASS global and per-adapter overrides, per-sender search and recall, token and MCP boundaries')
+
+            model.release.clear()
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                draft = pool.submit(request, '/api/people/profile/draft', current('new')[1], expected=400)
+                try:
+                    deadline = time.monotonic() + 4
+                    while len(model.calls) < 3:
+                        assert not model.error and time.monotonic() < deadline, model.error
+                        time.sleep(.025)
+                    configure(scene_rules=[])
+                finally:
+                    model.release.set()
+                draft.result()
+            check_room('new', None)
+            configure(learn_group=True)
+            check_room('new', second['prompt'])
+            request('/engram/forget_batch', dict(scope=room, channel=True, batch_id='mixed'), token=allowed)
+            check_room('new', None)
+            grants('existing', target, None, None)
+            assert request(path)['progress']['learned'] == 0
+            print('PASS in-flight draft revocation, live evidence checks and withdrawal of shared sources')
+
         def dashboard_checks():
             path = '/api/people/profile/learning'
 
@@ -283,6 +382,17 @@ def check(binary):
             process = subprocess.Popen([binary, '--config', config], cwd=folder)
             wait_ready()
             dashboard_checks()
+
+            process.terminate()
+            process.wait(timeout=10)
+            admin.pop('Cookie')
+            model.calls.clear()
+            model.fail = False
+            config.write_text(json.dumps(dict(db='scenes.db', namespace='demo', transport='http',
+                                              http=http, settings=dict(rerank=rerank, profiles=profiles))))
+            process = subprocess.Popen([binary, '--config', config], cwd=folder)
+            wait_ready()
+            scene_checks()
         finally:
             model.release.set()
             process.terminate()

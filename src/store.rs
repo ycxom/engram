@@ -40,6 +40,13 @@ pub use temporal::{Date, InvalidValidity, Validity, active_on, planned_expired, 
 use crate::embedding::EmbeddingProvider;
 use crate::rerank::RerankProvider;
 
+#[derive(Default)]
+pub(crate) struct ProfileArchive<'a> {
+    pub adapter: Option<&'a str>,
+    pub multi_author: bool,
+    pub authors: Option<(&'a str, &'a HashMap<String, actors::Actor>)>,
+}
+
 #[cfg(test)]
 use crate::database::SCHEMA_VERSION;
 
@@ -762,6 +769,7 @@ impl Store {
             mem_type,
             actor,
             None,
+            ProfileArchive::default(),
         )
     }
 
@@ -777,6 +785,7 @@ impl Store {
         mem_type: MemType,
         actor: Option<&actors::Actor>,
         origin: Option<&str>,
+        profiles: ProfileArchive<'_>,
     ) -> Result<(i64, bool, MemType)> {
         let transaction = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         if let Some(actor) = actor {
@@ -819,8 +828,9 @@ impl Store {
             .map(|a| actors::attach(&transaction, namespace, &memory, a))
             .transpose()?;
         transaction.execute(
-            "INSERT INTO astrbot_batches(namespace,batch_id,memory_id,origin) VALUES (?1,?2,?3,?4)",
-            params![namespace, batch_id, memory.id, origin],
+            "INSERT INTO astrbot_batches(namespace,batch_id,memory_id,origin,profile_adapter,multi_author)
+             VALUES (?1,?2,?3,?4,?5,?6)",
+            params![namespace, batch_id, memory.id, origin, profiles.adapter, profiles.multi_author],
         )?;
         {
             let mut insert = transaction.prepare(
@@ -839,10 +849,30 @@ impl Store {
                     message.occurred_at,
                     actor_node
                 ])?;
-                index.execute(params![
-                    transaction.last_insert_rowid(),
-                    context_index(Some(&message.content))
-                ])?;
+                let seq = transaction.last_insert_rowid();
+                if let Some((scene, authors)) = profiles.authors
+                    && let Some(author) = authors.get(&message.id)
+                    && self
+                        .settings
+                        .accounts
+                        .group_of(&format!("{}:{}", author.provider, author.account))
+                        .is_none()
+                {
+                    transaction
+                        .prepare_cached(
+                            "INSERT INTO profile_authors(seq,base,provider,account,scene,revision)
+                         VALUES(?1,?2,?3,?4,?5,?6)",
+                        )?
+                        .execute(params![
+                            seq,
+                            self.namespace(),
+                            author.provider,
+                            author.account,
+                            scene,
+                            memory.revision
+                        ])?;
+                }
+                index.execute(params![seq, context_index(Some(&message.content))])?;
             }
         }
         transaction.commit()?;

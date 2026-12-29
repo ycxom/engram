@@ -10,6 +10,7 @@ use rusqlite::OptionalExtension;
 pub(crate) struct Discovery {
     binding: usize,
     last_namespace: Option<String>,
+    group_cursor: Option<(String, String)>,
 }
 
 impl Discovery {
@@ -31,6 +32,10 @@ impl Discovery {
             "SELECT namespace,provider,account FROM actors WHERE namespace>CAST(?1 AS TEXT)
              AND namespace<CAST(?2 AS TEXT) ORDER BY namespace LIMIT 1",
         )?;
+        let mut speaker = store.db.prepare_cached(
+            "SELECT provider,account FROM profile_authors WHERE base=?1 AND (provider,account)>(?2,?3)
+             ORDER BY provider,account LIMIT 1",
+        )?;
         let mut known = store.db.prepare_cached(
             "SELECT 1 FROM person_profiles WHERE base=?1 AND target_id=?2 UNION ALL
              SELECT 1 FROM person_profile_exclusions WHERE base=?1 AND target_id=?2",
@@ -47,22 +52,42 @@ impl Discovery {
                         .last_namespace
                         .as_ref()
                         .map_or(low.as_slice(), |s| s.as_bytes());
-                    let Some((ns, a)) = actor
-                        .query_row(params![after, high], |r| {
-                            Ok((
-                                r.get::<_, String>(0)?,
-                                Account {
-                                    provider: r.get(1)?,
-                                    account: r.get(2)?,
-                                },
-                            ))
-                        })
-                        .optional()?
-                    else {
-                        *self = Self::default();
-                        break;
+                    let next = if self.group_cursor.is_some() {
+                        None
+                    } else {
+                        actor
+                            .query_row(params![after, high], |r| {
+                                Ok((
+                                    r.get::<_, String>(0)?,
+                                    Account {
+                                        provider: r.get(1)?,
+                                        account: r.get(2)?,
+                                    },
+                                ))
+                            })
+                            .optional()?
                     };
-                    self.last_namespace = Some(ns);
+                    let a = if let Some((ns, a)) = next {
+                        self.last_namespace = Some(ns);
+                        a
+                    } else {
+                        let (provider, account) =
+                            self.group_cursor.get_or_insert_with(Default::default);
+                        let Some(a) = speaker
+                            .query_row(params![base, &*provider, &*account], |r| {
+                                Ok(Account {
+                                    provider: r.get(0)?,
+                                    account: r.get(1)?,
+                                })
+                            })
+                            .optional()?
+                        else {
+                            *self = Self::default();
+                            break;
+                        };
+                        self.group_cursor = Some((a.provider.clone(), a.account.clone()));
+                        a
+                    };
                     (
                         account_id(base, &a.provider, &a.account),
                         format!("{} / {}", a.provider, a.account),

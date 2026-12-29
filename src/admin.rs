@@ -968,6 +968,7 @@ async fn draft_profile(
         Arc::ptr_eq(&settings, &state.service.settings()),
         "设置已更新，请重新草拟。",
     )?;
+    let snapshot = settings.clone();
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         crate::rerank::profile_draft(&settings.rerank, &samples)
@@ -975,6 +976,10 @@ async fn draft_profile(
     .await
     .map_err(|_| ApiError::Static(StatusCode::INTERNAL_SERVER_ERROR, "生成画像失败。"))?
     .map_err(|message| ApiError::Static(StatusCode::BAD_GATEWAY, message))?;
+    require(
+        Arc::ptr_eq(&snapshot, &state.service.settings()),
+        "设置已更新，请重新草拟。",
+    )?;
     Ok(Json(
         json!({"personality":result.0,"tone":result.1,"count":count}),
     ))

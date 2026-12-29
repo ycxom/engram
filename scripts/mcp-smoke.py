@@ -1028,9 +1028,12 @@ async def exercise_social(client, base, admin_login, adapter_token, mcp_token):
                    {"from": "speaker", "to": "desktop", "report": True, "quotes": True},
                    {"from": "speaker", "to": "audience", "gossip": True}]}
 
-    async def save(social, status=200):
+    async def save(social, status=200, *, profiles=None):
+        settings = {**cfg['settings'], 'social': social}
+        if profiles is not None:
+            settings['profiles'] = profiles
         result = await client.put(base + "/api/config", headers=ui, json={
-            **cfg, "settings": {**cfg.get("settings", {}), "social": social},
+            **cfg, "settings": settings,
             "http": {**cfg["http"], "adapter_tokens": tokens}})
         assert result.status_code == status, (result.status_code, result.text)
 
@@ -1139,6 +1142,11 @@ async def exercise_social(client, base, admin_login, adapter_token, mcp_token):
     saved = next(t['profile'] for p in await directory() for t in p['profile_targets'] if t['id'] == target_id)
     assert saved['learning'] is False and saved['learned_count'] == 0
     assert (await client.put(endpoint_profile, headers=ui, json=edit)).status_code == 409
+    assert 'profile_prompt' not in await post(qq,'recall',elsewhere,**query)
+    rule = dict(adapter=elsewhere['adapter'], conversation=elsewhere['conversation'], inject=True)
+    await save(data, profiles={**cfg['settings']['profiles'], 'scene_rules': [rule]})
+    assert 'profile_prompt' not in await post(qq,'recall',alice,**query)
+    assert 'profile_prompt' not in await post(qq,'search',dict(elsewhere, adapter='different'),**query)
     profile = (await post(qq,'recall',elsewhere,**query))['profile_prompt']
     assert '喜欢直说' in profile and '先给结论' in profile and alice['sender'] not in profile
     assert (await post(qq,'search',elsewhere,**query))['profile_prompt'] == profile

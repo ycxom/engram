@@ -92,6 +92,46 @@ fn learned() -> Option<(String, String)> {
 }
 
 #[test]
+fn group_scene_controls_evidence_even_during_learning() -> Result<()> {
+    let mut s = Store::open(Path::new(":memory:"), "main".into())?;
+    let group = NS.replace("dm", "group:123");
+    write(&s, NS, "pm", "私聊", &["私下发言"], Some(actor()))?;
+    write(
+        &s,
+        &group,
+        "group",
+        "群聊",
+        &["第一句", "第二句", "第三句"],
+        Some(actor()),
+    )?;
+    write(&s, &group, "unknown", "群聊", &["未署名旧消息"], None)?;
+    assert_eq!(s.profile_samples(target())?, ["私下发言"]);
+    s.settings.profiles.learn_private = false;
+    s.settings.profiles.learn_group = true;
+    assert_eq!(s.profile_samples(target())?, ["第三句", "第二句", "第一句"]);
+    // Without a recorded adapter the namespace's bot key is not sufficient
+    // to rule out that the samples came through the disabled adapter.
+    s.settings.profiles.scene_rules = serde_json::from_str(
+        r#"[{"conversation":"group:123","adapter":"disabled","learn":false}]"#,
+    )?;
+    assert!(s.profile_samples(target())?.is_empty());
+    s.settings.profiles.scene_rules.clear();
+    assert!(s.save_profile(edit(None), &["bot".into()])?);
+    let job = s.next_profile_learning()?.unwrap();
+    s.settings.profiles.learn_group = false;
+    assert!(!s.finish_profile_learning(job, learned())?);
+    assert!(s.profile_samples(target())?.is_empty());
+    s.settings.profiles.learn_group = true;
+    due(&s)?;
+    assert!(s.finish_profile_learning(s.next_profile_learning()?.unwrap(), learned())?);
+    assert_eq!(profile(&s)?["learned_count"], 3);
+    s.settings.profiles.learn_group = false;
+    let manual = s.mcp_profile_prompt(&target().target_id)?.unwrap();
+    assert!(manual.contains("手写偏好") && !manual.contains("补充偏好"));
+    Ok(())
+}
+
+#[test]
 fn discovery_waits_for_distinct_sender_messages_and_respects_exclusion() -> Result<()> {
     let mut s = Store::open(Path::new(":memory:"), "main".into())?;
     let mut cursor = Discovery::default();

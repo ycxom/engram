@@ -60,8 +60,10 @@ impl Store {
              FROM links e CROSS JOIN graph_nodes n ON n.id=e.source_id
                CROSS JOIN graph_nodes t ON t.id=e.target_id AND t.memory_id=?1
              WHERE (SELECT count(*) FROM links)<=32 AND e.revision=?2
-               AND e.relation IN ('mentioned_in','describes') AND e.weight>0 AND e.confidence>0
-               AND (e.expires_at IS NULL OR e.expires_at>unixepoch())
+                AND e.relation IN ('mentioned_in','describes') AND e.weight>0 AND e.confidence>0
+                AND (e.method NOT IN ('heuristic','semantic') OR EXISTS(
+                     SELECT 1 FROM person_tokens WHERE node_id=e.source_id AND confirmed=1))
+                AND (e.expires_at IS NULL OR e.expires_at>unixepoch())
                AND n.namespace=?3 AND t.namespace=?3 AND n.memory_id IS NULL",
         )?;
         let mut rows = query.query(params![self.namespace(), WINDOW, MAX_BYTES, LIMIT])?;

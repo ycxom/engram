@@ -507,7 +507,9 @@ async fn main() -> Result<()> {
     let service = MemoryTools::new(database);
     match config.transport {
         Transport::Stdio => {
+            let entities = tokio::spawn(store::graph::semantic::run(service.clone()));
             service.serve(io::stdio()).await?.waiting().await?;
+            entities.abort();
             Ok(())
         }
         Transport::Http => {
@@ -608,6 +610,7 @@ async fn serve_http(
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .with_context(|| format!("listen on {bind}"))?;
+    let entities = tokio::spawn(store::graph::semantic::run(service.clone()));
     let worker = run_learning.then(|| tokio::spawn(learning.run(service)));
     diagnostics::record(
         "INFO",
@@ -635,6 +638,7 @@ async fn serve_http(
             }
         }
     }
+    entities.abort();
     if let Some(worker) = worker {
         worker.abort();
     }

@@ -17,7 +17,7 @@ mod author_import;
 mod dashboard;
 pub(crate) mod encounters;
 pub(crate) mod feedback;
-mod graph;
+pub(crate) mod graph;
 mod graph_view;
 mod joint;
 mod keyed;
@@ -657,6 +657,7 @@ impl Store {
     pub fn write_with_validity(&self, input: MemoryInput<'_>) -> Result<Memory> {
         let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         let memory = Self::write_in(&tx, &self.namespace, input, None)?;
+        self.index_entities(&self.namespace, &memory, false)?;
         tx.commit()?;
         Ok(self.vectorize(memory))
     }
@@ -749,7 +750,6 @@ impl Store {
             ],
             Memory::from_row,
         )?;
-        graph::index_entities(db, namespace, &memory)?;
         Ok(memory)
     }
 
@@ -866,6 +866,7 @@ impl Store {
         let actor_node = actor
             .map(|a| actors::attach(&transaction, namespace, &memory, a))
             .transpose()?;
+        self.index_entities(namespace, &memory, actor.is_some() || profiles.multi_author)?;
         transaction.execute(
             "INSERT INTO memory_batches(namespace,batch_id,memory_id,origin,profile_adapter,multi_author,profile_sample)
              VALUES (?1,?2,?3,?4,?5,?6,?7)",
@@ -1333,7 +1334,7 @@ impl Store {
             )
             .optional()?;
         if let Some(value) = &memory {
-            graph::index_entities(&self.db, &self.namespace, value)?;
+            self.index_entities(&self.namespace, value, false)?;
         }
         Ok(memory)
     }
@@ -1439,7 +1440,7 @@ impl Store {
             )
             .optional()?;
         if let Some(value) = &memory {
-            graph::index_entities(&self.db, &self.namespace, value)?;
+            self.index_entities(&self.namespace, value, false)?;
         }
         Ok(memory.ok_or(MutationError::ContentConflict))
     }

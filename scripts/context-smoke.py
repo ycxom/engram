@@ -218,6 +218,7 @@ def run(binary):
             subprocess.run([binary, 'restore', '--input', copy, '--to', folder/'restored'],
                            cwd=folder, check=True)
             with closing(sqlite3.connect(folder/'restored'/'engram.sqlite3')) as restored:
+                assert restored.execute('PRAGMA user_version').fetchone() == (26,)
                 assert restored.execute('SELECT sum(samples) FROM relationship_daily').fetchone() == (2,)
                 assert restored.execute('SELECT count(*) FROM conversation_policy').fetchone() == (1,)
                 assert restored.execute('SELECT count(*) FROM conversation_cooldowns').fetchone() == (0,)
@@ -229,7 +230,7 @@ def run(binary):
                 assert not restored.execute('PRAGMA foreign_key_check').fetchall()
             print('PASS online backup and restore of scoped messages, policy, topic and trend')
         with closing(sqlite3.connect(folder/'context.db')) as db:
-            assert db.execute('PRAGMA user_version').fetchone() == (25,)
+            assert db.execute('PRAGMA user_version').fetchone() == (26,)
             assert not db.execute('PRAGMA foreign_key_check').fetchall()
             assert db.execute('PRAGMA integrity_check').fetchone() == ('ok',)
             assert db.execute('SELECT term,meaning FROM room_terms').fetchone() == (None, None)

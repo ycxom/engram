@@ -30,6 +30,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/v23.sql"),
     include_str!("migrations/v24.sql"),
     include_str!("migrations/v25.sql"),
+    include_str!("migrations/v26.sql"),
 ];
 pub(crate) const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
 
@@ -87,13 +88,138 @@ fn apply(db: &Connection, from: u32, target: u32) -> Result<()> {
                     insert.execute(params![seq, crate::store::context_index(Some(content))])?;
                 }
             }
-            5 | 22..=25 => ensure!(
+            5 | 22..=26 => ensure!(
                 !db.prepare("PRAGMA foreign_key_check")?.exists([])?,
                 "foreign key violation during memory migration to v{next}"
             ),
             _ => {}
         }
     }
+    Ok(())
+}
+
+#[test]
+fn v26_preserves_existing_people_and_only_suppresses_automatic_person_edges() -> Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    reference_schema(&db, 25)?;
+    db.execute_batch(
+        "INSERT INTO memories(id,namespace,kind,content,normalized,terms,importance)
+            VALUES(7,'room','summary','note','note','note',0.5);
+         INSERT INTO graph_nodes(id,namespace,kind,node_key,label)
+            VALUES(11,'room','person','p:a','A'),(12,'room','person','p:b','B'),
+                  (13,'room','topic','t:c','C');
+         INSERT INTO graph_edges(source_id,target_id,relation,origin,memory_id,revision,weight,confidence)
+            SELECT 11,id,'mentioned_in','auto',7,1,1.5,0.8 FROM graph_nodes WHERE memory_id=7
+            UNION ALL SELECT 11,12,'co_occurs_with','auto',7,1,1.5,0.8
+            UNION ALL SELECT 11,id,'mentioned_in','livingmemory',7,1,1.5,0.8 FROM graph_nodes WHERE memory_id=7
+            UNION ALL SELECT 13,id,'describes','auto',7,1,1.5,0.8 FROM graph_nodes WHERE memory_id=7;",
+    )?;
+    let token: String = db.query_row(
+        "SELECT token FROM person_tokens WHERE node_id=11",
+        [],
+        |r| r.get(0),
+    )?;
+
+    initialize(&mut db)?;
+    initialize(&mut db)?;
+    assert_eq!(version(&db)?, SCHEMA_VERSION);
+    assert!(!db.prepare("SELECT 1 FROM graph_entity_queue")?.exists([])?);
+    assert!(
+        db.prepare("SELECT 1 FROM person_tokens WHERE node_id=11 AND token=?1 AND confirmed=0")?
+            .exists([token])?
+    );
+    assert_eq!(
+        db.execute("UPDATE person_tokens SET confirmed=1 WHERE node_id=11", [])?,
+        1
+    );
+    assert!(
+        db.execute("UPDATE person_tokens SET confirmed=2", [])
+            .is_err()
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM graph_edges WHERE method='legacy' AND suppressed_weight IS NULL
+             AND weight=1.5 AND confidence=0.8",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        4
+    );
+    for method in [
+        "explicit",
+        "heuristic",
+        "semantic",
+        "topic",
+        "cooccurrence",
+        "actor",
+    ] {
+        assert_eq!(db.execute("UPDATE graph_edges SET method=?1", [method])?, 4);
+    }
+    for invalid in [
+        "UPDATE graph_edges SET method='unknown'",
+        "UPDATE graph_edges SET suppressed_weight=weight WHERE origin='auto' AND relation='mentioned_in'",
+        "UPDATE graph_edges SET weight=0,suppressed_weight=0 WHERE relation='co_occurs_with'",
+        "UPDATE graph_edges SET weight=0,suppressed_weight=weight WHERE origin='livingmemory'",
+        "UPDATE graph_edges SET weight=0,suppressed_weight=weight WHERE relation='describes'",
+    ] {
+        assert!(db.execute(invalid, []).is_err(), "{invalid}");
+    }
+    assert_eq!(
+        db.execute(
+            "UPDATE graph_edges SET suppressed_weight=weight,weight=0
+             WHERE origin='auto' AND relation IN ('mentioned_in','co_occurs_with')",
+            []
+        )?,
+        2
+    );
+    assert_eq!(
+        db.execute(
+            "UPDATE graph_edges SET weight=suppressed_weight,suppressed_weight=NULL
+             WHERE suppressed_weight=1.5 AND weight=0",
+            []
+        )?,
+        2
+    );
+    Ok(())
+}
+
+#[test]
+fn v26_queue_is_indexed_and_follows_memory_lifetime() -> Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    initialize(&mut db)?;
+    db.execute_batch(
+        "INSERT INTO memories(id,namespace,kind,content,normalized,terms,importance,revision)
+            VALUES(7,'room','summary','note','note','note',0.5,3);
+         INSERT INTO graph_entity_queue(memory_id,revision) VALUES(7,3);",
+    )?;
+    assert!(
+        db.prepare(
+            "SELECT 1 FROM graph_entity_queue
+         WHERE memory_id=7 AND revision=3 AND attempts=0 AND next_at=0"
+        )?
+        .exists([])?
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT group_concat(name,',') FROM
+             (SELECT name FROM pragma_index_info('graph_entity_queue_due') ORDER BY seqno)",
+            [],
+            |r| r.get::<_, String>(0)
+        )?,
+        "next_at,memory_id"
+    );
+    for id in [7, 8] {
+        assert!(
+            db.execute(
+                "INSERT INTO graph_entity_queue(memory_id,revision) VALUES(?1,4)",
+                [id]
+            )
+            .is_err()
+        );
+    }
+    db.execute("DELETE FROM memories WHERE id=7", [])?;
+    assert!(!db.prepare("SELECT 1 FROM graph_entity_queue")?.exists([])?);
+    assert!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?);
     Ok(())
 }
 
@@ -131,13 +257,19 @@ fn v25_preserves_learning_state_and_restored_evidence() -> Result<()> {
         "SELECT rowid,base,target_id,provider,account,next_at,lease,failures,learned_at,personality,tone,evidence,enabled
          FROM person_profile_learning ORDER BY rowid",
         "SELECT * FROM profile_restored_evidence ORDER BY seq",
-        "SELECT name,sql FROM sqlite_schema WHERE type IN ('index','trigger') ORDER BY name",
     ];
     let before = queries
         .into_iter()
         .map(|sql| snapshot(&db, sql))
         .collect::<rusqlite::Result<Vec<_>>>()?;
 
+    // v25 must keep all prior indexes and triggers. v26 intentionally replaces
+    // graph_memory_change, so compare the v25 schema before upgrading further.
+    let ddl = "SELECT name,sql FROM sqlite_schema WHERE type IN ('index','trigger') ORDER BY name";
+    let original = snapshot(&db, ddl)?;
+    db.pragma_update(None, "foreign_keys", false)?;
+    apply(&db, 24, 25)?;
+    assert_eq!(snapshot(&db, ddl)?, original);
     initialize(&mut db)?;
     initialize(&mut db)?;
     assert_eq!(version(&db)?, SCHEMA_VERSION);

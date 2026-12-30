@@ -17,7 +17,7 @@ impl Store {
                 "SELECT count(*) FILTER (WHERE namespace = ?1),
                         count(*) FILTER (WHERE EXISTS (SELECT 1 FROM vector_keys WHERE memory_id = m.id)),
                         count(*) FILTER (WHERE EXISTS (SELECT 1 FROM vector_keys WHERE memory_id = m.id AND model = ?4)),
-                        coalesce(sum((SELECT count(*) FROM graph_edges WHERE memory_id = m.id)), 0)
+                        coalesce(sum((SELECT count(*) FROM graph_edges WHERE memory_id = m.id AND suppressed_weight IS NULL)), 0)
                  FROM memories m WHERE {ALL_SCOPES}"
             ),
             params![self.namespace, low, high, vector.model],

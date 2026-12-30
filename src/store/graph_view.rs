@@ -26,6 +26,7 @@ struct Edge {
     to: usize,
     relation: String,
     origin: String,
+    method: String,
     memory_id: i64,
     evidence_ids: Vec<i64>,
     weight: f64,
@@ -160,7 +161,7 @@ impl Store {
             let mut edge = json!({
                 "from": nodes[e.from].id, "to": nodes[e.to].id,
                 "relation": e.relation, "origin": e.origin, "memory_id": e.memory_id,
-                "weight": e.weight, "confidence": e.confidence,
+                "weight": e.weight, "confidence": e.confidence, "method": e.method,
             });
             if !e.evidence_ids.is_empty() {
                 e.evidence_ids.push(e.memory_id);
@@ -311,13 +312,21 @@ fn read_edges(db: &Connection, namespace: &str, nodes: &[Node]) -> Result<Vec<Ed
     // 两路均从当前空间的记忆出发，走 (memory_id) / (from_id, to_id) 索引。
     // 无 IN 变量列表、排序或临时表。manual 单独建立时数据库中的阅读权重为 0。
     let mut statement = db.prepare(
-        "SELECT e.source_id, e.target_id, e.relation, e.origin, e.memory_id, e.weight, e.confidence
+        "SELECT e.source_id, e.target_id, e.relation, e.origin, e.memory_id, e.weight,
+                CASE WHEN t.confirmed=1 AND e.relation='mentioned_in' THEN 1.0 ELSE e.confidence END,
+                CASE WHEN e.origin='vector' THEN 'vector'
+                     WHEN t.confirmed=1 AND e.relation='mentioned_in' THEN 'confirmed'
+                     WHEN e.origin='livingmemory' THEN 'imported'
+                     WHEN e.method='legacy' AND EXISTS(SELECT 1 FROM actors WHERE node_id=e.source_id) THEN 'actor'
+                     ELSE e.method END
          FROM memories m JOIN graph_edges e ON e.memory_id = m.id AND e.revision = m.revision
+         LEFT JOIN person_tokens t ON t.node_id=e.source_id
          WHERE m.namespace = ?1 AND e.weight > 0 AND e.confidence > 0
            AND (e.expires_at IS NULL OR e.expires_at > unixepoch())
          UNION ALL
          SELECT r.from_id, r.to_id, CASE WHEN r.manual THEN 'manual' ELSE 'read' END,
-                NULL, r.from_id, CASE WHEN r.manual THEN max(r.weight, 1.0) ELSE r.weight END, 1.0
+                 NULL, r.from_id, CASE WHEN r.manual THEN max(r.weight, 1.0) ELSE r.weight END, 1.0,
+                 CASE WHEN r.manual THEN 'manual' ELSE 'read' END
          FROM memories m JOIN memory_relations r ON r.from_id = m.id WHERE m.namespace = ?1",
     )?;
     let mut rows = statement.query([namespace])?;
@@ -341,6 +350,7 @@ fn read_edges(db: &Connection, namespace: &str, nodes: &[Node]) -> Result<Vec<Ed
             from,
             to,
             origin: origin.unwrap_or_else(|| relation.clone()),
+            method: row.get(7)?,
             relation,
             memory_id,
             evidence_ids: Vec::new(),

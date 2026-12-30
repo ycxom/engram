@@ -129,7 +129,7 @@ impl Store {
                  RETURNING {FIELDS}"
             ),params![namespace,key,kind,content,normalized,terms,importance,context,context_terms,start,validity.valid_until.as_ref().map(Date::as_str),validity.supersedes_id,mem_type.as_str()],Memory::from_row)?
         };
-        graph::index_entities(&transaction, namespace, &memory)?;
+        self.index_entities(namespace, &memory, false)?;
         transaction.commit()?;
         Ok(Ok(self.vectorize(memory)))
     }

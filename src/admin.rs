@@ -25,7 +25,7 @@ use crate::{
     allowed_request_host, diagnostics,
     store::{
         BatchRemoval, EvidenceMessage, Memory, MutationError, NebulaGraph, RelatedPage,
-        SearchResult, Stats, Store, VersionPage, people::profile,
+        SearchResult, Stats, Store, VersionPage, graph::quality, people::profile,
     },
     tools::{
         MemoryTools, SESSION_ID_ERROR, WHEN_TO_READ_ERROR, valid_session_id, valid_when_to_read,
@@ -113,6 +113,7 @@ pub async fn routes(
         .route("/api/batches", get(batches))
         .route("/api/nebula", get(nebula))
         .route("/api/graph", get(graph))
+        .route("/api/graph/quality", get(scan_graph).post(review_graph))
         .route("/api/graph/activity", get(graph_activity))
         .route("/api/batches/{id}", axum::routing::delete(revoke_batch))
         .route(
@@ -120,6 +121,7 @@ pub async fn routes(
             axum::routing::delete(delete_summary),
         )
         .route("/api/people", get(people))
+        .route("/api/people/confirm", post(confirm_mentions))
         .route(
             "/api/people/profile",
             axum::routing::put(save_profile).delete(delete_profile),
@@ -778,6 +780,53 @@ async fn graph(
     ))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QualityQuery {
+    #[serde(default)]
+    scope: quality::Scope,
+    before_id: Option<i64>,
+}
+
+async fn scan_graph(
+    State(state): State<AdminState>,
+    Query(query): Query<QualityQuery>,
+) -> Result<Json<Value>, ApiError> {
+    require(query.before_id.is_none_or(|id| id > 0), "记忆编号无效")?;
+    Ok(Json(
+        state
+            .report(move |store| store.graph_quality(query.scope, query.before_id))
+            .await?,
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GraphReview {
+    action: quality::Action,
+    items: Vec<quality::Selection>,
+}
+
+async fn review_graph(
+    State(state): State<AdminState>,
+    Json(review): Json<GraphReview>,
+) -> Result<Json<Value>, ApiError> {
+    require(
+        (1..=32).contains(&review.items.len())
+            && review
+                .items
+                .iter()
+                .all(|item| item.id > 0 && item.stamp.len() == 64),
+        "每次请选择 1 至 32 条已预览的记忆",
+    )?;
+    Ok(Json(
+        state
+            .service
+            .run_store(move |store| store.review_graph(review.action, review.items))
+            .await?,
+    ))
+}
+
 async fn nebula(
     State(state): State<AdminState>,
     Query(args): Query<GraphQuery>,
@@ -852,6 +901,33 @@ async fn vector_stats(State(state): State<AdminState>) -> Result<Json<Value>, Ap
 
 async fn people(State(state): State<AdminState>) -> Result<Json<Value>, ApiError> {
     Ok(Json(state.report(Store::people_with_profiles).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Confirmation {
+    ids: Vec<String>,
+    confirmed: bool,
+}
+
+async fn confirm_mentions(
+    State(state): State<AdminState>,
+    Json(selection): Json<Confirmation>,
+) -> Result<Json<Value>, ApiError> {
+    require(
+        (1..=100).contains(&selection.ids.len())
+            && selection
+                .ids
+                .iter()
+                .all(|id| id.starts_with("n_") && id.len() == 34),
+        "每次请选择 1 至 100 个独立提及",
+    )?;
+    Ok(Json(
+        state
+            .service
+            .run_store(move |store| store.confirm_mentions(&selection.ids, selection.confirmed))
+            .await?,
+    ))
 }
 
 async fn reflection(State(state): State<AdminState>) -> Result<Json<Value>, ApiError> {

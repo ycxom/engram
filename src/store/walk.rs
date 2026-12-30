@@ -258,6 +258,8 @@ const NEIGHBORS: &str = "
       CROSS JOIN graph_nodes b ON b.id=e.target_id AND b.namespace=?2
       CROSS JOIN memories m ON m.id=e.memory_id AND m.namespace=?2 AND m.revision=e.revision
     WHERE e.weight>0 AND e.confidence>0 AND (e.expires_at IS NULL OR e.expires_at>unixepoch())
+      AND (e.method NOT IN ('heuristic','semantic') OR EXISTS(
+           SELECT 1 FROM person_tokens WHERE node_id=e.source_id AND confirmed=1))
       AND (e.origin='livingmemory')=?4
       AND ((e.relation='mentioned_in' AND a.kind='person' AND b.memory_id=e.memory_id)
         OR (e.relation='describes' AND a.kind='topic' AND b.memory_id=e.memory_id)

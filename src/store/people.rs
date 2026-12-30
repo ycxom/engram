@@ -9,7 +9,12 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 mod inference;
+#[cfg(test)]
+mod mention_tests;
 pub(crate) mod profile;
+
+const LIVE_EDGE: &str =
+    "e.weight>0 AND e.confidence>0 AND (e.expires_at IS NULL OR e.expires_at>unixepoch())";
 
 #[derive(Debug)]
 pub(crate) struct PersonConflict;
@@ -57,6 +62,10 @@ struct Link {
 struct Person {
     id: String,
     label: String,
+    recognized: bool,
+    confirmed: bool,
+    mention_count: i64,
+    mention_methods: BTreeSet<String>,
     aliases: BTreeSet<String>,
     accounts: BTreeSet<Account>,
     bindings: BTreeSet<String>,
@@ -72,6 +81,10 @@ struct Person {
 }
 
 impl Person {
+    fn standalone_mention(&self) -> bool {
+        self.id.starts_with("n_") && self.nodes.len() == 1 && self.links.is_empty()
+    }
+
     fn name(&mut self, label: &str, priority: u8) {
         if !label.trim().is_empty() {
             self.aliases.insert(label.to_owned());
@@ -125,17 +138,18 @@ impl Store {
             "SELECT n.id,CASE WHEN ?4 THEN n.namespace ELSE '' END,CASE WHEN NOT ?4 THEN '' WHEN a.node_id IS NULL THEN n.label ELSE coalesce((
                  SELECT l.label FROM actor_labels l JOIN graph_edges e ON e.id=l.edge_id
                  JOIN memories m ON m.id=e.memory_id AND m.revision=e.revision
-                 WHERE l.node_id=n.id AND (e.expires_at IS NULL OR e.expires_at>unixepoch()) AND {active}
+                 WHERE l.node_id=n.id AND {LIVE_EDGE} AND {active}
                  ORDER BY l.is_alias DESC,l.id DESC LIMIT 1),'用户') END,t.token,coalesce(a.provider,p.provider),
                     coalesce(a.account,p.account),CASE WHEN ?4 THEN p.alias END,a.node_id IS NOT NULL,
                     CASE WHEN ?4 THEN EXISTS(SELECT 1 FROM actor_labels l JOIN graph_edges e ON e.id=l.edge_id
                       JOIN memories m ON m.id=e.memory_id AND m.revision=e.revision
-                      WHERE l.node_id=n.id AND l.is_alias AND (e.expires_at IS NULL OR e.expires_at>unixepoch()) AND {active}) ELSE 0 END
+                      WHERE l.node_id=n.id AND l.is_alias AND {LIVE_EDGE} AND {active}) ELSE 0 END,
+                    t.confirmed
              FROM person_tokens t CROSS JOIN graph_nodes n ON n.id=t.node_id
              LEFT JOIN actors a ON a.node_id=n.id LEFT JOIN person_links p ON p.node_id=n.id
              WHERE (n.namespace=?1 OR (CAST(n.namespace AS BLOB)>=?2 AND CAST(n.namespace AS BLOB)<?3))
              AND EXISTS(SELECT 1 FROM graph_edges e JOIN memories m ON m.id=e.memory_id AND m.revision=e.revision
-                 WHERE (e.source_id=n.id OR e.target_id=n.id) AND (e.expires_at IS NULL OR e.expires_at>unixepoch()) AND {active})
+                 WHERE (e.source_id=n.id OR e.target_id=n.id) AND {LIVE_EDGE} AND {active})
              ORDER BY t.node_id"))?;
         let mut rows = stmt.query(params![base, low, high, display])?;
         let mut nodes = Vec::new();
@@ -171,6 +185,7 @@ impl Store {
                 r.get::<_, Option<String>>(6)?,
                 r.get::<_, bool>(7)?,
                 r.get::<_, bool>(8)?,
+                r.get::<_, bool>(9)?,
             ));
         }
         // Group speakers need a revocable endpoint, not ownership of a shared
@@ -284,12 +299,13 @@ impl Store {
                 p.scopes.insert(scene);
             }
         }
-        for (key, node, ns, label, account, alias, actor, fixed) in nodes {
+        for (key, node, ns, label, account, alias, actor, fixed, confirmed) in nodes {
             let p = people.entry(roots[&key].clone()).or_default();
             p.nodes.push(node);
             if !display {
                 continue;
             }
+            p.confirmed = confirmed;
             p.name(
                 &label,
                 if fixed {
@@ -347,6 +363,8 @@ impl Store {
         let mut used = HashSet::new();
         for (id, p) in &mut people {
             p.id = id.clone();
+            // A token's confirmation survives a temporary merge but applies only on its own.
+            p.confirmed = p.confirmed && p.standalone_mention();
             if counts[&normalized_content(&p.label)] > 1 {
                 let mut end = 6;
                 while !used.insert(format!("{}#{}", normalized_content(&p.label), &id[2..end])) {
@@ -433,24 +451,49 @@ impl Store {
         Ok(json!({"ok":true}))
     }
 
+    pub(crate) fn confirm_mentions(&self, ids: &[String], confirmed: bool) -> Result<Value> {
+        ensure!((1..=100).contains(&ids.len()), PersonConflict);
+        let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
+        let directory = self.directory()?;
+        ensure!(
+            ids.iter().all(|id| directory
+                .people
+                .get(id)
+                .is_some_and(Person::standalone_mention)),
+            PersonConflict
+        );
+        ensure!(
+            tx.execute(
+                "UPDATE person_tokens SET confirmed=?1 WHERE token IN (SELECT value FROM json_each(?2))",
+                params![confirmed, serde_json::to_string(ids)?],
+            )? == ids.len(),
+            PersonConflict
+        );
+        tx.commit()?;
+        Ok(json!({"ok":true}))
+    }
+
     // A name match alone cannot establish authorship.
     fn person_evidence(&self) -> String {
         let active = self.typed_active_on("m", "NULL", false);
+        let author = "a.node_id IS NOT NULL AND e.origin='auto' AND e.relation='mentioned_in' AND e.method IN ('legacy','actor')";
         format!("SELECT j.value AS person,m.id,m.created_at,m.last_seen_at,
-                    (a.node_id IS NOT NULL AND e.origin='auto' AND e.relation='mentioned_in') AS author,
-                    e.id AS edge
+                    ({author}) AS author,e.id AS edge,
+                    CASE WHEN e.origin='livingmemory' THEN 'imported' WHEN {author} THEN 'actor'
+                         WHEN e.method IN ('legacy','explicit','heuristic','semantic') THEN e.method END AS method
              FROM json_each(?1) j CROSS JOIN graph_edges e ON e.source_id=CAST(j.key AS INTEGER)
              JOIN memories m ON m.id=e.memory_id AND m.revision=e.revision
              LEFT JOIN actors a ON a.node_id=e.source_id
              WHERE e.relation IN ('mentioned_in','co_occurs_with')
-             AND (e.expires_at IS NULL OR e.expires_at>unixepoch()) AND {active}
+             AND {LIVE_EDGE} AND {active}
              UNION ALL
-             SELECT j.value,m.id,m.created_at,m.last_seen_at,0,NULL
+             SELECT j.value,m.id,m.created_at,m.last_seen_at,0,NULL,
+                    CASE WHEN e.origin='livingmemory' THEN 'imported' WHEN e.method='legacy' THEN 'legacy' END
              FROM json_each(?1) j CROSS JOIN graph_edges e ON e.target_id=CAST(j.key AS INTEGER)
              JOIN memories m ON m.id=e.memory_id AND m.revision=e.revision
-             WHERE e.relation='co_occurs_with' AND (e.expires_at IS NULL OR e.expires_at>unixepoch()) AND {active}
+             WHERE e.relation='co_occurs_with' AND {LIVE_EDGE} AND {active}
              UNION ALL
-             SELECT json_extract(j.value,'$[0]'),m.id,m.created_at,m.last_seen_at,1,NULL
+             SELECT json_extract(j.value,'$[0]'),m.id,m.created_at,m.last_seen_at,1,NULL,'actor'
              FROM json_each(?2) j CROSS JOIN memory_batches b ON b.namespace=json_extract(j.value,'$[1]')
              JOIN memories m ON m.id=b.memory_id AND m.namespace=b.namespace
              WHERE b.multi_author=0 AND m.kind='summary' AND {active} AND EXISTS (
@@ -547,29 +590,47 @@ impl Store {
         let mut directory = self.directory()?;
         self.populate_profiles(&mut directory)?;
         let mut people = directory.people;
+        for p in people.values_mut() {
+            p.recognized = !p.accounts.is_empty()
+                || !p.bindings.is_empty()
+                || p.links.iter().any(|link| link.id > 0)
+                || p.confirmed
+                || p.profile_targets
+                    .iter()
+                    .any(|target| target["profile"]["automatic"] == false);
+        }
         let (nodes, senders) = self.evidence_keys(people.values())?;
         // Rank metadata first. Fetch a bounded preview only for the newest
         // memories per person, and keep all surviving name observations.
         let sql=format!("WITH evidence AS MATERIALIZED ({}), recent AS (
             SELECT person,id,min(created_at) OVER (PARTITION BY person) AS first_seen,
                 max(last_seen_at) OVER (PARTITION BY person) AS last_seen,max(author) AS author,
+                count(*) OVER (PARTITION BY person) AS mention_count,
                 row_number() OVER (PARTITION BY person ORDER BY last_seen_at DESC,id DESC) AS rank
             FROM evidence GROUP BY person,id)
-            SELECT r.person,r.id,r.first_seen,r.last_seen,r.author,m.kind,substr(m.content,1,96),m.namespace<>?3,r.rank
+            SELECT r.person,r.id,r.first_seen,r.last_seen,r.author,m.kind,substr(m.content,1,96),m.namespace<>?3,r.rank,r.mention_count,NULL
             FROM recent r JOIN memories m ON m.id=r.id WHERE r.rank<=20
             UNION ALL
-            SELECT DISTINCT e.person,NULL,NULL,NULL,NULL,NULL,l.label,NULL,NULL
+            SELECT DISTINCT e.person,NULL,NULL,NULL,NULL,NULL,l.label,NULL,NULL,NULL,NULL
             FROM evidence e JOIN actor_labels l ON l.edge_id=e.edge WHERE e.author
+            UNION ALL
+            SELECT DISTINCT person,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,method
+            FROM evidence WHERE method IS NOT NULL
             ORDER BY 1,9",self.person_evidence());
         {
             let mut stmt = tx.prepare(&sql)?;
             let mut rows = stmt.query(params![nodes, senders, self.namespace()])?;
             while let Some(row) = rows.next()? {
                 let p = people.get_mut(row.get_ref(0)?.as_str()?).unwrap();
+                if let Some(method) = row.get_ref(10)?.as_str_or_null()? {
+                    p.mention_methods.insert(method.to_owned());
+                    continue;
+                }
                 let label = row.get_ref(6)?.as_str()?;
                 if let Some(id) = row.get::<_, Option<i64>>(1)? {
                     p.first_seen = row.get(2)?;
                     p.last_seen = row.get(3)?;
+                    p.mention_count = row.get(9)?;
                     let role = if row.get::<_, bool>(4)? {
                         "author"
                     } else {
@@ -659,6 +720,9 @@ mod tests {
         assert_eq!(author["scopes"].as_array().unwrap().len(), 2);
         assert_eq!(author["memories"].as_array().unwrap().len(), 2);
         assert_eq!(author["memories"][0]["role"], "author");
+        assert_eq!(author["recognized"], true);
+        assert_eq!(author["confirmed"], false);
+        assert_eq!(author["mention_methods"], json!(["actor"]));
         assert_eq!(s.recognition("other", "98765")?, (false, true));
         let a = s.account_person("qq", "98765")?.unwrap();
         let b = s.account_person("other", "98765")?.unwrap();
@@ -667,6 +731,11 @@ mod tests {
         assert!(s.people_link(&a, &b).is_err());
         let list = s.people_with_profiles()?;
         let link = &list["people"][0]["links"][0];
+        assert_eq!(list["people"][0]["mention_count"], 3);
+        assert_eq!(
+            list["people"][0]["mention_methods"],
+            json!(["actor", "imported"])
+        );
         assert!(link["left_label"].as_str().unwrap().contains("98765"));
         let id = link["id"].as_i64().unwrap();
         s.namespace = "elsewhere".into();
@@ -674,8 +743,11 @@ mod tests {
         s.namespace = "base".into();
         s.people_unlink(id)?;
         assert_eq!(s.recognition("other", "98765")?, (false, true));
+        s.db.execute("UPDATE graph_edges SET weight=0 WHERE source_id=?1", [node])?;
+        assert_eq!(s.recognition("other", "98765")?, (false, false));
+        assert!(!s.person_map()?.contains_key(&node));
         s.db.execute(
-            "UPDATE graph_edges SET expires_at=0 WHERE source_id=?1",
+            "UPDATE graph_edges SET weight=1,expires_at=0 WHERE source_id=?1",
             [node],
         )?;
         assert_eq!(s.recognition("other", "98765")?, (false, false));
@@ -722,6 +794,7 @@ mod tests {
         let list = s.people_with_profiles()?;
         let p = &list["people"][0];
         assert_eq!(p["memories"].as_array().unwrap().len(), 20);
+        assert_eq!(p["mention_count"], 22);
         assert_eq!(p["first_seen"], 1);
         assert_eq!(p["last_seen"], 22);
         assert_eq!(p["label"], "正式称呼");
@@ -751,6 +824,15 @@ mod tests {
         let memory = remember(&s, "base", "提及", None)?;
         let node = mention(&s, memory)?;
         let unknown = s.person_map()?[&node].0.clone();
+        let list = s.people_with_profiles()?;
+        let imported = list["people"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == unknown)
+            .unwrap();
+        assert_eq!(imported["recognized"], false);
+        assert_eq!(imported["mention_methods"], json!(["imported"]));
         let binding = s.binding_person("a")?.unwrap();
         s.people_link(&binding, &unknown)?;
         assert_eq!(

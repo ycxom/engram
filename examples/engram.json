@@ -29,6 +29,7 @@
       "history_semantic": true,
       "feedback": true
     },
+    "entity_mode": "strict",
     "profiles": {
       "auto_create": false,
       "learning_enabled": true,

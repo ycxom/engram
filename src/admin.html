@@ -1432,6 +1432,11 @@
   .person-name { display:flex; align-items:center; gap:6px; }
   #people-list strong, #people-list small { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   #people .tag { font-size:12px; }
+  .person-entry { display:flex; align-items:center; }
+  .person-entry .person-row { min-width:0; flex:1; }
+  .person-entry .profile-check { width:32px; justify-content:center; align-self:stretch; }
+  #people-bulk { padding:8px; border-radius:var(--radius-sm); background:var(--surface-2); font-size:13px; }
+  #person-profile .person-name { flex-wrap:wrap; }
   #person-profile { scroll-margin-top:70px; display:grid; grid-template-columns:minmax(0,1fr); gap:14px; }
   #person-profile header { display:flex; align-items:center; gap:12px; padding-bottom:14px; border-bottom:1px solid var(--border); }
   #person-profile .person-avatar { width:46px; height:46px; font-size:20px; }
@@ -1460,8 +1465,26 @@
   #profile-dialog .modal-body textarea { line-height:1.6; }
   #profile-suggestion { background:var(--accent-soft); padding:12px; border-radius:var(--radius-sm); }
   #profile-suggestion .profile-text { margin:0; padding:0; background:none; }
-  #reflection-dialog { width:min(760px,calc(100vw - 28px)); }
-  #reflection-dialog .modal-body > * { flex:none; }
+  #quality-dialog, #reflection-dialog { width:min(760px,calc(100vw - 28px)); }
+  #quality-dialog .modal-body > *, #reflection-dialog .modal-body > * { flex:none; }
+  #quality-dialog select { width:auto; flex:1 1 130px; }
+  #quality-dialog .profile-check { font-size:13px; line-height:1.6; }
+  #quality-dialog .modal-foot { justify-content:space-between; font-variant-numeric:tabular-nums; }
+  #quality-result { flex:1 1 130px; }
+  #quality-items label { align-items:flex-start; padding:12px; border-top:1px solid var(--border); }
+  #quality-items label:has(:disabled) { cursor:default; }
+  #quality-items label:has(:checked) { background:var(--accent-soft); }
+  #quality-items input { margin-top:3px; }
+  #quality-items .form-note { display:block; }
+  #quality-items .tag { margin:3px 6px 0 0; }
+  #quality-pages { justify-content:center; }
+  @media(pointer:coarse), (max-width:860px) { .person-entry .profile-check { width:44px; } }
+  @media(max-width:540px) {
+    #quality-dialog #quality-filter { flex-basis:100%; }
+    #quality-dialog .modal-foot .inline-row { width:100%; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+    #quality-dialog .modal-foot .btn { padding:0 6px; white-space:normal; }
+    #quality-dialog [data-quality=ignore] { grid-column:1 / -1; }
+  }
   #reflection-dialog .modal-head { flex-wrap:wrap; }
   #reflection-filters { align-self:flex-start; flex-wrap:wrap; }
   #reflection-filters button { font-size:13px; font-variant-numeric:tabular-nums; }
@@ -2440,6 +2463,7 @@
           <div id="people-updated" role="status" hidden>画像学习结果已更新，点击「刷新」查看最新人物列表。</div>
         </div>
         <div class="head-actions">
+          <button type="button" class="btn" id="open-quality" aria-haspopup="dialog" aria-controls="quality-dialog">图谱质量</button>
           <button type="button" class="btn" id="people-settings">全局画像设置</button>
           <button class="btn" id="people-refresh"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg>刷新</button>
         </div>
@@ -2451,11 +2475,18 @@
             <span class="search-ico"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg></span>
             <input type="search" class="cfg-input" id="people-search" aria-label="查找人物" autocomplete="off" placeholder="姓名、别名、账号或群聊">
           </div>
-          <select class="cfg-input" id="people-filter" aria-label="按画像状态筛选">
+          <select class="cfg-input" id="people-filter" aria-label="筛选人物或画像状态">
+            <option value="recognized">已识别</option><option value="unrecognized">待确认</option>
+            <option value="profile">已有画像</option><option value="inferred">AI 推断关联</option>
             <option value="">全部人物</option><option value="automatic">自动建档</option>
             <option value="manual">单独设置</option><option value="pending">等待生成</option>
             <option value="excluded">已排除自动建档</option>
           </select>
+          <div class="inline-row" id="people-bulk" hidden>
+            <span role="status"></span>
+            <button class="btn sm" id="confirm-selected">确认所选</button>
+            <button class="btn sm" id="revoke-selected">撤销确认</button>
+          </div>
           <div id="people-list"></div>
         </div>
         <article id="person-profile" tabindex="-1" aria-label="人物画像"></article>
@@ -2728,6 +2759,21 @@
         </dl>
       </details>
 
+      <div class="config-card" data-section="profiles" hidden>
+        <div class="config-card-head"><h2>图谱人物提取</h2><code>settings.entity_mode</code></div>
+        <div class="cfg-field">
+          <label class="cfg-label" for="cfg-entity-mode"><strong>人名识别模式</strong>
+            <span id="entity-hint">所有模式都保留明确标注。默认只提取明确标注的人名。启发式会保守识别中文昵称，赋予较低权重。</span>
+          </label>
+          <select class="cfg-input" id="cfg-entity-mode" aria-describedby="entity-hint entity-privacy">
+            <option value="strict">严格 · 仅明确标注</option>
+            <option value="heuristic">启发式 · 中文昵称</option>
+            <option value="semantic">语义 · 聊天模型</option>
+          </select>
+        </div>
+        <p class="form-note" id="entity-privacy">仅语义模式会在后台将新记忆正文的前 2000 字发送给「聊天与精排」中的模型提取人名。默认不发送，启用前请先配置模型。</p>
+      </div>
+
       <div class="config-grid" id="advanced-settings"></div>
 
       <div class="config-card" data-section="json" hidden>
@@ -2869,6 +2915,45 @@
       <div class="segmented" id="reflection-filters" role="group" aria-label="按线索类别筛选" hidden></div>
       <p id="reflection-status" role="status"></p>
       <div id="reflection-groups"></div>
+    </div>
+  </form>
+</dialog>
+
+<dialog class="detail-dialog" id="quality-dialog" aria-labelledby="quality-title" aria-describedby="quality-note">
+  <form method="dialog">
+    <div class="modal-head">
+      <h2 id="quality-title">图谱质量扫描</h2>
+      <button class="btn" type="submit">关闭</button>
+    </div>
+    <div class="modal-body">
+      <p class="form-note" id="quality-note">扫描只读。请核对记忆预览后再清理旧规则的疑似误判，可同时忽略昵称推断和模型提取的人名。清理会停用相关共现，保留原文和受保护的人名提及。</p>
+      <div class="inline-row">
+        <select class="cfg-input" id="quality-scope" aria-label="扫描范围">
+          <option value="all">全部记忆</option><option value="base">主记忆库</option><option value="conversation">会话记忆</option>
+        </select>
+        <button class="btn primary" id="quality-scan" type="button" autofocus>开始扫描</button>
+        <select class="cfg-input" id="quality-filter" aria-label="筛选扫描结果" hidden></select>
+      </div>
+      <p class="form-note" id="quality-outcome" role="status"></p>
+      <p class="form-note" id="quality-status" role="status"></p>
+      <div class="modal-error" id="quality-error" role="alert"></div>
+      <div id="quality-list" hidden>
+        <label class="profile-check"><input type="checkbox" id="quality-all">全选筛选结果中可处理的记忆（跨页）</label>
+        <div id="quality-items"></div>
+        <div id="quality-pages" class="inline-row">
+          <button class="btn" type="button" id="quality-prev">上一页</button>
+          <span class="form-note"></span>
+          <button class="btn" type="button" id="quality-next">下一页</button>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot" hidden>
+      <span class="form-note" id="quality-result" role="status"></span>
+      <div class="inline-row">
+        <button class="btn" type="button" data-quality="restore">恢复关系 <span></span></button>
+        <button class="btn primary" type="button" data-quality="repair">清理误判 <span></span></button>
+        <button class="btn" type="button" data-quality="ignore">清理误判及弱推断 <span></span></button>
+      </div>
     </div>
   </form>
 </dialog>
@@ -4375,6 +4460,9 @@
   const skyTypes = { person:'人物', topic:'主题', ...KIND_LABEL };
   const relationNames = { mentioned_in:'提及', describes:'描述', co_occurs_with:'共同出现', manual:'手动关联', read:'共同阅读', similar:'语义相近' };
   const originNames = { livingmemory:'LivingMemory 导入', auto:'自动', manual:'手动', read:'阅读记录', vector:'相似推断' };
+  const evidenceNames = {confirmed:'手动确认', actor:'发言身份', imported:'LivingMemory 导入', explicit:'明确标注',
+    heuristic:'昵称推断', semantic:'模型提取', legacy:'旧规则', topic:'主题提取', cooccurrence:'共现', vector:'向量相似', manual:'手动', read:'阅读记录'};
+  const evidenceName = key => Object.hasOwn(evidenceNames,key) ? evidenceNames[key] : key;
   const mist = document.createElement('canvas');
   let graphRequest = 0, stars = new Map(), edges = [], selectedStar;
   let mode = '3d', groups = [], labels = [], focused = false, neighbors = new Set();
@@ -4994,9 +5082,9 @@
         const row = document.createElement('div'), btn = document.createElement('button');
         const meta = document.createElement('span'), label = document.createElement('strong');
         row.className = 'sky-relation';
-        meta.textContent = mode === 'semantic' ? (e.manual ? '手动关联' : '自动关联')
-          : e.origin === 'manual' ? '手动关联'
-          : `${relationNames[e.relation] || e.relation} · ${originNames[e.origin] || e.origin}`;
+        const relation = mode === 'semantic' ? (e.manual ? '手动关联' : '自动关联') : relationNames[e.relation] || e.relation;
+        const basis = e.method ? evidenceName(e.method) : originNames[e.origin] || e.origin;
+        meta.textContent = [relation,basis,Number.isFinite(e.confidence) ? `置信度 ${Math.round(e.confidence*100)}%` : ''].filter(Boolean).join(' · ');
         label.textContent = `${skyTypes[other.kind]} · ${other.label}`;
         btn.title = label.textContent;
         btn.append(meta,label);
@@ -5202,7 +5290,9 @@
   $('#nebula-open').onclick = () => openSkyMemory(selectedStar.memory_id);
   $('#nebula-person').onclick = () => {
     $('#people-search').value = '';
+    peopleFilter.value = '';
     selectedPerson = selectedStar.person_id;
+    selectedTarget = selectedPerson;
     switchView('people');
   };
   const skyScope = $('#nebula-scope');
@@ -5357,9 +5447,22 @@
       `每次最多发送 ${max_messages} 条给聊天模型，每条最多 320 字。样本少时，对性格的推测仅供参考。`;
   }
   const peopleList = $('#people-list'), profile = $('#person-profile'), peopleSearch = $('#people-search');
-  const peopleFilter = $('#people-filter');
+  const peopleFilter = $('#people-filter'), peopleBulk = $('#people-bulk');
+  const canConfirm = p => p.id.startsWith('n_') && p.nodes.length === 1 && !p.links.length;
+  const hasProfile = p => p.profile_targets.some(t => t.profile?.prompt);
+  const isInferred = p => p.links.some(l => l.id < 0);
+  function matchesPerson(p) {
+    switch (peopleFilter.value) {
+      case 'recognized': return p.recognized;
+      case 'unrecognized': return !p.recognized;
+      case 'inferred': return isInferred(p);
+      case '': return true;
+      default: return p.profile_targets.some(matchesProfile);
+    }
+  }
   function matchesProfile(t) {
     switch (peopleFilter.value) {
+      case 'profile': return t.profile?.prompt;
       case 'automatic': return t.profile?.automatic;
       case 'manual': return t.profile && !t.profile.automatic;
       case 'pending': return t.profile?.learning && !t.profile.prompt;
@@ -5380,6 +5483,7 @@
     const request = ++peopleRequest;
     const status = $('#people-status');
     status.textContent = '正在读取人物…';
+    peopleBulk.hidden = true;
     $('#people-refresh').disabled = peopleSearch.disabled = peopleFilter.disabled = true;
     peopleList.replaceChildren();
     profile.replaceChildren();
@@ -5409,33 +5513,40 @@
 
   function renderPeople() {
     const q = peopleSearch.value.trim().toLowerCase();
-    const filtered = peopleFilter.value ? people.filter(p => p.profile_targets.some(matchesProfile)) : people;
+    const filtered = people.filter(matchesPerson);
     const matches = q ? filtered.filter(p => [p.label,p.id,...p.aliases,...accountNames(p),...p.bindings,...p.scopes,...p.profile_targets.map(t => t.id)]
       .some(value => value.toLowerCase().includes(q))) : filtered;
-    const total = matches.filter(p => p.profile_targets?.some(t => t.profile?.prompt)).length;
-    $('#people-status').textContent = `${q || peopleFilter.value ? `匹配 ${matches.length} / ` : '共 '}${people.length} 人 · ${total} 人已有画像 · ${creationState(profileSettings, profileModelOn)}`;
+    peopleBulk.hidden = true;
+    const pending = people.filter(p => !p.recognized).length;
+    $('#people-status').textContent = `显示 ${fmtNum(matches.length)} 项 · 已识别 ${fmtNum(people.length-pending)} 人 · 待确认 ${fmtNum(pending)} 项 · 已有画像 ${fmtNum(people.filter(hasProfile).length)} 人 · ${creationState(profileSettings, profileModelOn)}`;
     const current = matches.find(p => p.id === selectedPerson) || matches[0];
-    peopleList.innerHTML = matches.map(p => `<button class="person-row" data-person-id="${escapeHtml(p.id)}" aria-current="${p === current}">
+    peopleList.innerHTML = matches.map(p => `<div class="person-entry">
+      ${canConfirm(p) ? `<label class="profile-check"><input type="checkbox" value="${escapeHtml(p.id)}" aria-label="选择 ${escapeHtml(p.label)}"></label>` : ''}
+      <button class="person-row" data-person-id="${escapeHtml(p.id)}" aria-current="${p === current}">
       ${personAvatar(p)}<span class="person-summary" title="${escapeHtml(personName(p))}">
-        <span class="person-name"><strong>${escapeHtml(p.label)}</strong>${p.links.some(l => l.id < 0) ? inferredBadge : ''}</span>
-        <small>${p.profile_targets?.some(t => t.profile?.prompt) ? '已有画像 · ' : ''}${escapeHtml(accountNames(p).join(' / ') || p.id)}</small></span></button>`).join('');
+        <span class="person-name"><strong>${escapeHtml(p.label)}</strong>${isInferred(p) ? inferredBadge : p.confirmed ? '<span class="tag fact">已确认</span>' : !p.recognized ? '<span class="tag summary">待确认</span>' : ''}</span>
+        <small>${hasProfile(p) ? '已有画像 · ' : ''}${escapeHtml(accountNames(p).join(' / ') || (p.mention_count ? `${fmtNum(p.mention_count)} 条记忆提及` : p.id))}</small></span></button></div>`).join('');
     if (!current) {
-      profile.textContent = !people.length ? '暂无人物记录' : '未找到人物，请更换关键词或筛选条件。';
+      profile.textContent = !people.length ? '暂无人物记录'
+        : !q && peopleFilter.value === 'recognized' ? '暂无已识别人物。切换到「待确认」可查看人名提及。'
+        : !q && peopleFilter.value === 'unrecognized' ? '暂无待确认的人名提及。' : '未找到人物，请更换关键词或筛选条件。';
       return;
     }
     const active = $('[aria-current=true]',peopleList);
-    peopleList.scrollTop = active.getBoundingClientRect().top - peopleList.getBoundingClientRect().top;
+    peopleList.scrollTop += active.getBoundingClientRect().top - peopleList.getBoundingClientRect().top;
     renderPerson(current);
   }
 
   function renderPerson(p) {
     selectedPerson = p.id;
-    const inferred = p.links.some(l => l.id < 0);
+    const inferred = isInferred(p);
     const fields = [['账号',accountNames(p),'fact'],['别名',p.aliases.filter(a => a !== p.label)],
       ['群聊与会话',p.scopes],['身份绑定',p.bindings,'message']];
+    if (p.mention_count) fields.push(['提及依据',[`${fmtNum(p.mention_count)} 条不同记忆`, ...p.mention_methods.map(evidenceName)]]);
     profile.innerHTML = `<section class="config-card">
       <header>${personAvatar(p)}<div class="person-summary"><div class="person-name"><h2>${escapeHtml(p.label)}</h2>${inferred ? inferredBadge : ''}</div>
-        <small>${escapeHtml(p.id)}</small></div></header>
+        <small>${p.confirmed ? '手动确认' : p.recognized ? '已识别' : '待确认'} · ${escapeHtml(p.id)}</small></div></header>
+      ${canConfirm(p) ? `<div class="person-action"><small>确认人名后，提及仍不计为本人发言。</small><button class="btn sm" id="person-confirm">${p.confirmed ? '撤销确认' : '确认人名'}</button></div>` : ''}
       <dl>${fields.map(([key,values,tone='neutral']) => `<dt>${key}</dt><dd>${values.map(value => `<span class="tag ${tone}">${escapeHtml(value)}</span>`).join('') || '—'}</dd>`).join('')}
         <dt>初识</dt><dd>${fmtTime(p.first_seen)}</dd><dt>最近出现</dt><dd>${fmtTime(p.last_seen)}</dd></dl>
       </section>
@@ -5452,13 +5563,14 @@
       ${p.memories.map((m,i) => `<button class="person-row" data-role="${escapeHtml(m.role)}" data-memory-index="${i}">
         <strong class="tag ${m.role === 'author' ? 'fact' : 'neutral'}">${m.role === 'author' ? '本人发言' : '历史提及'}</strong><span>${escapeHtml(m.label)}
         <small>${m.scoped ? '摘要批次' : '主记忆库'} · ${escapeHtml(KIND_LABEL[m.kind] || m.kind)} #${escapeHtml(m.id)}</small></span></button>`).join('')}</div></section>`;
+    if (canConfirm(p)) $('#person-confirm').onclick = () => confirmMentions([p], !p.confirmed);
     renderProfileCard(p);
     const picker = $('#person-target'), link = $('#person-link');
-    const available = people.filter(other => other.id !== p.id && !other.links.some(l => l.id < 0));
+    const available = people.filter(other => other.id !== p.id && !isInferred(other));
     picker.disabled = !available.length || inferred;
     const options = document.createDocumentFragment();
     options.append(new Option(inferred ? '请先解除 AI 推断' : !available.length ? '暂无其他人物' : '选择另一位人物',''));
-    for (const other of available) options.append(new Option(personName(other),other.id));
+    for (const other of available) options.append(new Option((other.recognized ? '' : '待确认 · ') + personName(other),other.id));
     picker.append(options);
     picker.onchange = () => { link.disabled = !picker.value; };
     link.onclick = () => changePerson(p,people.find(other => other.id === picker.value));
@@ -5519,7 +5631,7 @@
         ${saved.prompt ? `<details><summary>预览画像内容</summary><div class="profile-text">${escapeHtml(saved.prompt)}</div></details>` : ''}
         <div class="person-action"><small>${saved.prompt ? '接入模块按需请求这份画像。' : '还没有可用的画像内容。'}</small>
         <button class="btn sm danger" id="profile-delete">删除画像</button></div>` :
-        target.id.startsWith('n_') ? '<p class="form-note">这个账号尚未核实，无法确认本人原话，请手动填写画像。</p>' :
+        target.id.startsWith('n_') ? '<p class="form-note">仅凭姓名提及无法核实本人原话，请手动填写画像。</p>' :
         `<p class="form-note">${target.excluded ? '已排除此身份。恢复后，Engram 可按全局设置自动建档。' : `${creationState(profileSettings,profileModelOn)}。可核实的本人原话去重后，满 ${profileSettings.min_messages} 条可自动建档，手动草拟只需 1 条。每次最多取 ${profileSettings.max_messages} 条。`}</p>
         <div><button class="btn sm" id="profile-exclude">${target.excluded ? '恢复自动建档' : '排除此身份'}</button></div>`}`);
     const exclude = $('#profile-exclude');
@@ -5670,16 +5782,53 @@
       if (!result.ok) throw new Error('未能更新人物关联');
       toast(link ? '已解除关联' : '人物已合并','ok');
       peopleSearch.value = '';
+      peopleFilter.value = '';
       loadNebula().catch(fail);
       await loadPeople();
     } catch (error) { fail(error); }
     finally { $('#view-people').inert = false; }
   }
 
+  peopleList.onchange = () => {
+    const ids = new Set($$('input:checked', peopleList).map(el => el.value));
+    peopleBulk.hidden = !ids.size;
+    $('span',peopleBulk).textContent = `已选 ${ids.size} 人`;
+    for (const confirmed of [true,false]) {
+      const button = $(confirmed ? '#confirm-selected' : '#revoke-selected');
+      const selected = people.filter(p => ids.has(p.id) && p.confirmed !== confirmed);
+      button.hidden = !selected.length;
+      button.textContent = `${confirmed ? '确认' : '撤销确认'} ${selected.length} 人`;
+      button.onclick = () => confirmMentions(selected,confirmed);
+    }
+  };
+  async function confirmMentions(selected, confirmed) {
+    const action = confirmed ? '确认人名' : '撤销确认';
+    const names = selected.slice(0,4).map(p => `「${p.label}」`).join('、');
+    const note = confirmed ? '确认后列入已识别人物。' : '仅撤销手动确认，有其他依据的人物仍会保留在已识别列表。';
+    if (!await confirmPersonChange(action,`${names}${selected.length > 4 ? '等' : ''}共 ${selected.length} 人。${note}不会将提及计为本人发言。`,action,!confirmed)) return;
+    $('#view-people').inert = true;
+    let done = 0;
+    try {
+      while (done < selected.length) {
+        const ids = selected.slice(done,done+100).map(p => p.id);
+        $('#people-status').textContent = `${action}中… ${done} / ${selected.length}`;
+        const result = await api('/api/people/confirm',{method:'POST',headers:JSON_HEADERS,body:JSON.stringify({ids,confirmed})});
+        if (!result.ok) throw new Error('未能更新人名确认状态');
+        done += ids.length;
+      }
+      toast(`${action}完成，共 ${done} 人`,'ok');
+    } catch (error) { toast(`已处理 ${done} 人，${error.message}`,'error'); }
+    finally {
+      await loadPeople();
+      $('#view-people').inert = false;
+      if (currentView === 'nebula') loadNebula().catch(fail);
+    }
+  }
+
   $('#people-refresh').onclick = () => loadPeople();
   peopleFilter.onchange = peopleSearch.oninput = () => {
     selectedPerson = '';
-    selectedTarget = peopleFilter.value ? '' : peopleSearch.value.trim();
+    selectedTarget = ['', 'recognized', 'unrecognized', 'inferred'].includes(peopleFilter.value) ? peopleSearch.value.trim() : '';
     renderPeople();
   };
   peopleList.onclick = event => {
@@ -5692,6 +5841,140 @@
     if (profile.getBoundingClientRect().top < 68 || getComputedStyle(peopleList.parentElement).position === 'static') {
       profile.scrollIntoView({block:'start'});
     }
+  };
+
+  // ---- Graph quality ----
+  const qualityDialog = $('#quality-dialog'), qualityScope = $('#quality-scope'), qualityFilter = $('#quality-filter');
+  const qualityScan = $('#quality-scan'), qualityStatus = $('#quality-status'), qualityCheck = $('#quality-all');
+  const qualityKinds = {suspect:'疑似误判',weak:'弱推断',hidden:'已忽略',protected:'受保护'};
+  const qualityActions = {
+    repair: {title:'清理误判', note:'按明确标注核对旧规则，停用疑似误判的人名提及和相关共现。', applies:r => r.edges && r.suspect.length},
+    ignore: {title:'清理误判及弱推断', note:'清理旧规则的疑似误判，并停用昵称推断、模型提取的人名提及和相关共现。', applies:r => r.edges && (r.suspect.length || r.weak.length)},
+    restore: {title:'恢复关系', note:'恢复这些记忆中已停用的关系，疑似误判和弱推断可能重新出现。', applies:r => r.hidden.length},
+  };
+  const qualityUrl = '/api/graph/quality', qualitySelected = new Set();
+  let qualityRows = [], qualityMatches = [], qualityPage = 0, qualityScanned = 0;
+  $('#open-quality').onclick = () => qualityDialog.showModal();
+  function resetQuality() {
+    qualityRows = []; qualityMatches = []; qualityScanned = 0;
+    qualitySelected.clear();
+    qualityFilter.hidden = $('#quality-list').hidden = $('.modal-foot',qualityDialog).hidden = true;
+    qualityScan.textContent = '开始扫描';
+    qualityStatus.textContent = $('#quality-error').textContent = $('#quality-outcome').textContent = '';
+    $('#quality-items').replaceChildren();
+    $('.modal-body',qualityDialog).scrollTop = 0;
+  }
+  qualityScope.onchange = () => { resetQuality(); qualityFilter.value = ''; };
+  qualityScan.onclick = () => scanQuality();
+  async function scanQuality(outcome = '') {
+    const filter = qualityFilter.value;
+    resetQuality();
+    $('#quality-outcome').textContent = outcome;
+    qualityScan.disabled = qualityScope.disabled = true;
+    qualityStatus.textContent = '正在扫描…';
+    try {
+      const params = new URLSearchParams({scope:qualityScope.value});
+      while (true) {
+        const page = await api(`${qualityUrl}?${params}`,{cache:'no-store'});
+        qualityRows.push(...page.items);
+        qualityScanned += page.scanned;
+        qualityStatus.textContent = `正在扫描… 已检查 ${fmtNum(qualityScanned)} 条记忆`;
+        if (page.next_before_id == null) break;
+        if (params.has('before_id') && page.next_before_id >= Number(params.get('before_id'))) throw new Error('扫描游标未推进');
+        params.set('before_id',page.next_before_id);
+      }
+      qualityScan.textContent = '重新扫描';
+      qualityFilter.replaceChildren(new Option(`全部结果（${fmtNum(qualityRows.length)}）`,''));
+      for (const [key,name] of Object.entries(qualityKinds)) {
+        qualityFilter.add(new Option(`${name}（${fmtNum(qualityRows.filter(r => r[key].length).length)}）`,key));
+      }
+      qualityFilter.hidden = !qualityRows.length;
+      qualityFilter.value = filter;
+      qualityFilter.onchange();
+    } catch (error) {
+      qualityRows = [];
+      qualityStatus.textContent = '';
+      $('#quality-error').textContent = '扫描失败，请重试。' + error.message;
+    } finally { qualityScan.disabled = qualityScope.disabled = false; }
+  }
+  const actionable = r => qualityActions.ignore.applies(r) || qualityActions.restore.applies(r);
+  function updateQualitySelection() {
+    const rows = [...qualitySelected];
+    qualityCheck.disabled = !qualityMatches.some(actionable);
+    qualityCheck.checked = rows.length > 0 && qualityMatches.every(r => !actionable(r) || qualitySelected.has(r));
+    qualityCheck.indeterminate = rows.length > 0 && !qualityCheck.checked;
+    $('#quality-result').textContent = `已选 ${fmtNum(rows.length)} 条记忆`;
+    for (const button of $$('[data-quality]')) {
+      const {applies,title} = qualityActions[button.dataset.quality];
+      const count = rows.filter(applies).length;
+      button.disabled = !count;
+      $('span',button).textContent = fmtNum(count);
+      button.title = `${title} · 可处理 ${fmtNum(count)} 条记忆`;
+      button.setAttribute('aria-label',button.title);
+    }
+  }
+  function showQualityPage(index) {
+    qualityPage = index;
+    const size = 20, pages = Math.ceil(qualityMatches.length / size);
+    const rows = qualityMatches.slice(index*size,(index+1)*size);
+    $('#quality-list').hidden = $('.modal-foot',qualityDialog).hidden = !rows.length;
+    $('#quality-pages').hidden = pages <= 1;
+    $('#quality-prev').disabled = !index;
+    $('#quality-next').disabled = index+1 >= pages;
+    $('#quality-pages span').textContent = `${index+1} / ${pages}`;
+    $('#quality-items').innerHTML = rows.map(r => `<label class="profile-check">
+      <input type="checkbox" aria-label="选择记忆 #${escapeHtml(r.id)}" ${actionable(r) ? '' : 'disabled'} ${qualitySelected.has(r) ? 'checked' : ''}>
+      <span><strong>#${escapeHtml(r.id)} · ${r.scoped ? '会话记忆' : '主记忆库'}</strong> · 可停用 ${fmtNum(r.edges)} 条关系
+      <span class="form-note">${escapeHtml(r.preview)}</span>
+      ${Object.entries(qualityKinds).map(([key,label]) => r[key].length ? `<span class="form-note"><span class="tag ${key === 'suspect' ? 'summary' : key === 'protected' ? 'fact' : 'neutral'}">${label}</span>${escapeHtml(r[key].join('、'))}</span>` : '').join('')}</span></label>`).join('');
+    $$('#quality-items input').forEach((input,i) => {
+      input.onchange = () => {
+        if (input.checked) qualitySelected.add(rows[i]); else qualitySelected.delete(rows[i]);
+        updateQualitySelection();
+      };
+    });
+    updateQualitySelection();
+  }
+  qualityFilter.onchange = () => {
+    qualitySelected.clear();
+    qualityMatches = qualityFilter.value ? qualityRows.filter(r => r[qualityFilter.value].length) : qualityRows;
+    qualityStatus.textContent = `已扫描 ${fmtNum(qualityScanned)} 条记忆 · ${qualityMatches.length ? `匹配 ${fmtNum(qualityMatches.length)} 条` : '没有匹配的记忆'}`;
+    showQualityPage(0);
+  };
+  qualityCheck.onchange = () => {
+    qualitySelected.clear();
+    if (qualityCheck.checked) qualityMatches.filter(actionable).forEach(r => qualitySelected.add(r));
+    showQualityPage(qualityPage);
+  };
+  for (const dir of [-1,1]) $(dir < 0 ? '#quality-prev' : '#quality-next').onclick = () => {
+    showQualityPage(qualityPage+dir);
+    qualityCheck.focus({preventScroll:true});
+    $('.modal-body',qualityDialog).scrollTop = 0;
+  };
+  for (const button of $$('[data-quality]')) button.onclick = async () => {
+    const action = button.dataset.quality, {title,note,applies} = qualityActions[action];
+    const items = [...qualitySelected].filter(applies).map(({id,stamp}) => ({id,stamp}));
+    const recovery = action === 'restore' ? '' : '可在「已忽略」中恢复。';
+    if (!items.length || !await confirmPersonChange(title,
+      `将处理所选 ${qualitySelected.size} 条记忆中的 ${items.length} 条。${note}按整条记忆处理，保留受保护的人名提及。每批单独保存。${recovery}`,title,action !== 'restore')) return;
+    resetQuality();
+    qualityScan.disabled = qualityScope.disabled = true;
+    let changed = 0, skipped = 0, done = 0;
+    const stats = () => `已提交 ${fmtNum(done)} / ${fmtNum(items.length)} 条记忆 · 变更 ${fmtNum(changed)} 条关系 · 跳过 ${fmtNum(skipped)} 条冲突记忆`;
+    let outcome;
+    try {
+      while (done < items.length) {
+        qualityStatus.textContent = `${title}中 · ${stats()}`;
+        const batch = items.slice(done,done+32);
+        const result = await api(qualityUrl,{method:'POST',headers:JSON_HEADERS,body:JSON.stringify({action,items:batch})});
+        changed += result.changed; skipped += result.skipped; done += batch.length;
+      }
+      outcome = `${title}完成。${stats()}`;
+    } catch (error) { outcome = `${title}中断。${stats()}。${error.message}`; }
+    if (!qualityDialog.open) toast(outcome,done === items.length ? 'ok' : 'error');
+    if (currentView === 'people') loadPeople();
+    if (currentView === 'nebula') loadNebula().catch(fail);
+    await scanQuality(outcome);
   };
 
   // ---- Batches View ----
@@ -5984,7 +6267,7 @@
     },
     rerank: {
       title: '聊天模型与精排',
-      note: '画像可在「人物画像」下独立启用此模型。调整下方连接信息会同时影响精排与画像。',
+      note: '画像学习和语义人名提取可在「人物画像」中独立设置。调整下方连接信息会同时影响这些功能与精排。',
       code: 'settings.rerank',
       fields: [
         ['enabled', '启用精排', '对融合后的前 top_n 条候选调用模型重排，失败自动忽略', null, null, 'bool'],
@@ -6141,6 +6424,7 @@
   }
 
   function syncFormsFromConfig(value) {
+    $('#cfg-entity-mode').value = value?.settings?.entity_mode ?? 'strict';
     $('#cfg-namespace').value = value?.namespace ?? '';
     $('#cfg-transport').value = value?.transport ?? 'stdio';
     $('#cfg-db').value = value?.db ?? '';
@@ -6299,6 +6583,7 @@
   }
 
   const commaList = text => [...new Set(text.split(/[,，]/).map(v => v.trim()).filter(Boolean))];
+  $('#cfg-entity-mode').onchange = e => mutateTopConfig(doc => { (doc.settings ??= {}).entity_mode = e.target.value; });
   $('#cfg-hosts').oninput = e => mutateTopConfig(doc => { (doc.http ??= {}).allowed_hosts = commaList(e.target.value); });
 
   function renderAdapterTokens(tokens) {
@@ -6439,7 +6724,8 @@
       return;
     }
     const p = value?.settings?.profiles || {}, chat = value?.settings?.rerank || {};
-    if ((p.model_enabled ?? chat.enabled) && (typeof chat.model !== 'string' || !chat.model.trim() || !/^https?:\/\//.test(chat.base_url))) {
+    const semantic = value?.settings?.entity_mode === 'semantic';
+    if ((semantic || (p.model_enabled ?? chat.enabled)) && (typeof chat.model !== 'string' || !chat.model.trim() || !/^https?:\/\//.test(chat.base_url))) {
       selectConfigTab('rerank');
       $('#config-status').textContent = '请填写聊天模型名称和以 http:// 或 https:// 开头的服务地址。';
       return;
@@ -6450,8 +6736,14 @@
       $('#config-status').textContent = '向量召回的三项融合权重不能同时为 0。';
       return;
     }
-    const previous = JSON.parse(initialConfigJson || '{}').settings?.profiles || {};
-    if (p.auto_create && !previous.auto_create) {
+    const previous = JSON.parse(initialConfigJson || '{}').settings || {};
+    if (semantic && previous.entity_mode !== 'semantic') {
+      const snapshot = configEditor.value;
+      if (!await askConfirm({title:'启用语义人名提取',danger:false,confirmLabel:'允许发送',
+        message:`新记忆正文的前 2000 字将异步发送给「聊天与精排」中的模型 ${chat.model} 提取人名。请确认允许向该服务发送这些内容。`})) return;
+      if (configEditor.value !== snapshot) return;
+    }
+    if (p.auto_create && !previous.profiles?.auto_create) {
       const snapshot = configEditor.value;
       if (!await askConfirm({title:'开启自动建档',danger:false,confirmLabel:'开启并保存',
         message:`Engram 会检查已有和新增身份，跳过已排除或单独设置的身份。需启用后台学习和画像模型。${profileSampleNote(p)}接入模块按需请求画像。`})) return;

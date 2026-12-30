@@ -245,13 +245,27 @@ class TestImport(unittest.TestCase):
         self.assertIn("v10", self.cli("--apply", reject=True))
         self.assert_empty()
 
-    def test_apply_accepts_v24_and_v25_and_rejects_unknown_future_schemas(self):
-        self.query("PRAGMA user_version=26")
-        self.assertIn("v25", self.cli("--apply", reject=True))
+    def test_apply_accepts_v24_through_v26_and_rejects_unknown_future_schemas(self):
+        self.query("PRAGMA user_version=27")
+        self.assertIn("v26", self.cli("--apply", reject=True))
         self.assert_empty()
-        for version in (24, 25):
-            self.query(f"PRAGMA user_version={version}")
-            self.assertEqual(self.cli("--apply")["edges"], 6)
+        rows = self.query("SELECT id,namespace,logical_key,kind,content,revision FROM memories")
+        self.db = self.root / "upgraded.sqlite3"
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("PRAGMA foreign_keys=OFF")
+            db.executescript((SRC / 'database' / 'schema.sql').read_text(encoding='utf-8'))
+            for version in range(15, 27):
+                db.executescript((SRC / 'database' / 'migrations' / f'v{version}.sql').read_text(encoding='utf-8'))
+                if version == 24:
+                    db.executemany("INSERT INTO memories(id,namespace,logical_key,kind,content,revision,normalized,terms,importance) "
+                                   "VALUES(?,?,?,?,?,?,'','',0.5)", rows)
+                    db.commit()
+                if version >= 24:
+                    result = self.cli("--apply")
+                    self.assertEqual((result["schema"], result["edges"]), (version, 6))
+        self.assertEqual(self.query("SELECT DISTINCT method,suppressed_weight FROM graph_edges"), [("legacy", None)])
+        self.assertEqual(self.query("SELECT * FROM graph_entity_queue"), [])
+        self.assertEqual(self.query("PRAGMA foreign_key_check"), [])
 
 
 if __name__ == "__main__":

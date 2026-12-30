@@ -603,6 +603,16 @@ impl ProfileSettings {
     }
 }
 
+/// Inferred names remain local mentions. Only an explicit opt-in may send text to a model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntityMode {
+    #[default]
+    Strict,
+    Heuristic,
+    Semantic,
+}
+
 /// All tunable settings, nested under the `settings` key of the configuration file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
@@ -612,6 +622,7 @@ pub struct Settings {
     #[serde(alias = "astrbot")]
     pub conversation: ConversationSettings,
     pub features: FeatureSettings,
+    pub entity_mode: EntityMode,
     pub profiles: ProfileSettings,
     pub body: BodySettings,
     pub lifecycle: LifecycleSettings,
@@ -635,11 +646,18 @@ impl Settings {
         self.vector.validate()?;
         self.rerank.validate()?;
         self.profiles.validate()?;
-        if self.profile_model_enabled() && !self.rerank.enabled {
+        if (self.profile_model_enabled() || self.entity_mode == EntityMode::Semantic)
+            && !self.rerank.enabled
+        {
             let mut model = self.rerank.clone();
             model.enabled = true;
             model.validate().map_err(|_| {
-                "profiles.model_enabled 需要在聊天模型中配置有效的服务地址和模型名称".to_owned()
+                let option = if self.entity_mode == EntityMode::Semantic {
+                    "entity_mode=semantic"
+                } else {
+                    "profiles.model_enabled"
+                };
+                format!("{option} 需要在聊天模型中配置有效的服务地址和模型名称")
             })?;
         }
         self.vision.validate()?;

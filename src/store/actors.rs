@@ -88,8 +88,8 @@ pub(crate) fn attach(
     // v10 validates namespace, endpoints and revision. Reinforcing an identical
     // summary reuses its edge, but can supply a new name for the same speaker.
     let edge: i64 = db.query_row(
-        "INSERT INTO graph_edges(source_id,target_id,relation,origin,memory_id,revision,weight,confidence)
-         VALUES (?1,(SELECT id FROM graph_nodes WHERE memory_id=?2),'mentioned_in','auto',?2,?3,1,1)
+        "INSERT INTO graph_edges(source_id,target_id,relation,origin,memory_id,revision,weight,confidence,method)
+         VALUES (?1,(SELECT id FROM graph_nodes WHERE memory_id=?2),'mentioned_in','auto',?2,?3,1,1,'actor')
          ON CONFLICT(source_id,target_id,relation,origin,memory_id) DO UPDATE SET confidence=1 RETURNING id",
         params![node, memory.id, memory.revision], |r| r.get(0),
     )?;

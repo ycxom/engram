@@ -5,13 +5,19 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use axum::{Json, extract::State, http::StatusCode};
-use serde::Serialize;
+use axum::{
+    Json,
+    extract::{Query, State},
+    http::StatusCode,
+};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 
-use super::{AdminState, ApiError, MemoryTools, conflict, diagnostics, profile};
-use crate::settings::Settings;
+use super::{
+    AdminState, ApiError, MemoryTools, conflict, diagnostics, pagination, profile, require,
+};
+use crate::{settings::Settings, store::Store};
 
 pub(crate) struct Learning {
     pub(super) diagnostic_slot: Arc<Semaphore>,
@@ -40,7 +46,18 @@ struct Progress {
     settings: Weak<Settings>,
     version: i64,
     since: Instant,
+    query: ProgressQuery,
     counts: Value,
+}
+
+#[derive(Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct ProgressQuery {
+    details: bool,
+    page: Option<u32>,
+    page_size: Option<usize>,
+    q: String,
+    status: String,
 }
 
 fn now() -> u64 {
@@ -60,31 +77,60 @@ fn paused(s: &Settings) -> Option<&'static str> {
     }
 }
 
-pub(super) async fn status(State(state): State<AdminState>) -> Result<Json<Value>, ApiError> {
+pub(super) async fn status(
+    State(state): State<AdminState>,
+    Query(query): Query<ProgressQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let (page, size) = pagination(query.page, query.page_size)?;
+    require(query.q.chars().count() <= 512, "搜索词过长。")?;
+    require(
+        matches!(
+            query.status.as_str(),
+            "" | "pending"
+                | "running"
+                | "failed"
+                | "waiting"
+                | "empty"
+                | "learned"
+                | "invalidated"
+                | "paused"
+                | "excluded"
+        ),
+        "未知的学习状态。",
+    )?;
     let learning = state.learning.clone();
     let settings = state.service.settings();
     let config = Arc::downgrade(&settings);
     let file = state.reader.is_some();
     let counts = state
         .report(move |store| {
+            let read = |store: &Store| {
+                if query.details {
+                    store.profile_progress_details(page, size, &query.q, &query.status)
+                } else {
+                    store.profile_progress()
+                }
+            };
             // data_version is only comparable on the same connection. For :memory:
             // the writer is also the reader and its own writes do not bump it.
             if !file {
-                return store.profile_progress();
+                return read(store);
             }
             let version = store.profile_data_version()?;
             let mut cache = learning.cache.lock().unwrap();
             if let Some(entry) = cache.as_ref()
                 && entry.version == version
+                && entry.query == query
                 && entry.settings.ptr_eq(&config)
                 && entry.since.elapsed() < Duration::from_secs(10)
             {
                 return Ok(entry.counts.clone());
             }
-            let counts = store.profile_progress()?;
+            let counts = read(store)?;
             *cache = Some(Progress {
                 settings: config,
                 version,
+                query,
                 since: Instant::now(),
                 counts: counts.clone(),
             });
@@ -108,6 +154,7 @@ pub(super) async fn status(State(state): State<AdminState>) -> Result<Json<Value
         "progress":counts,"server_time":time,"paused":reason,"next_at":next,
         "current":schedule.current,"last":schedule.last,
         "auto_create":settings.profiles.auto_create,"min_messages":settings.profiles.min_messages,
+        "max_messages":settings.profiles.max_messages,
         "interval_seconds":settings.profiles.interval_seconds,"refresh_minutes":settings.profiles.refresh_minutes
     })))
 }
@@ -261,6 +308,7 @@ impl Learning {
             let _ = send.send((job, snapshot, response));
         })?;
         let (job, snapshot, response) = receive.await?;
+        let insufficient = matches!(response, Some(Ok(profile::Draft::Insufficient)));
         let failure = response.as_ref().and_then(|r| r.as_ref().err().copied());
         let reader = service.clone();
         service
@@ -271,7 +319,11 @@ impl Learning {
                 }
                 Ok(
                     if store.finish_profile_learning(job, response.and_then(Result::ok))? {
-                        ("updated", "已更新一份画像。")
+                        if insufficient {
+                            ("waiting", "现有线索不足，等待更多本人发言。")
+                        } else {
+                            ("updated", "已更新一份画像。")
+                        }
                     } else if let Some(reason) = failure {
                         ("error", reason)
                     } else {

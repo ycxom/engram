@@ -54,6 +54,8 @@ async fn bot_api_mounts_both_prefixes_behind_the_same_auth_guard() {
     let service = MemoryTools::new(Store::open(Path::new(":memory:"), "test".into()).unwrap());
     let app = app(&service);
     for operation in [
+        "observe",
+        "forget_observation",
         "evidence",
         "recent",
         "timeline",
@@ -82,6 +84,115 @@ async fn remember(app: &Router) -> Value {
     let (status, response) = post(app, "trusted", "remember", &body).await;
     assert_eq!(status, StatusCode::OK);
     response["id"].clone()
+}
+
+#[tokio::test]
+async fn observations_are_personal_idempotent_and_independent_of_replies() {
+    let service = MemoryTools::new(Store::open(Path::new(":memory:"), "test".into()).unwrap());
+    let mut settings = (*service.settings()).clone();
+    settings.profiles.auto_create = true;
+    settings.profiles.min_messages = 12;
+    service
+        .update_settings(settings, || Ok::<_, ()>(()))
+        .unwrap();
+    let app = app(&service);
+    let mut args = json!({"scope":scope(),"actor":{"provider":"chat","account":"123","display_name":"A"},
+        "message_id":"0", "content":"今天打算参加读书会 0", "occurred_at":1732000000});
+    for patch in [
+        json!({"sender":"456"}),
+        json!({"shared":true}),
+        json!({"bot":"chat:123"}),
+        json!({"sender_account":"g:x"}),
+    ] {
+        let mut bad = args.clone();
+        bad["scope"]
+            .as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        assert_eq!(
+            post(&app, "trusted", "observe", &bad).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    for n in 0..12 {
+        args["message_id"] = json!(n.to_string());
+        args["content"] = json!(format!("今天打算参加读书会 {n}"));
+        for created in [true, false] {
+            let (status, reply) = post(&app, "trusted", "observe", &args).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(reply, json!({"created":created}));
+        }
+    }
+    args["content"] = json!("一条冲突消息");
+    assert_eq!(
+        post(&app, "trusted", "observe", &args).await.0,
+        StatusCode::CONFLICT
+    );
+    let mut other = args.clone();
+    other["actor"]["provider"] = json!("other");
+    assert_eq!(
+        post(&app, "trusted", "observe", &other).await.0,
+        StatusCode::FORBIDDEN
+    );
+    args["message_id"] = json!("repeat");
+    args["content"] = json!("  今天打算参加读书会  １１");
+    assert_eq!(
+        post(&app, "trusted", "observe", &args).await.1,
+        json!({"created":false})
+    );
+    let stats = post(&app, "trusted", "stats", &json!({"scope":scope()}))
+        .await
+        .1;
+    for key in ["messages", "memories", "batches"] {
+        assert_eq!(stats[key], 0);
+    }
+    service
+        .run_store(|s| {
+            assert_eq!(s.profile_progress()?["pending"], 1);
+            let job = crate::store::people::profile::Discovery::default()
+                .next(s)?
+                .unwrap();
+            assert_eq!(job.samples.len(), 12);
+            let draft =
+                crate::store::people::profile::Draft::Impression("喜欢看书".into(), "简洁".into());
+            assert!(s.finish_profile_learning(job, Some(draft))?);
+            assert_eq!(s.profile_progress()?["learned"], 1);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let key = json!({"scope":scope(),"actor":args["actor"],"message_id":"11"});
+    let query =
+        json!({"scope":scope(),"actor":args["actor"],"include_profile":true,"query":"读书会"});
+    let response = post(&app, "trusted", "recall", &query).await.1;
+    assert!(
+        response["profile_prompt"]
+            .as_str()
+            .unwrap()
+            .contains("喜欢看书")
+    );
+    assert_eq!(response["hits"], json!([]));
+    for (token, deleted) in [("second", false), ("trusted", true), ("trusted", false)] {
+        assert_eq!(
+            post(&app, token, "forget_observation", &key).await.1,
+            json!({"deleted":deleted})
+        );
+    }
+    assert!(
+        post(&app, "trusted", "recall", &query)
+            .await
+            .1
+            .get("profile_prompt")
+            .is_none()
+    );
+    service
+        .run_store(|s| {
+            assert_eq!(s.profile_progress()?["learned"], 0);
+            assert_eq!(s.profile_progress()?["waiting"], 1);
+            Ok(())
+        })
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

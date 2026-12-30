@@ -87,8 +87,9 @@ class AdapterPolicy:
     def profile(self, scope, actor=None, *, group=None):
         """Return (profile_sample, include_profile). Use the same identity in the API call.
 
-        For multi-author batches require all submitted authors to qualify at capture
-        and flush time. For group reads send profile_group and profile_actor too.
+        Filter messages before archival and observation. Servers with historical
+        sampling can use attributable messages regardless of the legacy flag.
+        For group reads send profile_group and profile_actor too.
         """
         if scope.get('shared') or any((scope.get(k) or '').startswith('g:') for k in ('bot', 'sender_account')):
             return False, False

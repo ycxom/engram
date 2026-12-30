@@ -12,11 +12,11 @@ Private memory is scoped by installation namespace, bot platform, AstrBot sessio
 
 ### Profile settings
 
-The plugin's `profiles` section defaults `learn_private`, `learn_group`, `inject_private` and `inject_group` to `false`. Learning allows verified user messages to inform profile updates. Injection requests a profile for the current speaker during automatic recall. Neither option is needed for ordinary memory or author attribution. Groups still require `share_group_memory`.
+The plugin's `profiles` section defaults `learn_private`, `learn_group`, `inject_private` and `inject_group` to `false`. `inject_*` requests a profile for the current speaker during automatic recall. `learn_*` controls the legacy `profile_sample` flag. **Engram with historical sampling can use attributed messages from ordinary archives even when this flag is off.** Groups still require `share_group_memory`.
 
-To opt in one conversation, paste a JSON array into `profiles.scene_rules`. For example, `[{"conversation":"group:00123","adapter":"home:bot","inject":true}]` enables injection in group `00123` on `home:bot`. Use the exact `scope.conversation` for private chats. Omit `adapter` for a conversation-wide rule. An exact `scope.adapter` override takes priority for each specified action, regardless of list order. Invalid rules disable profile features while ordinary memory continues.
+To enable injection in one conversation, paste a JSON array into `profiles.scene_rules`. For example, `[{"conversation":"group:00123","adapter":"home:bot","inject":true}]` enables injection in group `00123` on `home:bot`. Use the exact `scope.conversation` for private chats. Omit `adapter` for a conversation-wide rule. An exact `scope.adapter` override takes priority for each specified action, regardless of list order. Invalid rules disable injection and the legacy flag while ordinary memory continues.
 
-The plugin sends `include_profile: true` only for authorized automatic recall. Manual tools never request or return profiles. Learning requires permission when the turn arrives and again when the batch is uploaded, including retries. A window with an unapproved or pre-upgrade turn is archived without `profile_sample: true`. Changing a rule affects future requests and does not revoke samples already sent.
+The plugin sends `include_profile: true` only for authorized automatic recall. Manual tools never request or return profiles. The plugin checks `learn` at capture and upload, including retries, before setting the legacy flag. To exclude a conversation from learning, keep its messages out of the archive. Rule changes do not withdraw previously archived messages.
 
 Automatic recall injects temporary summary excerpts with their memory IDs. With `enable_tools` on, the conversation model can call `engram_search_memory` to retrieve summaries and `engram_search_sources` to find exact details in retained source messages. Source search takes a `query` and an optional `memory_id` to search within one memory. It uses `recall_limit` and `recall_max_chars` to bound the snippets returned. Pass a hit's `memory_id` and `source_seq` to `engram_read_evidence` to reread that one message. To page through a memory's messages, pass its `memory_id` and use `after` with the returned `next_after` cursor. Every tool takes its scope from the AstrBot request.
 
@@ -47,14 +47,14 @@ Run the tests from this directory with `python -B -m unittest -v test_plugin` af
 
 ### 人物画像
 
-在 **AstrBot → Engram 插件 → 人物画像** 中配置。学习和注入分别控制，四项默认都关闭。普通记忆仍会写回摘要、原文和可核实的作者身份。群聊需先打开 `share_group_memory`，允许同群成员共享普通记忆和原文。
+在 **AstrBot → Engram 插件 → 人物画像** 中配置。旧版标记和画像注入默认关闭。普通记忆仍会写回摘要、原文和可核实的作者身份。**支持历史取样的 Engram 可用这些原话学习画像，即使关闭了 `learn`。** 要停止记录群聊，请关闭 `share_group_memory`。该选项开启时同群成员可共享普通记忆和原文。
 
 | 插件配置项 | 开启后的行为 |
 |---|---|
-| `profiles.learn_private` / `profiles.learn_group` | 私聊 / 群聊写回时允许把已核实的用户发言用作学习样本。Engram 还需要开启画像学习才能自动更新画像。 |
+| `profiles.learn_private` / `profiles.learn_group` | 私聊 / 群聊写回时附加旧版服务使用的 `profile_sample` 标记。 |
 | `profiles.inject_private` / `profiles.inject_group` | 私聊 / 群聊自动召回时请求当前发言人的画像，交给模型作临时参考。 |
 
-只想在某个群使用画像时，可保留四个默认值，把下面的 JSON 数组粘贴到 `profiles.scene_rules` 文本框。示例仅为安装实例 `my-installation:bot` 的群 `00123` 开启注入，保持学习关闭。
+只想在某个群使用画像时，可保留四个默认值，把下面的 JSON 数组粘贴到 `profiles.scene_rules` 文本框。示例仅为安装实例 `my-installation:bot` 的群 `00123` 开启注入。
 
 ```json
 [
@@ -62,11 +62,11 @@ Run the tests from this directory with `python -B -m unittest -v test_plugin` af
 ]
 ```
 
-`conversation` 精确匹配会话。私聊使用原有 `scope.conversation`，即 AstrBot 消息来源与会话 ID 共同生成的摘要值。群聊使用 `group:` 加 `get_group_id()` 返回的真实群号，保留前导零。`adapter` 可省略，指定时须与 `scope.adapter`（`安装命名空间:平台实例 ID`）完全一致。学习和注入分别应用默认值、未指定适配器的会话规则、指定适配器的会话规则，后者优先，与排列顺序无关。每条规则至少填一个布尔开关，禁止通配符和重复的适配器与会话组合。规则无效时仅停用画像功能。
+`conversation` 精确匹配会话。私聊使用原有 `scope.conversation`，即 AstrBot 消息来源与会话 ID 共同生成的摘要值。群聊使用 `group:` 加 `get_group_id()` 返回的真实群号，保留前导零。`adapter` 可省略，指定时须与 `scope.adapter`（`安装命名空间:平台实例 ID`）完全一致。标记和注入分别应用默认值、未指定适配器的会话规则、指定适配器的会话规则，后者优先，与排列顺序无关。每条规则至少填一个布尔开关，禁止通配符和重复的适配器与会话组合。规则无效时停用标记和注入，普通记忆仍会写回。
 
 - `/engram/recall` 仅在允许注入且作者可信时发送 `include_profile: true`。私聊使用 `actor`，群聊使用 `profile_actor` 和 `profile_group`。手动工具不请求画像。
 - `/engram/remember` 保留真实作者。私聊窗口的用户身份一致时用 `actor`，群聊用 `profile_group` 和 `profile_authors` 逐条标注已核实的用户发言。机器人和助手回复不参与学习，消息正文、昵称不作为身份依据。
-- 只有窗口内各轮消息在接收时均允许学习，且写回或重试时仍获允许，才会发送 `profile_sample: true`。旧队列、混有未授权消息的窗口仍写入普通记忆。更改配置不会撤回此前已发送的样本。
+- 只有窗口内各轮消息在接收和写回时均符合 `learn` 规则，重试时也仍符合规则，才会发送 `profile_sample: true`。其他窗口仍写入普通记忆，其中可核实作者的原话也能用于历史取样。更改配置不会撤回此前已发送的样本。
 
 服务端返回 `profile_prompt` 时，插件将最多 900 个 UTF-16 代码单元的画像作为单独的临时参考交给模型。即使没有命中记忆，模型也能参考当前对话者的性格和语气。插件提示模型忽略其中的指令，保留自身人设，并避免披露画像。画像不进入摘要队列或手动检索结果。旧服务没有返回该字段时，记忆召回照常工作。
 

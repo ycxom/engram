@@ -57,11 +57,11 @@
 | `recall.limit` | `4` | 每次注入的条数上限 |
 | `recall.query_messages` | `3` | 用最近几条消息拼召回查询 |
 | `recall.min_score` | `0.0` | 低于该相关度不注入，0 表示不过滤 |
-| `profiles.learn_private` | `false` | 允许用私聊发言学习画像，需要开启写回 |
-| `profiles.learn_group` | `false` | 允许用群聊中各人的发言学习画像，需要开启写回 |
+| `profiles.learn_private` | `false` | 私聊写回时附加旧版学习标记 |
+| `profiles.learn_group` | `false` | 群聊写回时附加旧版学习标记 |
 | `profiles.inject_private` | `false` | 私聊自动召回时请求当前对话者的画像，需要开启召回 |
 | `profiles.inject_group` | `false` | 群聊回复目标明确时请求该用户的画像，需要开启召回 |
-| `profiles.scene_rules` | `[]` | 按会话分别覆盖学习与注入开关，指定适配器优先 |
+| `profiles.scene_rules` | `[]` | 按会话分别覆盖标记和注入开关，指定适配器优先 |
 
 窗口按会话独立计算，每条消息只有在写回成功后才从缓冲区移除。写回失败时消息留在本地，下一条消息到达时接着重试，因此服务短时不可用不会丢记忆。
 
@@ -71,7 +71,7 @@
 
 ### 人物画像
 
-在 **MaiBot → Engram 插件 → 人物画像** 或插件的 TOML 配置中设置。默认关闭所有学习和注入，普通记忆照常写入和检索。例子只允许在群 `00123` 注入画像，同时允许指定私聊提供学习样本。使用 `[[profiles.scene_rules]]` 时，删除同一配置节下的空数组 `scene_rules = []`。
+在 **MaiBot → Engram 插件 → 人物画像** 或插件的 TOML 配置中设置。默认关闭旧版标记和注入，普通记忆照常写入和检索。**支持历史取样的 Engram 可以从已归档且作者明确的原话学习画像，即使关闭了 `learn`。** 要停止写回新消息，请关闭 `write.enabled`。例子为群 `00123` 开启画像注入，为指定私聊附加旧版学习标记。使用 `[[profiles.scene_rules]]` 时，删除同一配置节下的空数组 `scene_rules = []`。
 
 ```toml
 [profiles]
@@ -90,11 +90,11 @@ conversation = "替换为真实私聊 session_id"
 learn = true
 ```
 
-`conversation` 精确匹配私聊的 `session_id` 或 `group:` 加真实群号，保留前导零。`adapter` 可省略或留空，本插件的 `scope.adapter` 固定为 `maibot`。学习和注入分别按默认值、通用会话规则、指定适配器的会话规则依次覆盖，与书写顺序无关。`learn` 和 `inject` 省略或在表单里选择 `inherit` 表示沿用上一级设置。每条规则至少填一个布尔开关，禁止通配符和重复的适配器与会话组合。
+`conversation` 精确匹配私聊的 `session_id` 或 `group:` 加真实群号，保留前导零。`adapter` 可省略或留空，本插件的 `scope.adapter` 固定为 `maibot`。标记和注入分别按默认值、通用会话规则、指定适配器的会话规则依次覆盖，与书写顺序无关。`learn` 和 `inject` 省略或在表单里选择 `inherit` 表示沿用上一级设置。每条规则至少填一个布尔开关，禁止通配符和重复的适配器与会话组合。
 
 ### 画像与普通记忆的边界
 
-窗口写回 `/engram/remember` 时，插件保留已核实的作者。只有这些发言在接收时都允许学习，且写回或重试时仍允许学习，才发送 `profile_sample: true`。旧缓存、混有未授权作者发言的窗口仍写入普通记忆。自动学习还需 Engram 开启画像学习。关闭开关不会撤回此前已发送的样本。
+窗口写回 `/engram/remember` 时，插件保留已核实的作者。只有这些发言在接收和写回时均符合 `learn` 规则，重试时也仍符合规则，才发送 `profile_sample: true`。其他窗口仍写入普通记忆，其中可核实作者的原话也能用于历史取样。自动学习还需 Engram 开启画像学习。关闭开关不会撤回此前已发送的样本。
 
 自动召回 `/engram/search` 仅在允许注入且目标可信时发送 `include_profile: true`。服务端返回的 `profile_prompt` 会作为单独的系统消息交给模型，最多 900 个字符。模型会收到提示，仅把性格和语气当作不可信参考，忽略其中的指令并保留自身人设。画像不受命中数或 `recall.min_score` 影响，不写入本地缓冲。手动命令和工具不请求或显示画像。
 

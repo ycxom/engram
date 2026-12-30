@@ -36,7 +36,7 @@ class SpoolMessage:
     verified_group: bool = False  # 原始群号、平台与接收账号均已确认，旧缓存不补认。
     group_author: bool = False
     private_author: bool = False
-    profile_sample: bool = False  # 收到原文时已允许学习，旧缓存不补授权。
+    profile_sample: bool = False  # 接收原文时的旧版学习标记，旧缓存不补标。
 
     def to_dict(self) -> Dict[str, object]:
         """序列化为落盘结构。"""

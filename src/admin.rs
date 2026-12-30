@@ -965,9 +965,15 @@ async fn draft_profile(
         Arc::ptr_eq(&snapshot, &state.service.settings()),
         "设置已更新，请重新草拟。",
     )?;
-    Ok(Json(
-        json!({"personality":result.0,"tone":result.1,"count":count}),
-    ))
+    match result {
+        profile::Draft::Insufficient => Err(ApiError::Static(
+            StatusCode::BAD_REQUEST,
+            "现有发言不足以推测交流偏好，请等更多发言后再草拟。",
+        )),
+        profile::Draft::Impression(personality, tone) => Ok(Json(
+            json!({"personality":personality,"tone":tone,"count":count,"stage":profile::stage(count)}),
+        )),
+    }
 }
 
 #[derive(Deserialize)]

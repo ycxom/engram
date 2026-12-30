@@ -116,7 +116,7 @@ class ProfileSceneRule(PluginConfigBase, extra="forbid"):
 
     adapter: str = Field(default="", description="适配器，留空表示不限")
     conversation: str = Field(default="", description="聊天流 ID 或 group:真实群号")
-    learn: Literal["inherit", True, False] = Field(default="inherit", description="学习画像")
+    learn: Literal["inherit", True, False] = Field(default="inherit", description="附加旧版学习标记")
     inject: Literal["inherit", True, False] = Field(default="inherit", description="注入画像")
 
     @field_validator("learn", "inject", mode="before")
@@ -129,14 +129,14 @@ class ProfileSceneRule(PluginConfigBase, extra="forbid"):
 
 
 class ProfilesConfig(PluginConfigBase):
-    """本插件控制哪些会话可提供学习样本和使用画像。"""
+    """本插件控制旧版样本标记和画像注入，普通记忆按写回设置归档。"""
 
     __ui_label__ = "人物画像"
     __ui_icon__ = "user"
     __ui_order__ = 3
 
-    learn_private: bool = Field(default=False, strict=True, description="允许用私聊发言学习画像")
-    learn_group: bool = Field(default=False, strict=True, description="允许用群聊发言学习画像")
+    learn_private: bool = Field(default=False, strict=True, description="附加私聊旧版学习标记。关闭后已归档原话仍可用于历史取样")
+    learn_group: bool = Field(default=False, strict=True, description="附加群聊旧版学习标记。关闭后已归档原话仍可用于历史取样")
     inject_private: bool = Field(default=False, strict=True, description="私聊时向模型提供对方画像")
     inject_group: bool = Field(default=False, strict=True, description="群聊时向回复模型提供目标用户画像")
     scene_rules: List[ProfileSceneRule] = Field(default_factory=list, description="按会话覆盖，指定适配器优先")
@@ -520,7 +520,7 @@ class EngramMemoryPlugin(MaiBotPlugin):
         scope = self._scope_for_stream(stream_id, window)
         group = self._profile_group(window)
         learn, _ = self.config.profiles.permissions(scope, group)
-        # 一批只能传一个学习标记。混有未授权的作者原文时，整批仅作普通记忆。
+        # 旧版标记覆盖整批。支持历史取样的服务按每条原话的作者取样。
         sample = learn and all(item.profile_sample for item in window if item.group_author or item.private_author)
         batch_id = self._batch_id(stream_id, window)
         try:

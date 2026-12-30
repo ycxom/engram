@@ -1814,7 +1814,10 @@
   #profile-summary { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
   #profile-summary p { flex:1 1 240px; }
   #profile-summary strong { display:block; color:var(--ink); }
-  #profile-summary strong.warn { color:var(--danger); }
+  #profile-summary strong.warn, #profile-range-note.warn { color:var(--danger); }
+  #advanced-settings [data-section="profiles"] h3 { color:var(--fact-fg); }
+  #advanced-settings [data-section="profiles"] input[aria-invalid=true] { border-color:var(--danger); }
+  #profile-range-note { color:var(--fact-fg); font-variant-numeric:tabular-nums; }
   #feature-overview { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(215px,100%),1fr)); gap:6px; }
   #feature-overview button { display:flex; justify-content:space-between; align-items:center; min-height:44px; white-space:normal; text-align:left; }
   #feature-overview span { font-size:12px; color:var(--ink-2); }
@@ -1965,6 +1968,22 @@
   .learning-tools { display:grid; grid-template-columns:auto 1fr auto; align-items:start; border-top:1px solid var(--border); padding-top:10px; }
   .learning-tools label { grid-column:-2 / -1; grid-row:1; display:flex; gap:6px; align-items:center; cursor:pointer; }
   .learning-tools input { width:16px; height:16px; accent-color:var(--accent); margin:0; }
+  #learn-details { min-width:0; border-top:1px solid var(--border); }
+  #learn-details summary { min-height:44px; line-height:24px; padding:12px 0 8px; cursor:pointer; color:var(--fact-fg); font-weight:600; }
+  #learn-details summary span { margin-left:8px; font-weight:400; }
+  .sample-tools { display:grid; grid-template-columns:minmax(0,1fr) minmax(140px,.4fr) auto; gap:10px; align-items:end; margin:6px 0 12px; }
+  .sample-tools label { display:grid; gap:5px; font-size:13px; color:var(--ink-2); min-width:0; }
+  .sample-tools .cfg-input { color:var(--ink); }
+  #sample-nav { min-height:34px; }
+  #sample-rows { list-style:none; padding:0; margin:10px 0 0; }
+  #sample-rows li { display:grid; grid-template-columns:minmax(0,1.2fr) minmax(140px,.75fr) auto minmax(0,1.6fr); align-items:center; gap:10px 18px; padding:12px 0; border-top:1px solid var(--border); overflow-wrap:anywhere; font-size:13px; }
+  #sample-rows li:last-child { padding-bottom:2px; }
+  #sample-rows b { font-weight:600; }
+  #sample-rows .tag { font-size:12px; justify-self:start; }
+  #sample-rows .sample-count { font-variant-numeric:tabular-nums; }
+  #sample-rows .sample-basis { display:block; color:var(--ink); margin-bottom:2px; }
+  #learning-panel #sample-rows progress { height:6px; margin:5px 0 0; }
+  #sample-error { margin-top:8px; }
   #view-people .learn-home { display:none; }
   #view-people #learning-panel { padding:14px 16px; }
   #view-people .learn-schedule { padding:10px 12px; }
@@ -1972,6 +1991,11 @@
     .dash-cards { grid-template-columns:repeat(2,minmax(0,1fr)); }
     .dash-grid { grid-template-columns:minmax(0,1fr); }
     #learning-panel .dash-grid { gap:12px; }
+    #sample-rows li { grid-template-columns:minmax(0,1fr) auto; gap:8px 12px; }
+    #sample-rows .tag { grid-row:1; grid-column:2; justify-self:end; align-self:start; }
+    #sample-rows .sample-count, #sample-rows .dash-note { grid-column:1/-1; }
+    #sample-rows .sample-count { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+    #learning-panel #sample-rows progress { flex:1; min-width:0; margin:0; }
   }
   @media(max-width:620px) {
     .dash-cards, .dash-grid { gap:9px; }
@@ -1986,6 +2010,10 @@
     .learn-schedule { padding:10px 12px; }
     #learning-panel .head-actions { width:100%; }
     #learning-panel .btn { flex:1; padding:0 8px; font-size:13px; }
+    #learn-details summary span { display:block; margin:0; }
+    .sample-tools { grid-template-columns:minmax(0,1fr) auto; }
+    .sample-tools label:first-child { grid-column:1/-1; }
+    #sample-nav .inline-row { width:100%; }
   }
   @media(max-width:860px), (any-pointer:coarse) {
     #view-dashboard .btn, #learning-panel .btn, .learning-tools label, #view-people .head-actions button { min-height:44px; }
@@ -1994,6 +2022,7 @@
     #learn-help { grid-column:1 / -1; grid-row:2; }
     .learning-tools label { grid-row:2; }
     #learn-help summary { padding:12px 0; }
+    .sample-tools .cfg-input { min-height:44px; font-size:16px; }
   }
   @media(prefers-reduced-motion:reduce) { #view-dashboard button, #learning-panel button { transition:none; transform:none; } }
 </style>
@@ -2140,18 +2169,19 @@
           <p id="learn-error" class="dash-error" role="alert" hidden></p>
           <div class="dash-grid">
             <div>
-              <div class="dash-pair"><strong id="learn-percent">—</strong><span id="learn-ratio" class="dash-note">正在统计符合条件的账号和绑定…</span></div>
+              <div class="dash-pair"><div class="inline-row"><span class="dash-note">学习覆盖率</span><strong id="learn-percent">—</strong></div><span id="learn-ratio" class="dash-note">正在统计符合条件的账号和绑定…</span></div>
               <progress id="learn-progress" aria-label="画像学习覆盖率" value="0" max="1"></progress>
               <dl class="learn-stats">
                 <div><dt>待学习</dt><dd id="learn-pending">—</dd></div>
                 <div><dt>学习中</dt><dd id="learn-running">—</dd></div>
                 <div><dt>等待重试</dt><dd id="learn-retry">—</dd></div>
-                <div><dt>样本不足</dt><dd id="learn-waiting">—</dd></div>
+                <div><dt>等待发言</dt><dd id="learn-waiting">—</dd></div>
               </dl>
               <div id="learn-criteria" class="dash-note">每轮最多生成一份画像。</div>
             </div>
             <div class="learn-schedule">
               <div class="dash-pair"><span>下次检查</span><b id="learn-next">—</b></div>
+              <div class="dash-note" id="learn-interval"></div>
               <div class="dash-pair"><span>最近学习成功</span><b id="learn-success">—</b></div>
               <div id="learn-activity" hidden></div><div id="learn-last" role="status"></div>
               <div id="learn-retry-time" hidden></div>
@@ -2161,11 +2191,33 @@
             <span id="learn-saved">按账号和绑定分别计算</span>
             <details id="learn-help">
               <summary>进度说明</summary>
-              <p>只有接入模块标为样本的本人原话才参与学习。进度按账号和绑定身份分别计算，包含已有有效学习结果、样本达标待学习、首次生成中或等待重试的身份。已排除的身份和单独关闭学习的画像不参与计算。关闭自动建档后，自动创建的画像也不再计入进度。</p>
-              <p>更新期间，仍有效的画像继续计入已学习。手动运行会提前检查一轮，每轮最多生成一份画像。后台轮流检查，样本未变、尚未到更新时间或仍在等待重试时会跳过。</p>
+              <p>覆盖率表示符合条件的身份中已有有效学习结果的比例。账号和绑定身份分开统计，待学习、首次生成中和等待重试的身份也计入总数。更新中的有效画像仍计为已学习。已排除或单独关闭学习的身份不计入。关闭自动建档后，自动创建的画像也不再计入。</p>
+              <p>后台会从已归档的对话和独立观察中核实本人原话，去重后兼顾近期和较早的发言。本轮可选数受取样上限限制。达到下限后，后台会随新对话更新画像。「立即运行一轮」只提前检查，每轮最多更新一个身份。样本未变、仍在冷却或等待重试时会跳过。</p>
+              <p>学习阶段按当前画像实际使用的原话数划分。1–2 条为「初步印象」，3–11 条为「逐步了解」，12 条及以上为「多次观察」。样本少时，对性格的推测仅供参考。覆盖率和阶段都不代表画像的准确度。</p>
             </details>
             <label><input type="checkbox" id="dashboard-live" checked>自动刷新</label>
           </div>
+          <details id="learn-details">
+            <summary>逐人样本进度<span class="dash-note">查看当前画像依据、本轮可选样本和学习状态</span></summary>
+            <form id="sample-filters" class="sample-tools" role="search" aria-label="查找画像学习身份">
+              <label>姓名、账号或绑定<input type="search" class="cfg-input" id="sample-query" maxlength="512" autocomplete="off" placeholder="输入名称或账号"></label>
+              <label>学习状态<select class="cfg-input" id="sample-filter">
+                <option value="">全部状态</option><option value="waiting">等待发言</option><option value="empty">暂无样本</option>
+                <option value="invalidated">旧证据失效</option><option value="pending">待学习</option><option value="running">学习或更新中</option>
+                <option value="failed">等待重试</option><option value="learned">已有有效画像</option><option value="paused">已暂停</option><option value="excluded">已排除</option>
+              </select></label>
+              <button type="button" id="sample-reset" class="btn">清空筛选</button>
+            </form>
+            <div class="dash-pair" id="sample-nav">
+              <span class="dash-note" role="status" id="sample-matches"></span>
+              <div class="inline-row" hidden>
+                <button class="btn" type="button" id="sample-prev">上一页</button>
+                <button class="btn" type="button" id="sample-next">下一页</button>
+              </div>
+            </div>
+            <p class="dash-error" role="alert" id="sample-error" hidden></p>
+            <ul id="sample-rows" aria-label="各身份的画像依据、可选样本和学习状态"></ul>
+          </details>
         </section>
       </div>
       <div class="dash-grid">
@@ -3096,8 +3148,84 @@
     $('#dash-time').textContent = '记忆统计更新于 ' + clockTime(Date.now()/1000);
   }
 
+  const profileDefaults = {min_messages:3, max_messages:12, interval_seconds:60, refresh_minutes:60};
   const learningUrl = '/api/people/profile/learning';
   const live = $('#dashboard-live'), runLearning = $('#learn-start');
+  const samplePanel = $('#learn-details'), sampleQuery = $('#sample-query'), sampleFilter = $('#sample-filter');
+  const sampleRows = $('#sample-rows'), sampleMatches = $('#sample-matches');
+  let samplePage = 1, sampleTimer;
+  function learningRequest() {
+    if (!samplePanel.open) return learningUrl;
+    return learningUrl + '?' + new URLSearchParams({details:true, page:samplePage, page_size:10,
+      q:sampleQuery.value.trim(), status:sampleFilter.value});
+  }
+
+  function profileBasis(count, stage) {
+    return `依据 ${fmtNum(count)} 条原话` + (stage ? ` · ${stage}` : '');
+  }
+
+  function sampleRow(row, minimum, maximum) {
+    const {label, target_id, status, samples, missing, next_at, learned_at, learned_count, learned_stage, paused, invalidated, changed, queued} = row;
+    const [badge, tone] = {
+      empty:['暂无样本','neutral'], waiting:[row.inconclusive ? '等待发言' : '样本不足','summary'], pending:[next_at ? '待复查' : queued ? '已排队' : '待学习','message'],
+      running:[learned_at ? '更新中' : '学习中','fact'], failed:['等待重试','summary'],
+      learned:['已学习','fact'], paused:['已暂停','neutral'], excluded:['已排除','neutral']
+    }[paused && status !== 'excluded' ? 'paused' : status];
+    const reason = [];
+    if (invalidated) reason.push('旧证据已失效');
+    if (learned_at) reason.push(`更新于 ${fmtTime(learned_at)}`);
+    if (paused) reason.push({excluded:'此身份已排除，不参与学习', manual:'此画像未开启自动学习',
+      auto:'自动建档已关闭', global:'全局画像学习已暂停', model:'画像模型未启用'}[paused]);
+    if (missing && status !== 'excluded') reason.push((!samples ? '暂无有效样本，' : '') + `距学习下限还差 ${missing} 条`);
+    if (!paused) {
+      if (status === 'failed') reason.push(`${fmtTime(next_at)} 后重试`);
+      if (status === 'running') reason.push('模型正在生成画像');
+      if (status === 'pending') reason.push(next_at ? `${fmtTime(next_at)} 后复查` : queued ? '样本已达标，等待模型处理' : '样本已达标，等待自动建档');
+      if (row.inconclusive) reason.push('已有线索不足以判断，等待更多本人发言');
+      else if (status === 'learned' && !missing) reason.push(!changed ? '样本未变' : next_at ? `样本已变，${fmtTime(next_at)} 后复查` : '样本已变，等待更新');
+    }
+    const basis = learned_count ? '当前画像' + profileBasis(learned_count, learned_stage) : '暂无有效学习结果';
+    return `<li><div><b>${escapeHtml(label)}</b><div class="dash-note">${target_id.startsWith('b_') ? '绑定身份' : '平台账号'}</div></div>
+      <div class="sample-count"><span>本轮可选 ${samples} / ${maximum} 条</span><progress max="${maximum}" value="${samples}" aria-label="${escapeHtml(label)}的本轮可选样本" aria-valuetext="可选 ${samples} 条，自动学习下限 ${minimum} 条，每次上限 ${maximum} 条"></progress></div>
+      <span class="tag ${tone}">${badge}</span><div class="dash-note"><b class="sample-basis">${escapeHtml(basis)}</b>${escapeHtml(reason.join(' · '))}</div></li>`;
+  }
+
+  function showSamples({progress:p, min_messages, max_messages}) {
+    if (!samplePanel.open || !p.details) return;
+    samplePage = p.page;
+    const pages = Math.ceil(p.details_total / p.page_size);
+    const message = p.details_total ? `共 ${fmtNum(p.details_total)} 个身份 · 第 ${p.page} / ${pages} 页 · 自动学习下限 ${min_messages} 条 · 每次上限 ${max_messages} 条`
+      : sampleQuery.value.trim() || sampleFilter.value ? '没有匹配的身份，请调整筛选条件。' : '暂无可供学习的账号或绑定。';
+    if (sampleMatches.textContent !== message) sampleMatches.textContent = message;
+    $('#sample-nav .inline-row').hidden = pages <= 1;
+    $('#sample-prev').disabled = p.page <= 1;
+    $('#sample-next').disabled = p.page >= pages;
+    const html = p.details.map(row => sampleRow(row, min_messages, max_messages)).join('');
+    if (sampleRows.innerHTML !== html) sampleRows.innerHTML = html;
+    sampleRows.removeAttribute('aria-busy');
+    $('#sample-error').hidden = true;
+  }
+
+  function loadSamples(page = 1) {
+    clearTimeout(sampleTimer);
+    samplePage = page;
+    if (samplePanel.open) {
+      sampleMatches.textContent = '正在读取样本进度…';
+      sampleRows.setAttribute('aria-busy', 'true');
+      $('#sample-prev').disabled = $('#sample-next').disabled = true;
+    }
+    syncLearning();
+  }
+  samplePanel.ontoggle = () => loadSamples(samplePage);
+  sampleQuery.oninput = event => {
+    clearTimeout(sampleTimer);
+    if (!event.isComposing) sampleTimer = setTimeout(loadSamples, 300);
+  };
+  sampleFilter.onchange = () => loadSamples();
+  $('#sample-filters').onsubmit = event => { event.preventDefault(); loadSamples(); };
+  $('#sample-reset').onclick = () => { $('#sample-filters').reset(); loadSamples(); };
+  $('#sample-prev').onclick = () => loadSamples(samplePage - 1);
+  $('#sample-next').onclick = () => loadSamples(samplePage + 1);
   let learningState, peopleProgress, updatedAt, starting = false, clockTimer;
   function displaySchedule() {
     const {next_at, paused, current, server_time} = learningState;
@@ -3136,26 +3264,29 @@
     $('#learn-retry').textContent = fmtNum(p.retrying);
     $('#learn-waiting').textContent = fmtNum(p.waiting);
     $('#learn-criteria').textContent = (data.auto_create ? '自动建档已开启' : '仅学习单独开启的画像') +
-      ` · 至少 ${data.min_messages} 条不同样本 · 每轮最多生成一份`;
+      ` · 满 ${data.min_messages} 条开始 · 每次最多 ${data.max_messages} 条 · 每轮最多一人`;
+    $('#learn-interval').textContent = `检查间隔 ${data.interval_seconds} 秒 · ` + (data.refresh_minutes === 0
+      ? '无冷却，样本变化后下轮可更新' : `同一身份更新后冷却 ${data.refresh_minutes} 分钟`);
     $('#learn-success').textContent = p.last_learned_at ? fmtTime(p.last_learned_at).slice(5) + ':' + clockTime(p.last_learned_at).slice(-2) : '暂无记录';
     $('#learn-last').textContent = last ? `上轮 ${clockTime(last.finished_at)} · ${last.manual ? '手动' : '定时'} · ${last.message}` : '服务启动后尚未完成检查。';
     $('#learn-last').dataset.error = last?.phase === 'error';
     const retry = $('#learn-retry-time');
     retry.hidden = !p.next_retry_at;
     if (!retry.hidden) retry.textContent = '最早可重试时间 ' + fmtTime(p.next_retry_at);
-    $('#learn-saved').textContent = `自动建档 ${fmtNum(p.automatic)} · 单独设置 ${fmtNum(p.manual)} · 已排除 ${fmtNum(p.excluded)} · 间隔 ${data.interval_seconds} 秒`;
+    $('#learn-saved').textContent = `自动建档 ${fmtNum(p.automatic)} · 单独设置 ${fmtNum(p.manual)} · 已排除 ${fmtNum(p.excluded)}`;
+    showSamples(data);
     displaySchedule();
     clearInterval(clockTimer);
     if (live.checked && !paused) clockTimer = setInterval(displaySchedule, 1000);
   }
 
   // Each view shares the monitor, never refresh the editable directory on a timer.
-  let monitor, summaryTimer, learningTimer;
+  let monitor, learningMonitor, summaryTimer, learningTimer;
   async function pollDashboard(signal, learning) {
     const errorBox = $(learning ? '#learn-error' : '#dash-error');
     let delay = learning ? 5000 : 60000;
     try {
-      const url = learning ? learningUrl : '/api/dashboard?offset_minutes=' + (-new Date().getTimezoneOffset());
+      const url = learning ? learningRequest() : '/api/dashboard?offset_minutes=' + (-new Date().getTimezoneOffset());
       const data = await api(url, {signal});
       if (signal.aborted) return;
       errorBox.hidden = true;
@@ -3168,6 +3299,14 @@
       errorBox.textContent = '刷新失败，已显示的数据可能过期。' + e.message;
       errorBox.hidden = false;
       if (learning) {
+        if (samplePanel.open) {
+          sampleRows.removeAttribute('aria-busy');
+          sampleRows.replaceChildren();
+          sampleMatches.textContent = '';
+          $('#sample-nav .inline-row').hidden = true;
+          $('#sample-error').textContent = '未能加载样本进度，请刷新重试。';
+          $('#sample-error').hidden = false;
+        }
         clearInterval(clockTimer);
         runLearning.disabled = true;
         $('#learn-state').textContent = '状态未知';
@@ -3182,15 +3321,21 @@
       else summaryTimer = timer;
     }
   }
-  function syncMonitor() {
-    monitor?.abort();
+  function syncLearning() {
+    learningMonitor?.abort();
     clearTimeout(learningTimer);
-    clearTimeout(summaryTimer);
     clearInterval(clockTimer);
     if (document.hidden || !['dashboard','people'].includes(currentView)) return;
+    learningMonitor = new AbortController();
+    pollDashboard(learningMonitor.signal, true);
+  }
+  function syncMonitor() {
+    syncLearning();
+    monitor?.abort();
+    clearTimeout(summaryTimer);
+    if (document.hidden || currentView !== 'dashboard') return;
     monitor = new AbortController();
-    pollDashboard(monitor.signal, true);
-    if (currentView === 'dashboard') pollDashboard(monitor.signal, false);
+    pollDashboard(monitor.signal, false);
   }
   live.onchange = syncMonitor;
   document.addEventListener('visibilitychange', syncMonitor);
@@ -5205,6 +5350,12 @@
     if (!modelOn) return '自动建档暂停 · 画像模型未启用';
     return '自动建档已开启';
   }
+  function profileSampleNote(settings, draft = false) {
+    const {min_messages, max_messages} = {...profileDefaults, ...settings};
+    const start = draft ? '手动草拟只需 1 条。' : `满 ${min_messages} 条后开始自动学习，随新对话滚动更新。`;
+    return '从历史对话和独立观察中核实本人原话，去重后兼顾近况和长期表现。' + start +
+      `每次最多发送 ${max_messages} 条给聊天模型，每条最多 320 字。样本少时，对性格的推测仅供参考。`;
+  }
   const peopleList = $('#people-list'), profile = $('#person-profile'), peopleSearch = $('#people-search');
   const peopleFilter = $('#people-filter');
   function matchesProfile(t) {
@@ -5236,7 +5387,7 @@
       const data = await api('/api/people');
       if (request !== peopleRequest) return;
       people = data.people;
-      profileSettings = data.profile_settings;
+      profileSettings = {...profileDefaults, ...data.profile_settings};
       profileModelOn = data.profile_model_enabled;
       // A merge can change the representative ID. Only follow explicit links.
       if (selectedPerson && !people.some(p => p.id === selectedPerson)) {
@@ -5325,8 +5476,9 @@
     const learned = [['性格补充', saved.learned_personality], ['语气补充', saved.learned_tone]].filter(([,text]) => text);
     return `<div id="profile-learning-status">
       <div class="inline-row"><strong>自动学习</strong><span class="tag ${saved.learning ? 'fact' : 'neutral'}">${escapeHtml(status)}</span></div>
-      ${learned.length ? `<dl>${learned.map(([label,text]) => `<dt>${label}</dt><dd>${escapeHtml(text)}</dd>`).join('')}</dl>
-        <small>${saved.learned_at ? fmtTime(saved.learned_at) + ' 更新 · ' : ''}参考了 ${fmtNum(saved.learned_count)} 条原话样本 · 手写内容优先</small>` : ''}
+      ${learned.length ? `<div class="form-note">当前画像${escapeHtml(profileBasis(saved.learned_count, saved.learned_stage))}${saved.learned_stage === '初步印象' ? ' · 性格推测仅供参考' : ''}</div>
+        <dl>${learned.map(([label,text]) => `<dt>${label}</dt><dd>${escapeHtml(text)}</dd>`).join('')}</dl>
+        <small>${saved.learned_at ? fmtTime(saved.learned_at) + ' 更新 · ' : ''}手写内容优先</small>` : ''}
     </div>`;
   }
 
@@ -5368,7 +5520,7 @@
         <div class="person-action"><small>${saved.prompt ? '接入模块按需请求这份画像。' : '还没有可用的画像内容。'}</small>
         <button class="btn sm danger" id="profile-delete">删除画像</button></div>` :
         target.id.startsWith('n_') ? '<p class="form-note">这个账号尚未核实，无法确认本人原话，请手动填写画像。</p>' :
-        `<p class="form-note">${target.excluded ? '已排除此身份。恢复后，Engram 可按全局设置自动建档。' : `${creationState(profileSettings,profileModelOn)}。自动建档至少需要 ${profileSettings.min_messages} 条不同的本人原话，且须由接入模块标为样本。`}</p>
+        `<p class="form-note">${target.excluded ? '已排除此身份。恢复后，Engram 可按全局设置自动建档。' : `${creationState(profileSettings,profileModelOn)}。可核实的本人原话去重后，满 ${profileSettings.min_messages} 条可自动建档，手动草拟只需 1 条。每次最多取 ${profileSettings.max_messages} 条。`}</p>
         <div><button class="btn sm" id="profile-exclude">${target.excluded ? '恢复自动建档' : '排除此身份'}</button></div>`}`);
     const exclude = $('#profile-exclude');
     if (exclude) exclude.onclick = async () => {
@@ -5410,7 +5562,7 @@
     const canPause = !learning.disabled && !!saved?.revision;
     $('#profile-edit-note').textContent = (saved?.automatic ? '保存后改为单独管理。' : target.excluded ? '保存后将解除排除并单独管理。' : '')
       + (learning.disabled ? '请至少填写一项。' : canPause ? '手写内容可留空，已有的有效学习结果会保留。' : '开启自动学习后可留空。') + '每项最多 300 字，请勿填写敏感信息。';
-    $('#profile-learning-note').textContent = `只学习接入模块标为样本的本人原话。最近 96 条有效样本去重后至少有 ${profileSettings.min_messages} 条才会自动学习，每次最多发送 12 条给聊天模型，每条最多 320 字。手写内容优先。`
+    $('#profile-learning-note').textContent = profileSampleNote(profileSettings) + '手写内容优先。'
       + (!profileModelOn || !profileSettings.learning_enabled ? '当前全局学习或画像模型已关闭，重新开启后才会运行。' : '');
     personality.value = saved?.personality || '';
     tone.value = saved?.tone || '';
@@ -5444,7 +5596,7 @@
     draft.textContent = profileModelOn ? 'AI 草拟' : '画像模型已停用';
     draft.onclick = async () => {
       if (!await confirmPersonChange('用原话样本草拟画像',
-        `仅使用接入模块标为样本的本人原话。Engram 会从「${target.label} · ${target.id}」最近 96 条有效样本中去重，最多发送 12 条给聊天模型，每条最多 320 字。草稿不会自动保存，也不会覆盖现有输入。`, '发送并草拟', false)) return;
+        `为「${target.label} · ${target.id}」草拟画像。${profileSampleNote(profileSettings, true)}草稿不会自动保存，也不会覆盖现有输入。`, '发送并草拟', false)) return;
       pending = new AbortController();
       draft.disabled = save.disabled = true;
       draft.textContent = '草拟中…';
@@ -5455,7 +5607,7 @@
         if (pending.signal.aborted) return;
         const fields = [[personality,result.personality],[tone,result.tone]].filter(([,text]) => text?.trim());
         if (!fields.length) throw new Error('没有可用的草稿内容，请手动填写。');
-        $('#profile-suggestion-title').textContent = `AI 草稿 · 参考了 ${result.count} 条原话样本`;
+        $('#profile-suggestion-title').textContent = `AI 草稿 · ${profileBasis(result.count, result.stage)}`;
         $('#profile-suggestion-text').textContent = [result.personality && `性格与偏好　${result.personality}`,result.tone && `回复语气　${result.tone}`].filter(Boolean).join('\n');
         suggestion.hidden = false;
         $('#profile-suggestion-title').focus();
@@ -5727,15 +5879,16 @@
     },
     profiles: {
       title: '人物画像',
-      note: '只有接入模块标为样本的本人原话才用于草拟和学习。接入模块按需请求画像，自行决定如何使用。',
-      headings: {min_messages:'学习频率与样本数量'},
+      note: '画像模型会使用历史对话和独立观察中可核实的本人原话。样本很少时先形成初步印象，之后随新对话逐步修正。接入模块决定发送哪些内容，以及何时使用画像。',
+      headings: {min_messages:'学习区间', interval_seconds:'更新频率'},
       fields: [
         ['auto_create', '自动建档', '为样本达标的账号和绑定身份创建画像，跳过已排除或单独设置的身份。关闭后暂停自动建档和这些画像的更新，已有画像仍可读取。', null, null, 'bool'],
         ['learning_enabled', '后台自动学习', '控制自动建档和单独开启的学习任务。暂停后保留已有画像。', null, null, 'bool'],
         ['model_enabled', '画像使用聊天模型', '用于草拟和后台学习。可独立启用，与精排共用服务地址、模型、密钥和超时设置。', null, null, 'inherit'],
-        ['min_messages', '最少样本数', '最近 96 条有效原话样本去重后，达到此数量才开始自动学习（3–12 条）。', '1', '3', 'number', '12'],
-        ['interval_seconds', '任务间隔（秒）', '每轮最多请求一次模型，完成后再等待 5–3600 秒。', '1', '5', 'number', '3600'],
-        ['refresh_minutes', '成功后复查间隔（分钟）', '每个身份学习成功后等待 1–10080 分钟再检查。样本未变时不调用模型。', '1', '1', 'number', '10080'],
+        ['min_messages', '自动学习下限（条）', '有效原话去重后，达到下限就可以开始学习。填 1–96 的整数，默认 3。', '1', '1', 'number', '96'],
+        ['max_messages', '每次取样上限（条）', '自动学习和手动草拟共用。原话较多时，优先近期并抽取较早的发言。填 1–96 的整数，默认 12，不能低于下限。', '1', '1', 'number', '96'],
+        ['interval_seconds', '后台检查间隔（秒）', '每轮最多为一个身份生成画像，完成后再等待 5–3600 秒。', '1', '5', 'number', '3600'],
+        ['refresh_minutes', '同一身份更新冷却（分钟）', '成功后至少等待 0–10080 分钟，默认 60。填 0 时，有新样本即可在下一轮更新。样本未变时不调用模型。', '1', '0', 'number', '10080'],
       ],
     },
     lifecycle: {
@@ -5935,6 +6088,25 @@
     $(`[data-config-tab="${section}"]`).focus();
   }
 
+  function updateProfileRange() {
+    const lower = $('#cfg-profiles-min_messages'), upper = $('#cfg-profiles-max_messages');
+    const note = $('#profile-range-note');
+    const fields = [lower, upper];
+    for (const input of fields) input.setCustomValidity('');
+    const min = lower.valueAsNumber, max = upper.valueAsNumber;
+    const invalid = fields.filter(input => !input.validity.valid);
+    const reversed = !invalid.length && min > max;
+    const error = reversed ? `自动学习下限 ${min} 条不能大于每次取样上限 ${max} 条。`
+      : invalid.length ? `请为${invalid.map(input => input === lower ? '下限' : '上限').join('和')}填写 1–96 的整数。` : '';
+    for (const input of fields) {
+      const bad = reversed || invalid.includes(input);
+      input.setCustomValidity(bad ? error : '');
+      input.setAttribute('aria-invalid', String(bad));
+    }
+    note.classList.toggle('warn', !!error);
+    note.textContent = error || `自动学习满 ${min} 条开始，手动草拟只需 1 条。每次最多发送 ${max} 条给聊天模型，每条最多 320 字。`;
+  }
+
   function renderSettingsSummary(doc) {
     const s = doc.settings || {}, p = s.profiles || {}, chat = s.rerank || {};
     const modelOn = p.model_enabled ?? chat.enabled;
@@ -5945,7 +6117,7 @@
     status.textContent = state;
     status.classList.toggle('warn', !!p.auto_create && (!ready || p.learning_enabled === false));
     $('#profile-summary span').textContent = modelOn && !ready ? '请先填写聊天模型的服务地址和名称。'
-      : modelOn ? `使用 ${chat.model}，每次最多发送 12 条原话样本，每条最多 320 字。`
+      : modelOn ? `草拟和自动学习使用聊天模型 ${chat.model}。`
       : '如需草拟或自动学习，请启用「画像使用聊天模型」，或开启精排并选择「跟随精排开关」。';
     const overview = $('#feature-overview');
     for (const [key, label, on, hint] of [
@@ -6051,9 +6223,15 @@
           if (step != null) input.step = step;
           if (min != null) input.min = min;
           // Omitted fields in a partial JSON configuration use server defaults.
-          if (group === 'profiles' || group === 'lifecycle' || path.length) input.required = val != null;
+          if (group === 'lifecycle' || path.length) input.required = val != null;
           if (max != null) input.max = max;
           input.value = val ?? '';
+          if (group === 'profiles') {
+            const n = val === undefined ? profileDefaults[key] : val;
+            input.value = typeof n === 'number' ? n : '';
+            input.required = true;
+            input.inputMode = 'numeric';
+          }
           input.oninput = () => {
             if (max != null && input.validity.badInput) return;
             if (input.value === '') {
@@ -6076,9 +6254,16 @@
         help.id = id + '-hint';
         input.setAttribute('aria-describedby', help.id);
         card.appendChild(row);
+        if (group === 'profiles' && (key === 'min_messages' || key === 'max_messages')) {
+          input.setAttribute('aria-describedby', help.id + ' profile-range-note');
+          input.addEventListener('input', updateProfileRange);
+          if (key === 'max_messages') card.insertAdjacentHTML('beforeend','<p id="profile-range-note" class="form-note" role="status"></p>');
+        }
       }
+      if (group === 'profiles') card.insertAdjacentHTML('beforeend', '<p class="form-note"><strong>边聊边更新</strong>　可将学习区间设为 1–24 条，检查间隔设为 15 秒，冷却设为 0 分钟。取样越多、更新越频繁，模型用量和费用越高。</p>');
       container.appendChild(card);
     }
+    updateProfileRange();
     renderSettingsSummary(value);
     syncTokenVisibility();
     selectConfigTab(configTab);
@@ -6248,7 +6433,8 @@
     if (invalid) {
       const section = invalid.closest('[data-section]').dataset.section;
       selectConfigTab(section === 'body' ? 'limits' : section);
-      $('#config-status').textContent = invalid.getAttribute('aria-label') + (invalid.max ? `应为 ${invalid.min} 到 ${invalid.max} 之间的整数。` : `应为不小于 ${invalid.min} 的有效数值。`);
+      $('#config-status').textContent = invalid.validity.customError ? invalid.validationMessage :
+        invalid.getAttribute('aria-label') + (invalid.max ? `应为 ${invalid.min} 到 ${invalid.max} 之间的整数。` : `应为不小于 ${invalid.min} 的有效数值。`);
       invalid.reportValidity();
       return;
     }
@@ -6268,7 +6454,7 @@
     if (p.auto_create && !previous.auto_create) {
       const snapshot = configEditor.value;
       if (!await askConfirm({title:'开启自动建档',danger:false,confirmLabel:'开启并保存',
-        message:'Engram 会检查已有和新增身份，跳过已排除或单独设置的身份。后台学习与画像模型开启后，只有接入模块标为样本的本人原话才会发送给聊天模型，每次最多 12 条，每条最多 320 字。接入模块按需请求画像。'})) return;
+        message:`Engram 会检查已有和新增身份，跳过已排除或单独设置的身份。需启用后台学习和画像模型。${profileSampleNote(p)}接入模块按需请求画像。`})) return;
       if (configEditor.value !== snapshot) return;
     }
     saveBtn.disabled = true;

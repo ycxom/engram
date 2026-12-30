@@ -670,13 +670,7 @@ impl Store {
         namespace: &str,
         actor: &actors::Actor,
     ) -> Result<()> {
-        if self
-            .db
-            .prepare_cached(
-                "SELECT 1 FROM actors WHERE namespace=?1 AND (provider<>?2 OR account<>?3)",
-            )?
-            .exists(params![namespace, actor.provider, actor.account])?
-        {
+        if actors::conflicts(&self.db, namespace, actor)? {
             return Err(crate::social::Forbidden.into());
         }
         Ok(())
@@ -915,6 +909,24 @@ impl Store {
                         ])?;
                 }
                 index.execute(params![seq, context_index(Some(&message.content))])?;
+            }
+        }
+        // profile_sample is a historical adapter hint. Any newly archived
+        // utterance with verifiable authorship can change a profile.
+        if messages.iter().any(|m| m.role == "user") {
+            if !profiles.multi_author {
+                self.wake_binding(namespace)?;
+            }
+            if let Some(a) = actor {
+                self.wake_speaker(a)?;
+            }
+            if let Some((_, authors)) = profiles.authors {
+                let mut seen = HashSet::new();
+                for a in authors.values() {
+                    if seen.insert((&a.provider, &a.account)) {
+                        self.wake_speaker(a)?;
+                    }
+                }
             }
         }
         transaction.commit()?;

@@ -1,7 +1,7 @@
 //! One short reservation transaction, no database lock across the model call.
 use super::{
-    Account, LearningJob, PersonConflict, Result, Store, Transaction, TransactionBehavior, ensure,
-    params, valid_text,
+    Account, Draft, LearningJob, PersonConflict, Result, Store, Transaction, TransactionBehavior,
+    ensure, params, valid_text,
 };
 use rusqlite::{OptionalExtension, Row};
 
@@ -24,7 +24,7 @@ pub(super) struct LearningView<'a> {
     pub status: &'static str,
 }
 
-pub(super) const DUE: &str = "SELECT l.target_id,l.provider,l.account,l.evidence,p.revision
+pub(super) const DUE: &str = "SELECT l.target_id,l.provider,l.account,l.evidence,p.revision,l.inconclusive_hash
     FROM person_profile_learning l CROSS JOIN person_profiles p USING(base,target_id)
     WHERE l.base=?1 AND l.enabled=1 AND l.next_at<=unixepoch() AND (?2 OR NOT p.automatic) AND NOT EXISTS(
         SELECT 1 FROM person_profile_learning WHERE base=?1 AND lease IS NOT NULL AND next_at>unixepoch())
@@ -114,14 +114,18 @@ impl Store {
                         account_from_row(r)?,
                         r.get::<_, String>(3)?,
                         r.get::<_, String>(4)?,
+                        r.get::<_, Option<String>>(5)?,
                     ))
                 })
                 .optional()?;
-            let Some((id, account, previous, revision)) = pending else {
+            let Some((id, account, previous, revision, inconclusive)) = pending else {
                 break;
             };
             let (samples, evidence) = self.profile_evidence(&id, account.as_ref())?;
-            if samples.len() < self.settings.profiles.min_messages || previous == evidence {
+            if samples.len() < self.settings.profiles.min_messages
+                || previous == evidence
+                || inconclusive.is_some_and(|hash| hash == super::evidence::digest(&evidence))
+            {
                 tx.execute(
                     "UPDATE person_profile_learning SET lease=NULL,failures=0,next_at=unixepoch()+?3
                      WHERE base=?1 AND target_id=?2",
@@ -160,7 +164,7 @@ impl Store {
     pub(crate) fn finish_profile_learning(
         &self,
         job: LearningJob,
-        result: Option<(String, String)>,
+        result: Option<Draft>,
     ) -> Result<bool> {
         let base = self.namespace();
         let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
@@ -174,21 +178,33 @@ impl Store {
         if !current || !self.settings.profiles.learning_enabled {
             return Ok(false);
         }
-        let result = result.filter(|(p, t)| valid_text(p, t));
-        let success = if self.valid_evidence_count(&job.id, &job.evidence)?
-            < self.settings.profiles.min_messages
-        {
+        let result = result.filter(|draft| match draft {
+            Draft::Impression(p, t) => valid_text(p, t),
+            Draft::Insufficient => true,
+        });
+        let policy = &self.settings.profiles;
+        let count = self.valid_evidence_count(&job.id, &job.evidence)?;
+        let success = if !(policy.min_messages..=policy.max_messages).contains(&count) {
             tx.execute(
                 "UPDATE person_profile_learning SET lease=NULL,failures=0,next_at=unixepoch()+?3
                 WHERE base=?1 AND target_id=?2",
                 params![base, job.id, CHECK_SECONDS],
             )?;
             false
-        } else if let Some((personality, tone)) = result {
+        } else if let Some(Draft::Insufficient) = result {
+            // A valid abstention must not overwrite a previous impression or
+            // delay new evidence that arrived while the provider was running.
+            tx.execute(
+                "UPDATE person_profile_learning SET lease=NULL,failures=0,next_at=0,inconclusive_hash=?3
+                 WHERE base=?1 AND target_id=?2",
+                params![base, job.id, super::evidence::digest(&job.evidence)],
+            )?;
+            true
+        } else if let Some(Draft::Impression(personality, tone)) = result {
             let shorten = |s: &str| s.trim().chars().take(100).collect::<String>();
             tx.execute(
                 "UPDATE person_profile_learning SET lease=NULL,failures=0,next_at=unixepoch()+?3,
-                 learned_at=unixepoch(),personality=?4,tone=?5,evidence=?6 WHERE base=?1 AND target_id=?2",
+                 learned_at=unixepoch(),personality=?4,tone=?5,evidence=?6,inconclusive_hash=NULL WHERE base=?1 AND target_id=?2",
                 params![base, job.id, self.settings.profiles.refresh_minutes * 60, shorten(&personality), shorten(&tone), job.evidence],
             )?;
             true

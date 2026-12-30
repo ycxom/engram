@@ -1007,7 +1007,7 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
                         {"persona": "other"}, {"adapter": "other"}):
             self.assertFalse(await plugin.search({"scope": {**state["access"]["scope"], **changes}}, keyword))
 
-        # All groups keep authorship, only the matching adapter and group opt into learning.
+        # All groups keep authorship. Only the matching adapter and group set the legacy flag.
         for group, platform in [('7002', 'bot'), ('7001', 'other'), ('7001', 'bot')]:
             event = Event(f'group note {platform} {group}', private=False, group=group, platform_id=platform,
                           conversation=f'{platform}:GroupMessage:{group}')

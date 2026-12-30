@@ -80,10 +80,11 @@ def check(binary, scenario):
             request('/login', login)
             scope = dict(adapter='demo', sender='u1', conversation='personal', persona='demo')
             who = dict(scope=scope, actor=dict(provider='demo', account='u1', display_name='甲'))
-            # The ordinary batch remains searchable and is excluded from the profile draft.
+            # An ordinary attributed archive remains searchable and contributes older evidence.
+            historical = '我希望先看到重点'
             ordinary = request('/engram/remember', dict(
                 who, batch_id='ordinary', summary='ordinary',
-                messages=[dict(id='other', role='user', content='只记忆，不参与学习')]))
+                messages=[dict(id='other', role='user', content=historical)]))
             recalled = request('/engram/recall', dict(who, query='ordinary', mode='fast'))
             assert [hit['memory']['id'] for hit in recalled['hits']] == [ordinary['id']], recalled
             statements = ['我喜欢简短回答', '请先给一句结论', '细节放在后面']
@@ -101,7 +102,7 @@ def check(binary, scenario):
             edit = dict(target, personality='人工设定', tone='', learning=True)
             request('/api/people/profile', edit, 'PUT')
             assert model.started.wait(15), 'no background draft'
-            assert model.samples == [statements[::-1]]
+            assert model.samples == [statements[::-1] + [historical]]
             # The model is blocked until both retrieval and the optional edit have finished.
             query = dict(who, query='unmatched')
             assert 'profile_prompt' not in request('/engram/recall', query)
@@ -136,10 +137,10 @@ def check(binary, scenario):
                 assert saved['prompt'] == result['profile_prompt']
                 assert '编辑后的人工设定' in saved['prompt'] and '偏爱短句' not in saved['prompt']
             else:
-                assert saved['learning'] and saved['learned_count'] == 3
+                assert saved['learning'] and saved['learned_count'] == 4
                 assert saved['prompt'] == result['profile_prompt'] and len(saved['prompt']) <= 900
                 assert all(s in saved['prompt'] for s in ['人工设定', '偏爱短句', '先给结论'])
-                request('/engram/forget_batch', dict(scope=scope, batch_id='one'))
+                request('/engram/forget_batch', dict(scope=scope, batch_id='ordinary'))
                 assert request('/engram/recall', query)['profile_prompt'] == before
             print('PASS', 'manual edit during inference' if cancel else 'learn then withdraw evidence')
         finally:

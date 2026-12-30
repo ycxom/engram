@@ -83,7 +83,7 @@ def valid_group_id(group: object) -> bool:
 
 
 def profile_permissions(config, access: dict, group: str | None) -> tuple[bool, bool]:
-    """Resolve learn and inject independently. Invalid rules disable profiles only."""
+    """Resolve the legacy sample flag and injection without changing archival."""
     profiles = config.get("profiles")
     if config.get("enabled") is not True or not isinstance(profiles, dict):
         return False, False

@@ -245,12 +245,13 @@ class TestImport(unittest.TestCase):
         self.assertIn("v10", self.cli("--apply", reject=True))
         self.assert_empty()
 
-    def test_apply_accepts_v23_and_rejects_unknown_future_schemas(self):
-        self.query("PRAGMA user_version=24")
-        self.assertIn("v23", self.cli("--apply", reject=True))
+    def test_apply_accepts_v24_and_v25_and_rejects_unknown_future_schemas(self):
+        self.query("PRAGMA user_version=26")
+        self.assertIn("v25", self.cli("--apply", reject=True))
         self.assert_empty()
-        self.query("PRAGMA user_version=23")
-        self.assertEqual(self.cli("--apply")["edges"], 6)
+        for version in (24, 25):
+            self.query(f"PRAGMA user_version={version}")
+            self.assertEqual(self.cli("--apply")["edges"], 6)
 
 
 if __name__ == "__main__":

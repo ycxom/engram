@@ -555,6 +555,9 @@ impl RerankSettings {
     }
 }
 
+/// The candidate window and the storage limit for verified profile references.
+pub(crate) const PROFILE_WINDOW: usize = 96;
+
 /// A missing model switch preserves the original opt-in through the reranker.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -563,6 +566,7 @@ pub struct ProfileSettings {
     pub learning_enabled: bool,
     pub auto_create: bool,
     pub min_messages: usize,
+    pub max_messages: usize,
     pub interval_seconds: u64,
     pub refresh_minutes: i64,
 }
@@ -574,6 +578,7 @@ impl Default for ProfileSettings {
             learning_enabled: true,
             auto_create: false,
             min_messages: 3,
+            max_messages: 12,
             interval_seconds: 60,
             refresh_minutes: 60,
         }
@@ -582,9 +587,18 @@ impl Default for ProfileSettings {
 
 impl ProfileSettings {
     fn validate(&self) -> Result<(), String> {
-        check(self.min_messages, 3..=12, "profiles.min_messages")?;
+        check(
+            self.max_messages,
+            1..=PROFILE_WINDOW,
+            "profiles.max_messages",
+        )?;
+        check(
+            self.min_messages,
+            1..=self.max_messages,
+            "profiles.min_messages",
+        )?;
         check(self.interval_seconds, 5..=3600, "profiles.interval_seconds")?;
-        check(self.refresh_minutes, 1..=10_080, "profiles.refresh_minutes")?;
+        check(self.refresh_minutes, 0..=10_080, "profiles.refresh_minutes")?;
         Ok(())
     }
 }
@@ -678,13 +692,33 @@ mod tests {
         doc["settings"]["rerank"] = json!({"base_url":"http://localhost/v1", "model":"test"});
         let cfg = crate::parse_config(&doc).unwrap();
         assert!(cfg.settings.profile_model_enabled() && !cfg.settings.rerank.enabled);
+        for (input, min, max) in [
+            (json!({}), 3, 12),
+            (json!({"min_messages":12}), 12, 12),
+            (
+                json!({"min_messages":1,"max_messages":1,"refresh_minutes":0}),
+                1,
+                1,
+            ),
+            (json!({"min_messages":2,"max_messages":24}), 2, 24),
+            (json!({"min_messages":96,"max_messages":96}), 96, 96),
+        ] {
+            doc["settings"]["profiles"] = input;
+            let profiles = crate::parse_config(&doc).unwrap().settings.profiles;
+            assert_eq!((profiles.min_messages, profiles.max_messages), (min, max));
+        }
         for invalid in [
             json!({"auto_clients":["unknown"]}),
             json!({"scene_rules":[]}),
             json!({"learn_private":true}),
-            json!({"min_messages":2}),
+            json!({"min_messages":0}),
             json!({"min_messages":13}),
+            json!({"min_messages":4,"max_messages":3}),
+            json!({"max_messages":0}),
+            json!({"max_messages":97}),
+            json!({"max_messages":3.5}),
             json!({"interval_seconds":4}),
+            json!({"refresh_minutes":-1}),
             json!({"refresh_minutes":10081}),
         ] {
             doc["settings"]["profiles"] = invalid;

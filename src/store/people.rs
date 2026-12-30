@@ -206,6 +206,45 @@ impl Store {
                 ));
             }
         }
+        // An observed speaker has a profile endpoint but no searchable memory or
+        // graph node. Only the current display name is needed for the directory.
+        let mut observed = self.db.prepare_cached(
+            "SELECT o.provider,o.account,coalesce((SELECT display_name FROM profile_observations n
+               WHERE n.base=o.base AND n.provider=o.provider AND n.account=o.account AND n.display_name<>''
+               ORDER BY seq DESC LIMIT 1),'') FROM profile_observations o
+             WHERE o.base=?1 GROUP BY o.base,o.provider,o.account"
+        )?;
+        let mut rows = observed.query([base])?;
+        while let Some(r) = rows.next()? {
+            let a = Account {
+                provider: r.get(0)?,
+                account: r.get(1)?,
+            };
+            let key = account_id(base, &a.provider, &a.account);
+            graph.entry(key.clone()).or_default();
+            if display {
+                let name = r.get_ref(2)?.as_str()?;
+                let endpoint = format!("{} / {}", a.provider, a.account);
+                let label = if name.is_empty() {
+                    endpoint.clone()
+                } else {
+                    format!("{name} · {endpoint}")
+                };
+                if labels.get(&key).is_none_or(|old| old == &endpoint) {
+                    labels.insert(key.clone(), label);
+                }
+                speakers.push((
+                    key,
+                    a,
+                    if name.is_empty() {
+                        endpoint
+                    } else {
+                        name.to_owned()
+                    },
+                    String::new(),
+                ));
+            }
+        }
         let mut groups = HashMap::<&str, String>::new();
         for b in &self.settings.social.bindings {
             let key = binding_id(base, b);
@@ -241,7 +280,9 @@ impl Store {
             let p = people.entry(roots[&key].clone()).or_default();
             p.name(&label, 0);
             p.accounts.insert(a);
-            p.scopes.insert(scene);
+            if !scene.is_empty() {
+                p.scopes.insert(scene);
+            }
         }
         for (key, node, ns, label, account, alias, actor, fixed) in nodes {
             let p = people.entry(roots[&key].clone()).or_default();

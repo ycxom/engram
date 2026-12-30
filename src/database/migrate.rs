@@ -28,6 +28,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/v21.sql"),
     include_str!("migrations/v22.sql"),
     include_str!("migrations/v23.sql"),
+    include_str!("migrations/v24.sql"),
+    include_str!("migrations/v25.sql"),
 ];
 pub(crate) const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
 
@@ -85,13 +87,146 @@ fn apply(db: &Connection, from: u32, target: u32) -> Result<()> {
                     insert.execute(params![seq, crate::store::context_index(Some(content))])?;
                 }
             }
-            5 | 22 | 23 => ensure!(
+            5 | 22..=25 => ensure!(
                 !db.prepare("PRAGMA foreign_key_check")?.exists([])?,
                 "foreign key violation during memory migration to v{next}"
             ),
             _ => {}
         }
     }
+    Ok(())
+}
+
+#[test]
+fn v25_preserves_learning_state_and_restored_evidence() -> Result<()> {
+    fn snapshot(db: &Connection, sql: &str) -> rusqlite::Result<Vec<Vec<rusqlite::types::Value>>> {
+        let mut stmt = db.prepare(sql)?;
+        let columns = stmt.column_count();
+        stmt.query_map([], |row| (0..columns).map(|i| row.get(i)).collect())?
+            .collect()
+    }
+
+    let mut db = Connection::open_in_memory()?;
+    reference_schema(&db, 24)?;
+    db.execute_batch(
+        "PRAGMA foreign_keys=ON;
+         INSERT INTO memories(id,namespace,kind,content,normalized,terms,importance)
+            VALUES(7,'room','summary','summary','summary','summary',0.5);
+         INSERT INTO memory_batches(namespace,batch_id,memory_id) VALUES('room','a',7),('room','b',7);
+         WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<12)
+         INSERT INTO memory_sources(seq,namespace,batch_id,message_id,role,content)
+            SELECT n,'room',CASE WHEN n=12 THEN 'b' ELSE 'a' END,n,'user','quote '||n FROM ids;
+         INSERT INTO person_profiles(base,target_id,label,personality,tone)
+            VALUES('base','a_x','X','',''),('base','b_y','Y','manual','');
+         INSERT INTO person_profile_learning(rowid,base,target_id,provider,account,next_at,lease,failures,learned_at,personality,tone,enabled)
+            VALUES(17,'base','a_x','qq','x',123,'busy',2,97,'quiet','warm',1),
+                  (38,'base','b_y',NULL,NULL,456,NULL,1,NULL,'','',0);
+         INSERT INTO profile_restored_evidence
+            SELECT 'base','a_x',seq,7,1,printf('%064x',seq) FROM memory_sources;
+         UPDATE person_profile_learning SET evidence=(
+            SELECT json_group_array(json_array(seq,memory_id,revision,digest)) FROM profile_restored_evidence
+         ) WHERE target_id='a_x';",
+    )?;
+    let queries = [
+        "SELECT rowid,base,target_id,provider,account,next_at,lease,failures,learned_at,personality,tone,evidence,enabled
+         FROM person_profile_learning ORDER BY rowid",
+        "SELECT * FROM profile_restored_evidence ORDER BY seq",
+        "SELECT name,sql FROM sqlite_schema WHERE type IN ('index','trigger') ORDER BY name",
+    ];
+    let before = queries
+        .into_iter()
+        .map(|sql| snapshot(&db, sql))
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    initialize(&mut db)?;
+    initialize(&mut db)?;
+    assert_eq!(version(&db)?, SCHEMA_VERSION);
+    assert!(db.pragma_query_value(None, "foreign_keys", |row| row.get::<_, bool>(0))?);
+    assert!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?);
+    assert_eq!(
+        db.pragma_query_value(None, "integrity_check", |row| row.get::<_, String>(0))?,
+        "ok"
+    );
+    for (sql, expected) in queries.into_iter().zip(before) {
+        assert_eq!(snapshot(&db, sql)?, expected, "{sql}");
+    }
+    let confirmations = || {
+        db.query_row("SELECT count(*) FROM profile_restored_evidence", [], |r| {
+            r.get::<_, i64>(0)
+        })
+    };
+    db.execute("UPDATE memory_sources SET content='edited' WHERE seq=1", [])?;
+    assert_eq!(confirmations()?, 11);
+    db.execute(
+        "UPDATE memory_batches SET profile_sample=1 WHERE batch_id='a'",
+        [],
+    )?;
+    assert_eq!(confirmations()?, 1);
+    db.execute("DELETE FROM person_profiles WHERE target_id='a_x'", [])?;
+    assert_eq!(confirmations()?, 0);
+    Ok(())
+}
+
+#[test]
+fn v25_accepts_up_to_96_references_and_defaults_to_an_empty_array() -> Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    reference_schema(&db, 24)?;
+    db.execute_batch(
+        "INSERT INTO person_profiles(base,target_id,label,personality,tone)
+            VALUES('base','a_old','X','',''),('base','a_new','Y','','');
+         INSERT INTO person_profile_learning(base,target_id) VALUES('base','a_old');",
+    )?;
+    let update = "UPDATE person_profile_learning SET evidence=?1 WHERE target_id='a_old'";
+    let evidence = |count| {
+        let refs: Vec<_> = (1..=count)
+            .map(|seq| (seq, 7, 1, format!("{seq:064x}")))
+            .collect();
+        serde_json::to_string(&refs)
+    };
+    assert!(db.execute(update, [evidence(13)?]).is_err());
+    initialize(&mut db)?;
+    assert_eq!(db.execute(update, [evidence(96)?])?, 1);
+    assert!(db.execute(update, [evidence(97)?]).is_err());
+    db.execute(
+        "INSERT INTO person_profile_learning(base,target_id) VALUES('base','a_new')",
+        [],
+    )?;
+    assert!(
+        db.prepare(
+            "SELECT 1 FROM person_profile_learning
+         WHERE target_id='a_new' AND evidence='[]' AND enabled=1 AND inconclusive_hash IS NULL"
+        )?
+        .exists([])?
+    );
+    Ok(())
+}
+
+#[test]
+fn v25_rejects_orphaned_restored_evidence_and_rolls_back() -> Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    reference_schema(&db, 24)?;
+    db.execute(
+        "INSERT INTO profile_restored_evidence VALUES('base','a_missing',91,7,1,printf('%064x',1))",
+        [],
+    )?;
+    let error = initialize(&mut db).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("foreign key violation during memory migration to v25")
+    );
+    assert_eq!(version(&db)?, 24);
+    assert!(
+        db.prepare("SELECT 1 FROM profile_restored_evidence WHERE seq=91")?
+            .exists([])?
+    );
+    assert!(
+        db.prepare(
+            "SELECT 1 FROM sqlite_schema
+         WHERE name='person_profile_learning' AND sql LIKE '%BETWEEN 0 AND 12%'"
+        )?
+        .exists([])?
+    );
     Ok(())
 }
 

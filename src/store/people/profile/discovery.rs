@@ -11,6 +11,7 @@ pub(crate) struct Discovery {
     binding: usize,
     last_namespace: Option<String>,
     group_cursor: Option<(String, String)>,
+    schedule: Option<(usize, usize, i64)>,
 }
 
 impl Discovery {
@@ -18,6 +19,22 @@ impl Discovery {
         let policy = &store.settings.profiles;
         if !policy.learning_enabled {
             return Ok(None);
+        }
+        // Re-evaluate idle profiles when the window changes, including a config
+        // edited while offline. Never shorten a provider retry or steal a lease.
+        let schedule = (
+            policy.min_messages,
+            policy.max_messages,
+            policy.refresh_minutes,
+        );
+        if self.schedule != Some(schedule) {
+            store.db.execute(
+                "UPDATE person_profile_learning SET next_at=coalesce(learned_at+?2,0)
+                 WHERE base=?1 AND enabled=1 AND lease IS NULL AND failures=0
+                 AND next_at<>coalesce(learned_at+?2,0)",
+                params![store.namespace(), policy.refresh_minutes * 60],
+            )?;
+            self.schedule = Some(schedule);
         }
         if policy.auto_create {
             self.discover_one(store)?;
@@ -34,6 +51,7 @@ impl Discovery {
         )?;
         let mut speaker = store.db.prepare_cached(
             "SELECT provider,account FROM profile_authors WHERE base=?1 AND (provider,account)>(?2,?3)
+             UNION ALL SELECT provider,account FROM profile_observations WHERE base=?1 AND (provider,account)>(?2,?3)
              ORDER BY provider,account LIMIT 1",
         )?;
         let mut known = store.db.prepare_cached(
@@ -82,7 +100,9 @@ impl Discovery {
                             })
                             .optional()?
                         else {
-                            *self = Self::default();
+                            self.binding = 0;
+                            self.last_namespace = None;
+                            self.group_cursor = None;
                             break;
                         };
                         self.group_cursor = Some((a.provider.clone(), a.account.clone()));

@@ -35,15 +35,22 @@ impl Actor {
     }
 }
 
+/// The first observation can precede the first archived reply. Both must
+/// identify the same sender for a given personal conversation namespace.
+pub(super) fn conflicts(db: &Connection, namespace: &str, actor: &Actor) -> Result<bool> {
+    Ok(db.prepare_cached(
+        "SELECT 1 FROM actors WHERE namespace=?1 AND (provider<>?2 OR account<>?3)
+         UNION ALL SELECT 1 FROM profile_observations WHERE namespace=?1 AND (provider<>?2 OR account<>?3)"
+    )?.exists(params![namespace, actor.provider, actor.account])?)
+}
+
 /// Check before a write can retire the only edge through a revision change.
 pub(crate) fn check_scope(db: &Connection, namespace: &str, actor: &Actor) -> Result<()> {
     actor.validate().map_err(anyhow::Error::msg)?;
-    let mismatch: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM actors WHERE namespace=?1 AND (provider<>?2 OR account<>?3))",
-        params![namespace, actor.provider, actor.account],
-        |r| r.get(0),
-    )?;
-    ensure!(!mismatch, "actor conflicts with this sender scope");
+    ensure!(
+        !conflicts(db, namespace, actor)?,
+        "actor conflicts with this sender scope"
+    );
     Ok(())
 }
 

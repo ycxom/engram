@@ -1,4 +1,4 @@
-"""Split a pre-v22 config into v23 server settings and private, adapter-side rules.
+"""Split a pre-v22 config into server settings and private, adapter-side rules.
 
 Run offline before upgrading. Neither input is edited. Treat both outputs as
 private. Review the rules in the trusted adapter before enabling its new calls.

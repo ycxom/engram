@@ -25,6 +25,7 @@ mod context;
 #[cfg(test)]
 mod feature_tests;
 mod feedback;
+mod observation;
 mod records;
 mod reinforce;
 mod relationship;
@@ -61,6 +62,8 @@ pub fn routes(service: MemoryTools, body_bytes: usize) -> Router {
         .route("/get", post(get))
         .route("/search_sources", post(search_sources))
         .route("/remember", post(remember))
+        .route("/observe", post(observation::observe))
+        .route("/forget_observation", post(observation::forget))
         .route("/memorize", post(memorize))
         .route("/evidence", post(evidence))
         .route("/forget", post(forget))

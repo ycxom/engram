@@ -1,4 +1,4 @@
-"""Exercise explicit sampling, automatic profile creation and retrieval with a local model."""
+"""Exercise historical evidence, automatic profile creation and retrieval with a local model."""
 import argparse
 import json
 import secrets
@@ -28,6 +28,10 @@ class Model(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         samples = json.loads(body['messages'][-1]['content'])
         account = next((a for a, texts in SAMPLES.items() if sorted(texts) == sorted(samples)), None)
+        if samples == ['你好呀']:
+            account = 'inconclusive'
+        elif samples == ['我喜欢回答简洁一点', '你好呀']:
+            account = 'early'
         if (self.path != '/v1/chat/completions' or body['model'] != 'profile-test'
                 or self.headers.get('Authorization') != 'Bearer ' + self.server.key or not account):
             self.server.error = ('unexpected model request', self.path, body['model'], samples)
@@ -40,7 +44,13 @@ class Model(BaseHTTPRequestHandler):
         if self.server.fail:
             self.send_error(503, 'private provider details')
             return
-        personality, tone = DRAFTS[account]
+        if account in ('inconclusive', 'early'):
+            system = body['messages'][0]['content']
+            if f'初步印象（依据 {len(samples)} 条发言）' not in system or '勿当成固定性格' not in system:
+                self.server.error = 'missing early stage and uncertainty'
+            personality, tone = ('', '') if account == 'inconclusive' else ('可能喜欢简短回答', '')
+        else:
+            personality, tone = DRAFTS[account]
         content = json.dumps(dict(personality=personality, tone=tone))
         raw = json.dumps(dict(choices=[dict(message=dict(content=content))])).encode()
         self.send_response(200)
@@ -170,7 +180,8 @@ def check(binary):
             request('/login', login)
             path = '/api/people/profile/learning'
             document = request('/api/config')
-            assert set(document['settings']['profiles']) == set(profiles)
+            assert document['settings']['profiles'] == dict(profiles, max_messages=12)
+            assert (request(path)['min_messages'], request(path)['max_messages']) == (3, 12)
             assert 'accounts' not in document['settings']
             document['settings']['profiles']['scene_rules'] = [dict(conversation='group:42', learn=True)]
             request('/api/config', document, method='PUT', expected=400)
@@ -195,24 +206,20 @@ def check(binary):
                             dict(profile_group=None), dict(actor=authors['new0']),
                             dict(scope=dict(room, conversation='group:777'))]:
                 request('/engram/remember', {**body, **invalid}, token=primary, expected=400)
-            # Retrying a saved batch with a different flag cannot add evidence retroactively.
+            # Unattributed shared messages must stay unattributed on replay.
             before = dict(body, batch_id='before', summary='普通群聊记录',
-                          messages=[dict(m, content='未采样的发言 ' + m['id']) for m in messages])
+                          profile_authors={}, messages=[dict(m, content='未知发言 ' + m['id']) for m in messages])
             before.pop('profile_sample')
             original = request('/engram/remember', before, token=primary)
-            # Attribution survives without sampling. Neither speaker has evidence for a draft.
-            for account in SAMPLES:
-                profile, target = current(account)
-                assert profile is None
-                request('/api/people/profile/draft', target, expected=400)
-            retry = request('/engram/remember', dict(before, profile_sample=True), token=primary)
+            retry = request('/engram/remember', dict(before, profile_sample=True, profile_authors=authors), token=primary)
             assert original['created'] and not retry['created'] and retry['id'] == original['id']
             assert request(path)['progress']['pending'] == 0
-            # The same person can contribute explicit samples in both individual and shared windows.
+            # Combine ordinary archives with attributed shared windows. Deduplicate across scopes.
             request('/engram/remember', dict(scope=dict(room, conversation='group:43'),
                     actor=who('existing')['actor'], batch_id='one', summary='单人群窗口', profile_sample=True,
                     messages=[dict(id='one', role='user', content=SAMPLES['existing'][0])]), token=primary)
-            remember('existing', 'private', ['只记忆，不采样'], profile_sample=False)
+            remember('existing', 'private', [SAMPLES['existing'][0]], profile_sample=False)
+            body.pop('profile_sample')
             request('/engram/remember', body, token=primary)
             assert request(path)['progress']['pending'] == 2
             for count in (1, 2):
@@ -225,7 +232,7 @@ def check(binary):
             assert sorted(model.calls) == ['existing', 'new'], model.calls
             first, target = learned('existing')
             second, other = learned('new')
-            print('PASS explicit samples, immutable batch retries and mixed speaker attribution')
+            print('PASS archived samples, immutable batch retries and mixed speaker attribution')
 
             def speaker(account):
                 scope = dict(room, sender=account, sender_account='demo:' + account)
@@ -335,6 +342,27 @@ def check(binary):
             run()
             assert wait_for('idle')['progress']['retrying'] == 1
             assert model.calls == ['existing', 'new'], model.calls
+            model.fail = False
+            configure(min_messages=1, max_messages=24)
+            remember('early', 'hello', ['你好呀'], profile_sample=True)
+            run()
+            waiting = wait_for('waiting')['progress']
+            assert waiting['waiting'] == 1 and waiting['retrying'] == 1
+            details = request(path + '?details=true&status=waiting')['progress']['details']
+            assert len(details) == 1 and details[0]['inconclusive'] and not details[0]['missing']
+            check_prompt(dict(who('early'), include_profile=True), None)
+            run()
+            wait_for('idle')
+            assert model.calls.count('inconclusive') == 1
+            request('/api/people/profile/draft', current('early')[1], expected=400)
+            remember('early', 'preference', ['我喜欢回答简洁一点'], profile_sample=True)
+            run()
+            assert wait_for('updated')['progress']['waiting'] == 0
+            result, target = current('early')
+            assert result['learned_count'] == 2 and result['learned_stage'] == '初步印象'
+            assert '依据 2 条' in result['prompt'] and '可能喜欢简短回答' in result['prompt']
+            check_profile('early', target, result['prompt'])
+            print('PASS inconclusive greeting waits for new input, then updates with 2 utterances across MCP and recall')
             configure(learning_enabled=False)
             assert request(path)['paused'] and request(path)['next_at'] is None
             request(path, method='POST', expected=409)
@@ -347,9 +375,8 @@ def check(binary):
         try:
             wait_ready()
             request('/login', login)
-            remember('existing', 'ordinary', ['普通记忆一', '普通记忆二', '普通记忆三'])
-            request('/api/people/profile/draft', current('existing')[1], expected=400)
-            remember('existing', 'before', SAMPLES['existing'], profile_sample=True)
+            remember('existing', 'ordinary', SAMPLES['existing'][:2])
+            remember('existing', 'before', SAMPLES['existing'][2:], profile_sample=False)
             assert request('/api/people/profile/learning')['progress']['pending'] == 0
             assert current('existing')[0] is None
             configure(auto_create=True)

@@ -33,9 +33,10 @@
       "auto_create": false,
       "learning_enabled": true,
       "model_enabled": null,
-      "min_messages": 3,
-      "interval_seconds": 60,
-      "refresh_minutes": 60
+      "min_messages": 1,
+      "max_messages": 24,
+      "interval_seconds": 15,
+      "refresh_minutes": 0
     },
     "search": {
       "weight_relevance": 0.5,

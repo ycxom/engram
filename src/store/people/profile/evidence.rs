@@ -1,18 +1,32 @@
 //! The model sees original messages. Only their references and digests survive the job.
 use super::{Account, Result, Store, account_id, params};
+use crate::settings::PROFILE_WINDOW;
 use crate::store::{namespace_bounds, normalized_content};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
+// Preserve the v16 tuple for archived messages. Standalone observation N uses
+// [-N, 0, 1, digest], a disjoint domain with no synthetic summary or graph edge.
 type Reference = (i64, i64, i64, String);
+
+struct Quote {
+    order: (i64, i64),
+    seq: i64,
+    memory: i64,
+    revision: i64,
+    text: String,
+}
 
 enum Quotes {
     Individual,
+    EarlyIndividual,
     Group,
+    EarlyGroup,
+    Restored,
     Reference,
 }
 
-fn digest(text: &str) -> String {
+pub(super) fn digest(text: &str) -> String {
     format!("{:x}", Sha256::digest(text))
 }
 
@@ -33,7 +47,7 @@ impl Store {
         &self,
         id: &str,
         account: Option<&Account>,
-        mut visit: impl FnMut(&str) -> Result<bool>,
+        mut visit: impl FnMut(&str) -> Result<()>,
     ) -> Result<()> {
         let base = self.namespace();
         if let Some(b) = self.profile_binding(id) {
@@ -54,56 +68,67 @@ impl Store {
         }
         let (low, high) = namespace_bounds(base)?;
         let mut stmt = self.db.prepare_cached(
-            "SELECT namespace FROM actors a WHERE provider=?1 AND account=?2
-             AND CAST(namespace AS BLOB)>=?3 AND CAST(namespace AS BLOB)<?4
-             ORDER BY (SELECT s.seq FROM memory_sources s CROSS JOIN memory_batches b
-                       ON b.namespace=s.namespace AND b.batch_id=s.batch_id
-                       WHERE s.namespace=a.namespace AND s.role='user' AND s.actor_node_id=a.node_id
-                       AND b.profile_sample=1 AND b.multi_author=0 ORDER BY s.seq DESC LIMIT 1) DESC",
+            "SELECT namespace FROM actors WHERE provider=?1 AND account=?2
+             AND namespace>=CAST(?3 AS TEXT) AND namespace<CAST(?4 AS TEXT)",
         )?;
-        let mut scopes = 0;
         let mut rows = stmt.query(params![a.provider, a.account, low, high])?;
         while let Some(row) = rows.next()? {
             let ns: String = row.get(0)?;
-            // Only count scopes that contributed valid evidence.
-            if is_sender(&ns, base, &a.provider, &a.account) && visit(&ns)? {
-                scopes += 1;
-                if scopes == 12 {
-                    break;
-                }
+            if is_sender(&ns, base, &a.provider, &a.account) {
+                visit(&ns)?;
             }
         }
         Ok(())
     }
 
     // Use the same ownership and lifecycle checks for drafting, committing and
-    // reading. Limit only after filtering so ordinary traffic cannot push
-    // selected samples out of either recent window.
+    // reading. Pre-v17 messages lack an actor pointer. Only infer authorship
+    // inside a verified personal scope, on an unchanged, unshared summary
+    // with its original actor edge. Never infer it from a name or mention.
     fn quote_sql(&self, quotes: Quotes) -> String {
         let active = self.typed_active_on("m", "NULL", false);
         let individual = "memory_sources s LEFT JOIN profile_authors p ON p.seq=s.seq";
         let (sources, filter, order) = match quotes {
-            Quotes::Individual => (
+            Quotes::Individual | Quotes::EarlyIndividual => (
                 individual,
                 "s.namespace=?1 AND b.multi_author=0",
-                "ORDER BY s.seq DESC LIMIT 96",
+                if matches!(quotes, Quotes::Individual) { "ORDER BY s.seq DESC LIMIT 96" } else { "ORDER BY s.seq ASC LIMIT 96" },
             ),
-            Quotes::Group => (
+            Quotes::Group | Quotes::EarlyGroup => (
                 "profile_authors p CROSS JOIN memory_sources s ON s.seq=p.seq",
                 "p.base=?1 AND p.provider=?3 AND p.account=?4 AND b.multi_author=1",
-                "ORDER BY p.seq DESC LIMIT 96",
+                if matches!(quotes, Quotes::Group) { "ORDER BY p.seq DESC LIMIT 96" } else { "ORDER BY p.seq ASC LIMIT 96" },
             ),
-            Quotes::Reference => (individual, "s.seq=?1", ""),
+            Quotes::Restored => (
+                "profile_restored_evidence r CROSS JOIN memory_sources s ON s.seq=r.seq LEFT JOIN profile_authors p ON p.seq=s.seq",
+                "r.base=?1 AND r.target_id=?3 AND r.memory_id=m.id AND r.revision=m.revision",
+                "LIMIT 12",
+            ),
+            Quotes::Reference => (
+                "memory_sources s LEFT JOIN profile_authors p ON p.seq=s.seq
+                 LEFT JOIN profile_restored_evidence r ON r.seq=s.seq AND r.target_id=?3 AND r.base=?4",
+                "s.seq=?1",
+                "",
+            ),
+        };
+        let (restored, expected) = match quotes {
+            Quotes::Reference | Quotes::Restored => {
+                ("(r.memory_id=m.id AND r.revision=m.revision)", "r.digest")
+            }
+            _ => ("0", "NULL"),
         };
         format!("SELECT s.seq,m.id,m.revision,substr(s.content,1,320),s.namespace,a.provider,a.account,
-                   p.base,p.provider,p.account
+                   p.base,p.provider,p.account,{expected}
             FROM {sources}
             CROSS JOIN memory_batches b ON b.namespace=s.namespace AND b.batch_id=s.batch_id
             CROSS JOIN memories m ON m.id=b.memory_id AND m.namespace=b.namespace
             LEFT JOIN actors a ON a.namespace=s.namespace
-            WHERE {filter} AND s.role='user' AND b.profile_sample=1 AND m.kind='summary' AND {active}
+            WHERE {filter} AND s.role='user' AND m.kind='summary' AND {active}
             AND ((b.multi_author=1 AND p.revision=m.revision AND s.actor_node_id IS NULL AND NOT ?2) OR
-             (b.multi_author=0 AND p.seq IS NULL AND ((?2 AND s.actor_node_id IS NULL) OR (s.actor_node_id=a.node_id
+             (b.multi_author=0 AND p.seq IS NULL AND ((?2 AND s.actor_node_id IS NULL AND m.revision=1) OR
+              ((s.actor_node_id=a.node_id OR (s.actor_node_id IS NULL AND b.origin IS NULL AND b.profile_adapter IS NULL
+                AND ({restored} OR (m.revision=1 AND NOT EXISTS (
+                    SELECT 1 FROM memory_batches other WHERE other.memory_id=m.id AND other.batch_id<>b.batch_id)))))
               AND EXISTS(SELECT 1 FROM graph_edges e WHERE e.source_id=a.node_id
               AND e.memory_id=m.id AND e.revision=m.revision AND e.origin='auto'
               AND e.relation='mentioned_in' AND (e.expires_at IS NULL OR e.expires_at>unixepoch()))))))
@@ -118,6 +143,11 @@ impl Store {
     ) -> Result<bool> {
         let ns = row.get_ref(4)?.as_str()?;
         let base = self.namespace();
+        if let Some(expected) = row.get_ref(10)?.as_str_or_null()?
+            && digest(row.get_ref(3)?.as_str()?) != expected
+        {
+            return Ok(false);
+        }
         if let Some(author_base) = row.get_ref(7)?.as_str_or_null()? {
             let provider = row.get_ref(8)?.as_str()?;
             let account = row.get_ref(9)?.as_str()?;
@@ -149,6 +179,9 @@ impl Store {
         let mut stmt = self
             .db
             .prepare_cached(&self.quote_sql(Quotes::Individual))?;
+        let mut early = self
+            .db
+            .prepare_cached(&self.quote_sql(Quotes::EarlyIndividual))?;
         let mut quotes = Vec::new();
         let mut collect = |mut rows: rusqlite::Rows<'_>| -> Result<bool> {
             let before = quotes.len();
@@ -156,48 +189,104 @@ impl Store {
                 if !self.quote_matches_target(id, row, binding.as_deref())? {
                     continue;
                 }
-                quotes.push((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, String>(3)?,
-                ));
+                let seq = row.get(0)?;
+                quotes.push(Quote {
+                    order: (seq, 0),
+                    seq,
+                    memory: row.get(1)?,
+                    revision: row.get(2)?,
+                    text: row.get(3)?,
+                });
             }
-            Ok(quotes.len() > before)
+            Ok(quotes.len() - before == PROFILE_WINDOW)
         };
         self.visit_sample_namespaces(id, account, |ns| {
-            collect(stmt.query(params![ns, binding.is_some()])?)
+            if collect(stmt.query(params![ns, binding.is_some()])?)? {
+                collect(early.query(params![ns, binding.is_some()])?)?;
+            }
+            Ok(())
         })?;
+        if binding.is_some() || id.starts_with("a_") {
+            let mut restored = self.db.prepare_cached(&self.quote_sql(Quotes::Restored))?;
+            collect(restored.query(params![self.namespace(), binding.is_some(), id])?)?;
+        }
         if let Some(a) = account
-            && id.starts_with("a_")
+            && account_id(self.namespace(), &a.provider, &a.account) == id
         {
             let mut groups = self.db.prepare_cached(&self.quote_sql(Quotes::Group))?;
-            collect(groups.query(params![self.namespace(), false, a.provider, a.account])?)?;
+            let args = params![self.namespace(), false, a.provider, a.account];
+            if collect(groups.query(args)?)? {
+                let mut early = self
+                    .db
+                    .prepare_cached(&self.quote_sql(Quotes::EarlyGroup))?;
+                collect(early.query(args)?)?;
+            }
+            let mut observations = self.db.prepare_cached(
+                "SELECT seq,after_source,content,namespace FROM profile_observations
+                 WHERE base=?1 AND provider=?2 AND account=?3 ORDER BY seq DESC LIMIT 96",
+            )?;
+            let mut rows = observations.query(params![self.namespace(), a.provider, a.account])?;
+            while let Some(row) = rows.next()? {
+                if is_sender(
+                    row.get_ref(3)?.as_str()?,
+                    self.namespace(),
+                    &a.provider,
+                    &a.account,
+                ) {
+                    let seq: i64 = row.get(0)?;
+                    quotes.push(Quote {
+                        order: (row.get(1)?, seq),
+                        seq: -seq,
+                        memory: 0,
+                        revision: 1,
+                        text: row.get(2)?,
+                    });
+                }
+            }
         }
-        quotes.sort_unstable_by_key(|q| std::cmp::Reverse(q.0));
-        quotes.truncate(96);
+        quotes.sort_unstable_by_key(|q| std::cmp::Reverse(q.order));
         let mut seen = HashSet::new();
         let mut counts = HashMap::new();
         let mut selected = Vec::new();
-        for (seq, memory, revision, text) in quotes {
-            let key = normalized_content(&text);
+        for quote in quotes {
+            let key = normalized_content(&quote.text);
             if key.is_empty() || !seen.insert(key) {
                 continue;
             }
-            let round = counts.entry(memory).or_insert(0);
-            selected.push((*round, std::cmp::Reverse(seq), memory, revision, text));
+            let round = counts
+                .entry(if quote.memory == 0 {
+                    quote.seq
+                } else {
+                    quote.memory
+                })
+                .or_insert(0);
+            selected.push((*round, std::cmp::Reverse(quote.order), quote));
             *round += 1;
         }
         // Prefer one distinct quote per memory before taking a second, then
         // restore newest-first order to keep the model input deterministic.
         selected.sort_unstable_by_key(|q| (q.0, q.1));
-        selected.truncate(12);
+        let limit = self.settings.profiles.max_messages;
+        // Keep most slots for recent conversations. Spread the remaining
+        // slots over older evidence instead of letting a burst erase it.
+        // With just one extra candidate retain the normal rolling window.
+        if selected.len() > limit + 1 && limit > 1 {
+            let older = (limit / 3).max(1);
+            let recent = limit - older;
+            selected[recent..].sort_unstable_by_key(|q| q.1);
+            let span = selected.len() - recent;
+            for i in 0..older {
+                let index = recent + (i + 1) * span / older - 1;
+                selected.swap(recent + i, index);
+            }
+        }
+        selected.truncate(limit);
         selected.sort_unstable_by_key(|q| q.1);
         let (samples, refs): (Vec<_>, Vec<Reference>) = selected
             .into_iter()
-            .map(|(_, seq, m, r, text)| {
-                let reference = (seq.0, m, r, digest(&text));
-                (text, reference)
+            .map(|(_, _, q)| {
+                let reference = (q.seq, q.memory, q.revision, digest(&q.text));
+                (q.text, reference)
             })
             .unzip();
         Ok((samples, serde_json::to_string(&refs)?))
@@ -207,7 +296,8 @@ impl Store {
     /// another batch still reinforces the same summary at the same revision.
     pub(super) fn valid_evidence_count(&self, id: &str, evidence: &str) -> Result<usize> {
         let refs: Vec<Reference> = serde_json::from_str(evidence)?;
-        if !(3..=12).contains(&refs.len()) {
+        // Changing the next sampling range does not revoke an existing result.
+        if !(1..=PROFILE_WINDOW).contains(&refs.len()) {
             return Ok(0);
         }
         let base = self.namespace();
@@ -217,7 +307,31 @@ impl Store {
         }
         let mut stmt = self.db.prepare_cached(&self.quote_sql(Quotes::Reference))?;
         for (seq, m, r, hash) in &refs {
-            let mut rows = stmt.query(params![seq, binding.is_some()])?;
+            if *seq < 0 {
+                let Some(observation) = seq.checked_neg() else {
+                    return Ok(0);
+                };
+                if binding.is_some() || *m != 0 || *r != 1 {
+                    return Ok(0);
+                }
+                let mut obs = self.db.prepare_cached(
+                    "SELECT namespace,provider,account,content FROM profile_observations WHERE base=?1 AND seq=?2"
+                )?;
+                let mut rows = obs.query(params![base, observation])?;
+                let Some(row) = rows.next()? else {
+                    return Ok(0);
+                };
+                let provider = row.get_ref(1)?.as_str()?;
+                let account = row.get_ref(2)?.as_str()?;
+                if !is_sender(row.get_ref(0)?.as_str()?, base, provider, account)
+                    || account_id(base, provider, account) != id
+                    || digest(row.get_ref(3)?.as_str()?) != *hash
+                {
+                    return Ok(0);
+                }
+                continue;
+            }
+            let mut rows = stmt.query(params![seq, binding.is_some(), id, base])?;
             let Some(row) = rows.next()? else {
                 return Ok(0);
             };
@@ -238,7 +352,10 @@ fn profile_queries_use_bounded_indexes() -> Result<()> {
     let store = Store::open(std::path::Path::new(":memory:"), "main".into())?;
     for sql in [
         store.quote_sql(Quotes::Individual),
+        store.quote_sql(Quotes::EarlyIndividual),
         store.quote_sql(Quotes::Group),
+        store.quote_sql(Quotes::EarlyGroup),
+        store.quote_sql(Quotes::Restored),
         store.quote_sql(Quotes::Reference),
         super::learning::DUE.to_owned(),
     ] {

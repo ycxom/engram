@@ -270,7 +270,7 @@ async def run(binary: Path, *, keep: bool) -> None:
             (other["message_id"], "qq", "30000", "group:g-2", None, 1),
             (target["message_id"], "qq", "20000", "group:g-2", None, 1),
         ], rows
-        checks.append("两个群均按原文记录作者，只有插件允许的群进入学习样本")
+        checks.append("两个群均按原文记录作者，只有匹配规则的群附加旧版学习标记")
 
         await plugin.on_unload()
     finally:

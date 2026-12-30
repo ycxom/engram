@@ -1,4 +1,4 @@
-//! Administrative identities are a projection. They never grant access to a namespace.
+//! Administrative identities are a projection of stable endpoints and their links.
 use super::{Store, namespace_bounds, normalized_content};
 use crate::social::Binding;
 use anyhow::{Result, ensure};
@@ -177,10 +177,11 @@ impl Store {
         // summary or an implicit link to another person in that conversation.
         let mut authors = self.db.prepare(&format!(
             "SELECT DISTINCT p.provider,p.account,b.profile_adapter,p.scene FROM profile_authors p
-             JOIN astrbot_sources s ON s.seq=p.seq
-             JOIN astrbot_batches b ON b.namespace=s.namespace AND b.batch_id=s.batch_id
+             JOIN memory_sources s ON s.seq=p.seq
+             JOIN memory_batches b ON b.namespace=s.namespace AND b.batch_id=s.batch_id
              JOIN memories m ON m.id=b.memory_id AND m.namespace=b.namespace
-             WHERE p.base=?1 AND p.revision=m.revision AND {active}"
+             WHERE p.base=?1 AND b.multi_author=1 AND s.role='user' AND s.actor_node_id IS NULL
+                AND m.kind='summary' AND p.revision=m.revision AND {active}"
         ))?;
         let mut rows = authors.query([base])?;
         let mut speakers = Vec::new();
@@ -198,7 +199,10 @@ impl Store {
                     key,
                     a,
                     label,
-                    format!("{} · {}", r.get_ref(2)?.as_str()?, r.get_ref(3)?.as_str()?),
+                    match r.get_ref(2)?.as_str_or_null()? {
+                        Some(adapter) => format!("{adapter} · {}", r.get_ref(3)?.as_str()?),
+                        None => r.get(3)?,
+                    },
                 ));
             }
         }
@@ -261,7 +265,7 @@ impl Store {
             if let Some(alias) = alias {
                 p.name(&alias, 5);
             }
-            if let Some(raw) = ns.strip_prefix("\0astrbot:")
+            if let Some(raw) = ns.strip_prefix(crate::store::CONVERSATION_PREFIX)
                 && let Ok(Value::Array(parts)) = serde_json::from_str(raw)
                 && let (Some(Value::String(adapter)), Some(Value::String(chat))) =
                     (parts.get(1), parts.get(2))
@@ -388,8 +392,7 @@ impl Store {
         Ok(json!({"ok":true}))
     }
 
-    // Use a node's own edge or a binding's exact sender namespace. Neither a
-    // same-name hit nor a memory shared via a social grant establishes authorship.
+    // A name match alone cannot establish authorship.
     fn person_evidence(&self) -> String {
         let active = self.typed_active_on("m", "NULL", false);
         format!("SELECT j.value AS person,m.id,m.created_at,m.last_seen_at,
@@ -407,10 +410,10 @@ impl Store {
              WHERE e.relation='co_occurs_with' AND (e.expires_at IS NULL OR e.expires_at>unixepoch()) AND {active}
              UNION ALL
              SELECT json_extract(j.value,'$[0]'),m.id,m.created_at,m.last_seen_at,1,NULL
-             FROM json_each(?2) j CROSS JOIN astrbot_batches b ON b.namespace=json_extract(j.value,'$[1]')
+             FROM json_each(?2) j CROSS JOIN memory_batches b ON b.namespace=json_extract(j.value,'$[1]')
              JOIN memories m ON m.id=b.memory_id AND m.namespace=b.namespace
-             WHERE m.kind='summary' AND {active} AND EXISTS (
-                SELECT 1 FROM astrbot_sources s WHERE s.namespace=b.namespace AND s.batch_id=b.batch_id AND s.role='user')")
+             WHERE b.multi_author=0 AND m.kind='summary' AND {active} AND EXISTS (
+                SELECT 1 FROM memory_sources s WHERE s.namespace=b.namespace AND s.batch_id=b.batch_id AND s.role='user')")
     }
 
     fn evidence_keys<'a>(
@@ -458,22 +461,10 @@ impl Store {
             "SELECT 1 FROM people_links WHERE base=?1 AND (left_id=?2 OR right_id=?2)
              UNION ALL SELECT 1 FROM inferred_people WHERE base=?1 AND rejected=0 AND (left_id=?2 OR right_id=?2) LIMIT 1",
         )?;
-        let mut keys = vec![key.to_string()];
-        for id in &direct.bindings {
-            if let Some(b) = self.settings.social.binding(id) {
-                let other = binding_id(self.namespace(), b);
-                if other != key {
-                    keys.push(other);
-                }
-            }
-        }
-        for id in keys {
-            if check.exists(params![self.namespace(), id])? {
-                let directory = self.load_directory(false)?;
-                if let Some(root) = directory.roots.get(key) {
-                    return self.evidence_status(&directory.people[root]);
-                }
-                break;
+        if check.exists(params![self.namespace(), key])? {
+            let directory = self.load_directory(false)?;
+            if let Some(root) = directory.roots.get(key) {
+                return self.evidence_status(&directory.people[root]);
             }
         }
         Ok(status)
@@ -510,45 +501,10 @@ impl Store {
         )
     }
 
-    pub(crate) fn binding_familiar(&self, id: &str) -> Result<bool> {
-        let Some(b) = self.settings.social.binding(id) else {
-            return Ok(false);
-        };
-        let _snapshot = self
-            .db
-            .is_autocommit()
-            .then(|| self.db.unchecked_transaction())
-            .transpose()?;
-        let bindings = self
-            .settings
-            .social
-            .bindings
-            .iter()
-            .filter(|other| {
-                other.id == id || (!b.person.trim().is_empty() && b.person == other.person)
-            })
-            .map(|other| other.id.clone())
-            .collect();
-        Ok(self
-            .linked_status(
-                &binding_id(self.namespace(), b),
-                &Person {
-                    bindings,
-                    ..Person::default()
-                },
-            )?
-            .0)
-    }
-
-    #[cfg(test)]
-    fn people_list(&self) -> Result<Value> {
-        self.people_with_profiles(&[])
-    }
-
-    pub(crate) fn people_with_profiles(&self, clients: &[String]) -> Result<Value> {
+    pub(crate) fn people_with_profiles(&self) -> Result<Value> {
         let tx = self.db.unchecked_transaction()?;
         let mut directory = self.directory()?;
-        self.populate_profiles(&mut directory, clients)?;
+        self.populate_profiles(&mut directory)?;
         let mut people = directory.people;
         let (nodes, senders) = self.evidence_keys(people.values())?;
         // Rank metadata first. Fetch a bounded preview only for the newest
@@ -588,7 +544,7 @@ impl Store {
         let mut profiles = people.into_values().collect::<Vec<_>>();
         profiles.sort_by_key(|p| std::cmp::Reverse(p.last_seen));
         Ok(
-            json!({"people":profiles,"profile_clients":clients,"profile_settings":self.settings.profiles,
+            json!({"people":profiles,"profile_settings":self.settings.profiles,
             "profile_model_enabled":self.settings.profile_model_enabled()}),
         )
     }
@@ -639,7 +595,7 @@ mod tests {
         for room in ["a", "b"] {
             remember(
                 &s,
-                &format!("\0astrbot:{}", json!(["base", "qq", room, "bot", "98765"])),
+                &format!("\0engram:{}", json!(["base", "qq", room, "bot", "98765"])),
                 room,
                 Some("qq"),
             )?;
@@ -651,7 +607,7 @@ mod tests {
             "INSERT INTO person_links VALUES(?1,'other','98765','小雨','小雨')",
             [node],
         )?;
-        let list = s.people_list()?;
+        let list = s.people_with_profiles()?;
         let people = list["people"].as_array().unwrap();
         assert_eq!(people.len(), 2);
         assert_ne!(people[0]["label"], people[1]["label"]);
@@ -668,7 +624,7 @@ mod tests {
         s.people_link(&a, &b)?;
         assert_eq!(s.recognition("other", "98765")?, (true, true));
         assert!(s.people_link(&a, &b).is_err());
-        let list = s.people_list()?;
+        let list = s.people_with_profiles()?;
         let link = &list["people"][0]["links"][0];
         assert!(link["left_label"].as_str().unwrap().contains("98765"));
         let id = link["id"].as_i64().unwrap();
@@ -719,10 +675,10 @@ mod tests {
         }
         let account = s.account_person("qq", "98765")?.unwrap();
         let binding = s.binding_person("b")?.unwrap();
-        assert!(!s.binding_familiar("b")?);
+        assert_ne!(binding, account);
         s.people_link(&account, &binding)?;
-        assert!(s.binding_familiar("b")?);
-        let list = s.people_list()?;
+        assert_eq!(s.binding_person("b")?, Some(account));
+        let list = s.people_with_profiles()?;
         let p = &list["people"][0];
         assert_eq!(p["memories"].as_array().unwrap().len(), 20);
         assert_eq!(p["first_seen"], 1);
@@ -730,7 +686,7 @@ mod tests {
         assert_eq!(p["label"], "正式称呼");
         assert!(p["aliases"].as_array().unwrap().contains(&json!("昵称1")));
         s.people_unlink(p["links"][0]["id"].as_i64().unwrap())?;
-        assert!(!s.binding_familiar("b")?);
+        assert_eq!(s.binding_person("b")?, Some(binding));
         Ok(())
     }
 
@@ -746,21 +702,34 @@ mod tests {
             "发言",
             None,
         )?;
-        let tx = s.db.unchecked_transaction()?;
-        assert!(s.binding_familiar("a")?);
-        tx.commit()?;
+        assert_eq!(
+            s.people_with_profiles()?["people"][0]["memories"][0]["role"],
+            "author"
+        );
         assert_eq!(s.binding_person("a")?, s.binding_person("b")?);
         let memory = remember(&s, "base", "提及", None)?;
         let node = mention(&s, memory)?;
         let unknown = s.person_map()?[&node].0.clone();
         let binding = s.binding_person("a")?.unwrap();
         s.people_link(&binding, &unknown)?;
-        assert_eq!(s.people_list()?["people"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            s.people_with_profiles()?["people"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
         for b in &mut s.settings.social.bindings {
             b.sender = "456".into();
         }
-        assert!(!s.binding_familiar("a")?);
-        assert_eq!(s.people_list()?["people"].as_array().unwrap().len(), 2);
+        assert_ne!(s.binding_person("a")?.as_ref(), Some(&binding));
+        assert_eq!(
+            s.people_with_profiles()?["people"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
         for b in &mut s.settings.social.bindings {
             b.sender = "123".into();
         }

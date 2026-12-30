@@ -1,7 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-/// Instance-wide limits on adapter features. An enabled feature still requires
-/// the original token, scope and request-level permissions.
+/// Instance-wide operational switches. Adapters choose which features to invoke.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FeatureSettings {
@@ -9,11 +8,11 @@ pub struct FeatureSettings {
     pub identity_inference: bool,
     /// Include known/familiar flags on recall and familiarity hints in social context.
     pub recognition: bool,
-    /// Look up QQ group encounters on explicitly authorized adapters.
+    /// Look up past group encounters.
     pub encounters: bool,
     /// Submit memory feedback and read its history.
     pub feedback: bool,
-    /// Allow explicit semantic/deep recall over granted historical sources.
+    /// Enable semantic/deep recall over explicitly selected historical sources.
     pub history_semantic: bool,
     /// Versioned person facts, independent of the profile prompt.
     pub person_facts: bool,

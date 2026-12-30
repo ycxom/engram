@@ -83,9 +83,9 @@ impl Store {
              ) AND f.revision=m.revision AND (
                  (f.source_seq IS NULL AND f.evidence_revision IS NULL AND f.action<>'confirmed')
                  OR EXISTS (
-                     SELECT 1 FROM astrbot_sources s
+                     SELECT 1 FROM memory_sources s
                      JOIN actors a ON a.node_id=s.actor_node_id AND a.namespace=s.namespace
-                     JOIN astrbot_batches b ON b.namespace=s.namespace AND b.batch_id=s.batch_id
+                     JOIN memory_batches b ON b.namespace=s.namespace AND b.batch_id=s.batch_id
                      JOIN memories proof ON proof.id=b.memory_id AND proof.namespace=b.namespace
                      WHERE s.seq=f.source_seq AND s.namespace=m.namespace AND s.role='user'
                        AND a.provider=?4 AND a.account=?5 AND proof.kind='summary'
@@ -151,9 +151,9 @@ impl Store {
             let Some(proof_revision) = tx
                 .query_row(
                     &format!(
-                        "SELECT m.revision FROM astrbot_sources s
+                        "SELECT m.revision FROM memory_sources s
                          JOIN actors a ON a.node_id=s.actor_node_id AND a.namespace=s.namespace
-                         JOIN astrbot_batches b ON b.namespace=s.namespace AND b.batch_id=s.batch_id
+                         JOIN memory_batches b ON b.namespace=s.namespace AND b.batch_id=s.batch_id
                          JOIN memories m ON m.id=b.memory_id AND m.namespace=b.namespace
                          WHERE s.seq=?1 AND m.id=?2 AND s.namespace=?3 AND s.role='user'
                            AND a.provider=?4 AND a.account=?5 AND m.kind='summary' AND {active}"
@@ -223,9 +223,9 @@ impl Store {
             "SELECT f.id, f.revision, f.action, f.reason, f.created_at, f.replacement_id,
                     f.evidence_revision, m.id, s.seq FROM memory_feedback f
              JOIN memories target ON target.id=f.memory_id
-             LEFT JOIN astrbot_sources s ON s.seq=f.source_seq AND s.namespace=target.namespace
+             LEFT JOIN memory_sources s ON s.seq=f.source_seq AND s.namespace=target.namespace
                 AND s.role='user' AND s.actor_node_id IS NOT NULL
-             LEFT JOIN astrbot_batches b ON b.namespace=s.namespace AND b.batch_id=s.batch_id
+             LEFT JOIN memory_batches b ON b.namespace=s.namespace AND b.batch_id=s.batch_id
              LEFT JOIN memories m ON m.id=b.memory_id AND m.namespace=b.namespace
                 AND m.revision=f.evidence_revision AND m.kind='summary' AND {active}
              WHERE target.namespace=?1 AND f.owner=?2 AND f.memory_id=?3 AND (?4 IS NULL OR f.id<?4)
@@ -316,7 +316,7 @@ mod tests {
         )?;
         let seq: i64 = store
             .db
-            .query_row("SELECT seq FROM astrbot_sources", [], |r| r.get(0))?;
+            .query_row("SELECT seq FROM memory_sources", [], |r| r.get(0))?;
         vote("helpful", Value::Null)?;
         vote("confirmed", json!({"memory_id":proof,"source_seq":seq}))?;
         assert!((offset()? - 1.5).abs() < 0.001);

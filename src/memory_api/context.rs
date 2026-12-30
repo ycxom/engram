@@ -34,21 +34,14 @@ impl Scope {
         channel: bool,
         actor: Option<&Actor>,
     ) -> Option<String> {
-        let Extension(grant) = access.as_ref()?;
-        let accounts = &store.settings().accounts;
-        if !grant.unique_client
-            || !self.individual(accounts)
-            || self
-                .bot
-                .as_deref()
-                .is_some_and(|b| accounts.group_of(b).is_some())
-        {
+        let Extension(identity) = access.as_ref()?;
+        if !self.individual() {
             return None;
         }
         if channel {
-            Some(self.room_owner(&grant.client, store.namespace()))
+            Some(self.room_owner(&identity.client, store.namespace()))
         } else {
-            Some(self.owner(&grant.client, namespace, actor?))
+            Some(self.owner(&identity.client, namespace, actor?))
         }
     }
 }
@@ -98,11 +91,10 @@ fn endpoint<T: DeserializeOwned + Send + 'static>(
                 "expected a personal sender with actor or an explicit shared channel without actor",
             )?;
             let execute = move |store: &Store| {
-                let Extension(grant) = access
-                    .as_ref()
-                    .filter(|Extension(g)| g.unique_client && enabled(&store.settings().features))
-                    .ok_or(crate::social::Forbidden)?;
-                let room = scope.room_owner(&grant.client, store.namespace());
+                anyhow::ensure!(
+                    enabled(&store.settings().features),
+                    crate::social::Forbidden
+                );
                 if let Some(actor) = actor {
                     let personal = PersonalScope {
                         scope,
@@ -114,7 +106,6 @@ fn endpoint<T: DeserializeOwned + Send + 'static>(
                         &Context {
                             store,
                             owner: &owner,
-                            room: &room,
                             namespace: &namespace,
                             actor: Some(&personal.actor),
                         },
@@ -129,7 +120,6 @@ fn endpoint<T: DeserializeOwned + Send + 'static>(
                         &Context {
                             store,
                             owner: &owner,
-                            room: &room,
                             namespace: &ns,
                             actor: None,
                         },
@@ -196,14 +186,6 @@ pub(super) fn routes() -> Router<MemoryTools> {
             endpoint(Personal, policy, false, |db, req| db.save_policy(req)),
         )
         .route(
-            "/conversation/check",
-            endpoint(Personal, policy, true, |db, req| db.decide(req, false)),
-        )
-        .route(
-            "/conversation/claim",
-            endpoint(Personal, policy, false, |db, req| db.decide(req, true)),
-        )
-        .route(
             "/followups/upsert",
             endpoint(Personal, topics, false, |db, req| db.schedule(req)),
         )
@@ -214,5 +196,9 @@ pub(super) fn routes() -> Router<MemoryTools> {
         .route(
             "/followups/due",
             endpoint(Personal, topics, true, |db, req| db.due(req)),
+        )
+        .route(
+            "/followups/claim",
+            endpoint(Personal, topics, false, |db, req| db.claim(req)),
         )
 }

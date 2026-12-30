@@ -10,11 +10,12 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    settings::{AccountsSettings, Settings},
+    settings::Settings,
     store::{
-        BatchRemoval, MemType, MemoryInput, MutationError, RankedMemory, SearchQuery, SearchResult,
-        SearchScope, SourceSearchResult,
-        encounters::{Encounter, qq_bot, valid_group, valid_qq},
+        BatchRemoval, Evidence, MemType, MemoryInput, MutationError, RankedMemory, SearchQuery,
+        SearchResult, SearchScope, SourceMessage, SourceSearchResult,
+        actors::valid_identifier,
+        encounters::{Encounter, valid_account, valid_group_scope},
         valid_key,
     },
     tools::{MemoryTools, WHEN_TO_READ_ERROR, valid_when_to_read},
@@ -71,20 +72,46 @@ pub fn routes(service: MemoryTools, body_bytes: usize) -> Router {
         .with_state(service)
 }
 
-type Client = Option<Extension<crate::HistoryGrant>>;
+type Client = Option<Extension<crate::AdapterIdentity>>;
 
-fn read_scope<'a>(
-    namespace: &'a str,
-    access: &'a Client,
-    linked_scope: Option<&'a str>,
-) -> SearchScope<'a> {
-    SearchScope {
-        namespace,
-        history_sources: access
-            .as_ref()
-            .map_or(&[], |Extension(g)| g.sources.as_ref()),
-        all_history_sources: access.as_ref().is_some_and(|Extension(g)| g.all),
-        linked_scope,
+/// A request selects data, never a stored policy. Omitting this object searches only the live scope.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct History {
+    sources: Vec<String>,
+    all: bool,
+    linked_only: bool,
+    semantic: bool,
+}
+
+impl History {
+    fn selected(&self) -> bool {
+        self.all || !self.sources.is_empty()
+    }
+
+    fn validate(&self) -> Result<(), ApiError> {
+        require(
+            !(self.all && !self.sources.is_empty())
+                && self.sources.len() <= 256
+                && self
+                    .sources
+                    .iter()
+                    .all(|s| crate::store::valid_history_source(s)),
+            "history requires either all or up to 256 literal sources",
+        )
+    }
+
+    fn read_scope<'a>(
+        &'a self,
+        namespace: &'a str,
+        linked_scope: Option<&'a str>,
+    ) -> SearchScope<'a> {
+        SearchScope {
+            namespace,
+            history_sources: &self.sources,
+            all_history_sources: self.all,
+            linked_scope,
+        }
     }
 }
 
@@ -107,21 +134,13 @@ impl PersonalScope {
 
     fn resolve(&self, store: &crate::Store, access: &Client) -> anyhow::Result<(String, String)> {
         let scope = &self.scope;
-        let accounts = &store.settings().accounts;
-        let Extension(grant) = access
+        let Extension(identity) = access
             .as_ref()
-            .filter(|Extension(g)| {
-                g.unique_client
-                    && scope.individual(accounts)
-                    && !scope
-                        .bot
-                        .as_deref()
-                        .is_some_and(|bot| accounts.group_of(bot).is_some())
-            })
+            .filter(|_| scope.individual())
             .ok_or(crate::social::Forbidden)?;
         let namespace = scope.checked_namespace(store, false, access)?;
         store.check_personal_actor(&namespace, &self.actor)?;
-        let owner = scope.owner(&grant.client, &namespace, &self.actor);
+        let owner = scope.owner(&identity.client, &namespace, &self.actor);
         Ok((owner, namespace))
     }
 }
@@ -175,6 +194,8 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
 struct EncountersRequest {
     // Unlike Scope this accepts exactly four fields, even if an alias is explicitly null.
     scope: Object<crate::social::Identity>,
+    provider: String,
+    bot_account: String,
     accounts: Vec<String>,
 }
 
@@ -185,33 +206,33 @@ struct EncountersReply {
 
 async fn encounters(
     State(service): State<MemoryTools>,
-    access: Client,
+    Extension(access): Extension<crate::AdapterIdentity>,
     body: Result<Json<Object<EncountersRequest>>, JsonRejection>,
 ) -> Result<Json<EncountersReply>, ApiError> {
     let Json(Object(args)) = body.map_err(|error| match error {
         JsonRejection::BytesRejection(_) => {
             ApiError(StatusCode::PAYLOAD_TOO_LARGE, "request body too large")
         }
-        _ => ApiError(StatusCode::BAD_REQUEST, "invalid encounters request"),
+        _ => ApiError(
+            StatusCode::BAD_REQUEST,
+            "expected scope, provider, bot_account and accounts",
+        ),
     })?;
-    let Object(identity) = args.scope;
-    let scope = Scope {
-        adapter: identity.adapter,
-        conversation: identity.conversation,
-        persona: identity.persona,
-        sender: identity.sender,
-        bot: None,
-        sender_account: None,
-    };
-    scope.validate()?;
-    let bot =
-        qq_bot(&scope.adapter).ok_or(ApiError(StatusCode::BAD_REQUEST, "invalid QQ adapter"))?;
+    let Object(scope) = args.scope;
     require(
-        valid_group(&scope.conversation)
-            && valid_qq(&scope.sender)
-            && scope.sender != bot
-            && !scope.persona.contains('*'),
-        "encounters requires a QQ group and an individual sender",
+        valid_identifier(&args.provider, 64)
+            && !args.provider.contains('*')
+            && valid_account(&args.bot_account),
+        "encounters requires an exact provider and bot_account",
+    )?;
+    require(
+        valid_group_scope(
+            &scope.adapter,
+            &scope.conversation,
+            &scope.persona,
+            &scope.sender,
+        ) && scope.sender != args.bot_account,
+        "encounters requires a group conversation and an individual sender other than the bot",
     )?;
     let mut seen = HashSet::new();
     require(
@@ -219,25 +240,22 @@ async fn encounters(
             && args
                 .accounts
                 .iter()
-                .all(|id| valid_qq(id) && id != bot && seen.insert(id)),
-        "accounts must contain 1–8 distinct QQ accounts excluding the bot",
+                .all(|id| valid_account(id) && id != &args.bot_account && seen.insert(id)),
+        "accounts must contain 1–8 distinct accounts excluding the bot",
     )?;
     let encounters = service
-        .run_store(move |store| {
-            let Extension(grant) = access
-                .as_ref()
-                .filter(|Extension(g)| {
-                    store.settings().features.encounters
-                        && g.recognition_providers.iter().any(|p| p == "qq")
-                        && g.group_recognition_adapters.contains(&scope.adapter)
-                })
-                .ok_or(crate::social::Forbidden)?;
-            scope.checked_namespace(store, false, &access)?;
+        .run_read(move |store| {
+            access.check_active()?;
+            anyhow::ensure!(
+                store.settings().features.encounters,
+                crate::social::Forbidden
+            );
             store.group_encounters(
                 &scope.adapter,
                 &scope.conversation,
+                &args.provider,
+                &args.bot_account,
                 &args.accounts,
-                &grant.client,
             )
         })
         .await?;
@@ -250,6 +268,7 @@ struct IdentityRequest {
     scope: Scope,
     actor: crate::store::actors::Actor,
     action: String,
+    providers: Vec<String>,
     #[serde(default)]
     id: String,
 }
@@ -263,9 +282,16 @@ async fn identity(
     require(
         args.actor.validate().is_ok()
             && args.actor.account == args.scope.sender
+            && !args.scope.shared
             && args.scope.bot.is_none()
             && args.scope.sender_account.is_none(),
         "identity requires an unaliased individual sender",
+    )?;
+    require(
+        !args.providers.is_empty()
+            && args.providers.len() <= 64
+            && args.providers.iter().all(|p| valid_identifier(p, 64)),
+        "provide 1–64 exact identity providers",
     )?;
     require(
         match args.action.as_str() {
@@ -279,15 +305,11 @@ async fn identity(
         service
             .run_store(move |store| {
                 let _ = args.scope.checked_namespace(store, false, &access)?;
-                let Extension(grant) = access
-                    .as_ref()
-                    .filter(|Extension(g)| {
-                        store.settings().features.identity_inference
-                            && g.identity_inference
-                            && g.recognition_providers.contains(&args.actor.provider)
-                    })
-                    .ok_or(crate::social::Forbidden)?;
-                let providers = &grant.recognition_providers;
+                anyhow::ensure!(
+                    store.settings().features.identity_inference,
+                    crate::social::Forbidden
+                );
+                let providers = &args.providers;
                 let changed = args.action != "list"
                     && store.identity_decide(&args.actor, providers, &args.id, &args.action)?;
                 let candidates = store.identity_candidates(&args.actor, providers)?;
@@ -299,7 +321,7 @@ async fn identity(
 
 async fn social(
     State(service): State<MemoryTools>,
-    Extension(access): Extension<crate::HistoryGrant>,
+    Extension(access): Extension<crate::AdapterIdentity>,
     Json(args): Json<crate::social::Request>,
 ) -> Result<Json<crate::social::Reply>, ApiError> {
     require(
@@ -312,7 +334,10 @@ async fn social(
     )?;
     Ok(Json(
         service
-            .run_store(move |store| store.social_request(&access.client, &args))
+            .run_store(move |store| {
+                access.check_active()?;
+                store.social_request(&access.client, &args)
+            })
             .await
             .inspect(|reply| service.activity.record(reply.memory_ids.iter().copied()))?,
     ))
@@ -324,31 +349,28 @@ struct Scope {
     conversation: String,
     persona: String,
     sender: String,
-    /// 可选上报：bot 自己的平台账号，形如 `qq:123456789`。属于某个共享组时，
-    /// 组内所有 bot 账号共用一个命名空间。
+    /// Canonical storage keys, if already resolved by the adapter.
     #[serde(default)]
     bot: Option<String>,
-    /// 可选上报：发送者的平台账号，形如 `qq:10001`。属于某个共享组时，
-    /// 同一个人的多个平台账号被识别为同一个人。
     #[serde(default)]
     sender_account: Option<String>,
+    /// The adapter selected the cross-conversation namespace (v21 tuple with two nulls).
+    #[serde(default)]
+    shared: bool,
 }
 
 impl Scope {
-    fn linked_scope(&self, store: &crate::Store, access: &Client) -> Option<String> {
-        access
-            .as_ref()
-            .filter(|Extension(grant)| grant.linked_only)
-            .map(|_| {
-                serde_json::json!([
-                    store.namespace(),
-                    self.adapter,
-                    self.conversation,
-                    self.persona,
-                    self.sender
-                ])
-                .to_string()
-            })
+    fn linked_scope(&self, store: &crate::Store, history: &History) -> Option<String> {
+        history.linked_only.then(|| {
+            serde_json::json!([
+                store.namespace(),
+                self.adapter,
+                self.conversation,
+                self.persona,
+                self.sender
+            ])
+            .to_string()
+        })
     }
 
     fn validate(&self) -> Result<(), ApiError> {
@@ -374,65 +396,17 @@ impl Scope {
         }
         Ok(())
     }
-
-    /// 解析后的命名空间身份：`(bot_key, person_key)`。
-    ///
-    /// - `bot_key`：`bot` 属于某个共享组时为 `g:<组名>`，否则为上报的 `bot` 原值，
-    ///   再否则退回 `adapter`（旧客户端行为）。
-    /// - `person_key`：`sender_account` 属于某个共享组时为 `g:<组名>`，否则为其
-    ///   原值，再否则退回 `sender`。
-    fn identities(&self, accounts: &AccountsSettings) -> (String, String) {
-        let bot_key = match self.bot.as_deref() {
-            Some(bot) => accounts
-                .group_of(bot)
-                .map(|group| format!("g:{}", group.name))
-                .unwrap_or_else(|| bot.to_owned()),
-            None => self.adapter.clone(),
-        };
-        let person_key = match self.sender_account.as_deref() {
-            Some(account) => accounts
-                .group_of(account)
-                .map(|group| format!("g:{}", group.name))
-                .unwrap_or_else(|| account.to_owned()),
-            None => self.sender.clone(),
-        };
-        (bot_key, person_key)
-    }
-
-    /// Check the final account mapping under the same store lock as the read or write.
-    /// Supplying bot/sender_account aliases must not bypass the bound token.
     fn checked_namespace(
         &self,
         store: &crate::Store,
         channel: bool,
         access: &Client,
     ) -> anyhow::Result<String> {
-        // Requests may have queued behind the writer while the token was revoked.
-        if access
-            .as_ref()
-            .is_some_and(|Extension(g)| g.retired.load(std::sync::atomic::Ordering::Acquire))
-        {
-            return Err(crate::social::Forbidden.into());
+        // The router can retire while a request waits for a reader or writer.
+        if let Some(Extension(identity)) = access {
+            identity.check_active()?;
         }
-        let settings = store.settings();
-        let namespace = self.namespace(store.namespace(), channel, &settings.accounts);
-        // Pausing social sharing must not reopen the underlying chat records to other tokens.
-        if !settings.social.bindings.is_empty() {
-            let (adapter, sender) = self.identities(&settings.accounts);
-            for binding in &settings.social.bindings {
-                let matches = |a: &str, s: &str| {
-                    binding.covers_scope(a, &self.conversation, &self.persona, s)
-                };
-                if (matches(&adapter, &sender) || matches(&self.adapter, &self.sender))
-                    && !access
-                        .as_ref()
-                        .is_some_and(|Extension(grant)| grant.client.as_ref() == binding.client)
-                {
-                    return Err(crate::social::Forbidden.into());
-                }
-            }
-        }
-        Ok(namespace)
+        Ok(self.namespace(store.namespace(), channel))
     }
 
     fn matches_actor(&self, actor: &crate::store::actors::Actor) -> bool {
@@ -461,48 +435,21 @@ impl Scope {
         Ok(())
     }
 
-    fn group_author(
-        &self,
-        actor: &crate::store::actors::Actor,
-        accounts: &AccountsSettings,
-    ) -> bool {
-        let key = format!("{}:{}", actor.provider, actor.account);
-        actor.validate().is_ok()
-            && self.bot.as_ref() != Some(&key)
-            && accounts.group_of(&key).is_none()
+    fn individual(&self) -> bool {
+        !self.shared
+            && ![self.bot.as_deref(), self.sender_account.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|key| key.starts_with("g:"))
     }
 
-    fn individual(&self, accounts: &AccountsSettings) -> bool {
-        !self
-            .bot
-            .as_deref()
-            .is_some_and(|b| accounts.shares_across_chats(b))
-            && !self
-                .sender_account
-                .as_deref()
-                .is_some_and(|s| accounts.group_of(s).is_some())
-    }
-
-    fn namespace(&self, base: &str, channel: bool, accounts: &AccountsSettings) -> String {
-        // Reserve this prefix outside the set of valid MCP namespaces. A JSON tuple
-        // preserves field boundaries even when platform IDs contain separators.
-        let (bot_key, person_key) = self.identities(accounts);
-        let share = self
-            .bot
-            .as_deref()
-            .is_some_and(|bot| accounts.shares_across_chats(bot))
-            || self
-                .sender_account
-                .as_deref()
-                .is_some_and(|account| accounts.shares_across_chats(account));
-        // 跨群聊共享时不再区分会话；任一组要求共享即共享。
-        let conversation = (!share).then_some(self.conversation.as_str());
-        // 群聊（channel）内与会话共享时，保持旧语义：不按个人区分。
-        let person = (!(share || channel)).then_some(person_key.as_str());
-        // 字段顺序与升级前一致：`[base, adapter, conversation, persona, sender?]`。
-        // 没有 `bot`/`sender_account` 时，逐字节等于旧命名空间。
-        let identity = serde_json::json!([base, bot_key, conversation, self.persona, person]);
-        format!("\0astrbot:{identity}")
+    fn namespace(&self, base: &str, channel: bool) -> String {
+        // Keep byte-compatible tuple keys. A combined scope never identifies an author.
+        let bot = self.bot.as_deref().unwrap_or(&self.adapter);
+        let conversation = (!self.shared).then_some(self.conversation.as_str());
+        let person = (!self.shared && !channel)
+            .then(|| self.sender_account.as_deref().unwrap_or(&self.sender));
+        crate::store::conversation_namespace(base, bot, conversation, &self.persona, person)
     }
 }
 
@@ -511,6 +458,8 @@ struct ScopedQuery {
     scope: Scope,
     #[serde(default)]
     channel: bool,
+    #[serde(default)]
+    include_profile: bool,
     profile_group: Option<String>,
     profile_actor: Option<crate::store::actors::Actor>,
     query: String,
@@ -533,16 +482,38 @@ impl ScopedQuery {
         actor: Option<&crate::store::actors::Actor>,
         namespace: &str,
     ) -> anyhow::Result<Option<String>> {
-        let Some(Extension(grant)) = access else {
+        let Some(Extension(identity)) = access else {
             return Ok(None);
         };
         let scope = &self.scope;
-        let settings = store.settings();
-        if !grant.unique_client || !scope.individual(&settings.accounts) {
+        if !self.include_profile || !scope.individual() {
             return Ok(None);
         }
-        let binding = settings.social.bindings.iter().find(|b| {
-            b.client == grant.client.as_ref()
+        // A mixed batch or a channel identifies its current speaker separately.
+        // Never fall through to a different target when that identity is ambiguous.
+        if let Some(speaker) = &self.profile_actor {
+            if self.profile_group.is_none()
+                || actor.is_some()
+                || !scope.matches_actor(speaker)
+                || scope.bot.as_ref() == Some(&format!("{}:{}", speaker.provider, speaker.account))
+            {
+                return Ok(None);
+            }
+            return store.actor_profile(speaker, namespace);
+        }
+        if self.channel || self.profile_group.is_some() {
+            return Ok(None);
+        }
+        if let Some(actor) = actor {
+            if !scope.matches_actor(actor)
+                || scope.bot.as_ref() == Some(&format!("{}:{}", actor.provider, actor.account))
+            {
+                return Ok(None);
+            }
+            return store.actor_profile(actor, namespace);
+        }
+        if let Some(binding) = store.settings().social.bindings.iter().find(|b| {
+            b.client == identity.client.as_ref()
                 && b.fields()
                     == (
                         &scope.adapter,
@@ -551,59 +522,13 @@ impl ScopedQuery {
                         &scope.sender,
                     )
                 && b.namespace(store.namespace()) == namespace
-        });
-        let room = self.profile_group.as_ref().map(|id| format!("group:{id}"));
-        let group = self.channel
-            || room.is_some()
-            || scope.conversation.starts_with("group:")
-            || binding.is_some_and(|b| b.group());
-        if !settings
-            .profiles
-            .scene(
-                &scope.adapter,
-                room.as_deref().unwrap_or(&scope.conversation),
-                group,
-            )
-            .1
-        {
-            return Ok(None);
-        }
-        // Channel memory can be shared, but the profile recipient must always
-        // be the current, individually identified sender. No recognition side effects.
-        if let Some(speaker) = &self.profile_actor {
-            if !group
-                || actor.is_some()
-                || !scope.matches_actor(speaker)
-                || !scope.group_author(speaker, &settings.accounts)
-            {
-                return Ok(None);
-            }
-            return store.actor_profile(&grant.client, speaker, namespace);
-        }
-        if self.channel || room.is_some() {
-            return Ok(None);
-        }
-        if let Some(actor) = actor {
-            if !scope.matches_actor(actor)
-                || (group && !scope.group_author(actor, &settings.accounts))
-            {
-                return Ok(None);
-            }
-            return store.actor_profile(&grant.client, actor, namespace);
-        }
-        if let Some(binding) = binding {
+        }) {
             return store.binding_profile(binding);
         }
         Ok(None)
     }
 
     fn checked_namespace(&self, store: &crate::Store, access: &Client) -> anyhow::Result<String> {
-        if access
-            .as_ref()
-            .is_some_and(|Extension(g)| g.retired.load(std::sync::atomic::Ordering::Acquire))
-        {
-            return Err(crate::social::Forbidden.into());
-        }
         self.scope.checked_namespace(store, self.channel, access)
     }
 
@@ -621,6 +546,10 @@ impl ScopedQuery {
 #[derive(Deserialize)]
 struct RecallArgs {
     actor: Option<crate::store::actors::Actor>,
+    #[serde(default)]
+    history: History,
+    #[serde(default)]
+    recognition: bool,
     kinds: Option<Vec<String>>,
     #[serde(flatten)]
     scoped: ScopedQuery,
@@ -667,6 +596,8 @@ struct RememberArgs {
     when_to_read: Option<String>,
     messages: Vec<SourceMessage>,
     actor: Option<crate::store::actors::Actor>,
+    #[serde(default)]
+    profile_sample: bool,
     profile_group: Option<String>,
     #[serde(default)]
     profile_authors: HashMap<String, crate::store::actors::Actor>,
@@ -691,15 +622,6 @@ struct MemorizeArgs {
     dedupe_key: Option<String>,
 }
 
-#[derive(Deserialize, Serialize)]
-pub struct SourceMessage {
-    pub id: String,
-    pub role: String,
-    pub content: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub occurred_at: Option<i64>,
-}
-
 #[derive(Serialize)]
 struct Remembered {
     id: i64,
@@ -720,6 +642,8 @@ struct EvidenceArgs {
 
 #[derive(Deserialize)]
 struct ScopedId {
+    #[serde(default)]
+    history: History,
     as_of: Option<crate::store::Date>,
     scope: Scope,
     #[serde(default)]
@@ -735,7 +659,7 @@ struct ForgetBatchArgs {
     batch_id: String,
 }
 
-/// 只带可选作用域的请求：不带 `scope` 时统计本实例全部 AstrBot 作用域。
+/// 只带可选作用域的请求：不带 `scope` 时统计本实例全部 会话作用域。
 #[derive(Deserialize)]
 struct StatsArgs {
     #[serde(default)]
@@ -758,32 +682,18 @@ struct RecentArgs {
     mem_type: Option<crate::store::MemType>,
 }
 
-#[derive(Serialize)]
-pub struct Evidence {
-    pub id: i64,
-    pub messages: Vec<EvidenceMessage>,
-    pub next_after: Option<i64>,
-}
-
-#[derive(Serialize)]
-pub struct EvidenceMessage {
-    pub batch_id: String,
-    #[serde(flatten)]
-    pub source: SourceMessage,
-}
-
 fn search_budget(
     limit: Option<usize>,
     max_chars: Option<usize>,
     settings: &Settings,
 ) -> Result<(usize, usize), ApiError> {
-    let astrbot = &settings.astrbot;
+    let conversation = &settings.conversation;
     let limits = &settings.limits;
     let limit = limit
-        .unwrap_or(astrbot.recall_limit as usize)
+        .unwrap_or(conversation.recall_limit as usize)
         .min(limits.search_limit as usize);
     let max_chars = max_chars
-        .unwrap_or(astrbot.recall_max_chars)
+        .unwrap_or(conversation.recall_max_chars)
         .min(limits.search_max_chars);
     require(
         limit >= 1,
@@ -911,15 +821,12 @@ async fn recall(
     let (limit, max_chars) = search_budget(args.limit, args.max_chars, &settings)?;
     use crate::store::SearchMode;
     let mode = args.scoped.options.mode;
-    let historical = access
-        .as_ref()
-        .is_some_and(|Extension(g)| g.all || !g.sources.is_empty());
+    args.history.validate()?;
+    let historical = args.history.selected();
     let history_semantic = historical
+        && args.history.semantic
         && settings.features.history_semantic
-        && matches!(mode, SearchMode::Semantic | SearchMode::Deep)
-        && access
-            .as_ref()
-            .is_some_and(|Extension(g)| g.history_semantic);
+        && matches!(mode, SearchMode::Semantic | SearchMode::Deep);
     let slow = if historical {
         history_semantic
     } else {
@@ -929,13 +836,11 @@ async fn recall(
         service
             .run_search(slow, move |store| {
                 let namespace = args.scoped.checked_namespace(store, &access)?;
-                let linked_scope = args.scoped.scope.linked_scope(store, &access);
-                // Recognition never broadens the candidate set or discloses another chat's labels.
-                let (familiar, known) = if let Some(actor) = args.actor.as_ref().filter(|actor| {
-                    store.settings().features.recognition
-                        && access.as_ref().is_some_and(|Extension(g)| {
-                            g.recognition_providers.contains(&actor.provider)
-                        })
+                let linked_scope = args.scoped.scope.linked_scope(store, &args.history);
+                let (familiar, known) = if let Some(actor) = args.actor.as_ref().filter(|_| {
+                    args.recognition
+                        && args.scoped.scope.individual()
+                        && store.settings().features.recognition
                 }) {
                     let (familiar, known) = store.recognition(&actor.provider, &actor.account)?;
                     (Some(familiar), Some(known))
@@ -948,7 +853,7 @@ async fn recall(
                     history_semantic && store.settings().features.history_semantic;
                 query.kinds = args.kinds.as_deref();
                 let result = store.search_in_scope(
-                    read_scope(&namespace, &access, linked_scope.as_deref()),
+                    args.history.read_scope(&namespace, linked_scope.as_deref()),
                     &query,
                     args.kinds.is_none().then_some("summary"),
                     limit,
@@ -1044,7 +949,7 @@ async fn remember(
         WHEN_TO_READ_ERROR,
     )?;
     require(
-        (1..=settings.astrbot.batch_messages as usize).contains(&args.messages.len()),
+        (1..=settings.conversation.batch_messages as usize).contains(&args.messages.len()),
         "messages must contain 1–configured limit entries",
     )?;
     if let Some(actor) = &args.actor {
@@ -1077,7 +982,7 @@ async fn remember(
             "unsupported message role",
         )?;
         require(
-            valid_text(&message.content, settings.astrbot.message_chars),
+            valid_text(&message.content, settings.conversation.message_chars),
             "message content must contain 1–configured limit characters and no NUL",
         )?;
         require(
@@ -1101,15 +1006,11 @@ async fn remember(
                 args.channel,
                 args.actor.as_ref(),
             );
-            let settings = store.settings();
             let room = args.profile_group.as_ref().map(|id| format!("group:{id}"));
+            let sample = args.profile_sample && args.scope.individual();
             let authors = room
                 .as_deref()
-                .filter(|scene| {
-                    access.as_ref().is_some_and(|Extension(g)| g.unique_client)
-                        && args.scope.individual(&settings.accounts)
-                        && settings.profiles.scene(&args.scope.adapter, scene, true).0
-                })
+                .filter(|_| args.scope.individual())
                 .map(|scene| (scene, &args.profile_authors));
             store.archive_batch(
                 &namespace,
@@ -1119,11 +1020,10 @@ async fn remember(
                 args.when_to_read.as_deref().map(str::trim),
                 args.validity,
                 args.mem_type,
-                args.actor
-                    .as_ref()
-                    .filter(|_| args.scope.individual(&store.settings().accounts)),
+                args.actor.as_ref().filter(|_| args.scope.individual()),
                 origin.as_deref(),
                 crate::store::ProfileArchive {
+                    sample,
                     adapter: Some(&args.scope.adapter),
                     multi_author: room.is_some() || args.channel,
                     authors,
@@ -1244,13 +1144,14 @@ async fn get(
     Json(args): Json<ScopedId>,
 ) -> Result<Json<crate::store::Memory>, ApiError> {
     args.scope.validate()?;
+    args.history.validate()?;
     require(args.id > 0, "id must be positive")?;
     service
         .run_read(move |store| {
             let namespace = args.scope.checked_namespace(store, args.channel, &access)?;
-            let linked = args.scope.linked_scope(store, &access);
-            store.get_granted(
-                read_scope(&namespace, &access, linked.as_deref()),
+            let linked = args.scope.linked_scope(store, &args.history);
+            store.get_in_scope(
+                args.history.read_scope(&namespace, linked.as_deref()),
                 args.id,
                 args.as_of,
             )
@@ -1331,9 +1232,9 @@ async fn forget_batch(
     ))
 }
 
-/// 记忆规模统计：给接入方（AstrBot / MaiBot）汇报记忆条数、字符量、类型分布与批次量。
+/// 记忆规模统计：给接入方汇报记忆条数、字符量、类型分布与批次量。
 ///
-/// 带 `scope` 时只看该作用域，不带时汇总本实例的全部 AstrBot 作用域。
+/// 带 `scope` 时只看该作用域，不带时汇总本实例的全部 会话作用域。
 async fn stats(
     State(service): State<MemoryTools>,
     access: Client,
@@ -1417,7 +1318,10 @@ fn memorize_error(error: MutationError) -> anyhow::Error {
 impl From<anyhow::Error> for ApiError {
     fn from(error: anyhow::Error) -> Self {
         if error.is::<crate::social::Forbidden>() {
-            return Self(StatusCode::FORBIDDEN, "Social access not granted");
+            return Self(
+                StatusCode::FORBIDDEN,
+                "Identity mismatch, retired request or disabled feature",
+            );
         }
         if let Some(reason) = error.downcast_ref::<crate::store::InvalidValidity>() {
             return Self(StatusCode::BAD_REQUEST, reason.0);
@@ -1428,7 +1332,7 @@ impl From<anyhow::Error> for ApiError {
                 "dedupe_key already exists with different content",
             );
         }
-        eprintln!("Engram AstrBot request failed: {error}");
+        eprintln!("Engram memory request failed: {error}");
         Self(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Memory database operation failed",
@@ -1459,28 +1363,7 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
-    use crate::settings::AccountGroup;
     use crate::store::Store;
-
-    /// The old binary (`target/w2/release/engram.exe`, built before the accounts work)
-    /// produced exactly this string for a scope with adapter=AAA, conversation=CCC,
-    /// persona=PPP, sender=SSS. It is the byte-for-byte baseline for compatibility.
-    const LEGACY_NAMESPACE: &str = "\0astrbot:[\"probe\",\"AAA\",\"CCC\",\"PPP\",\"SSS\"]";
-    const LEGACY_CHANNEL_NAMESPACE: &str = "\0astrbot:[\"probe\",\"AAA\",\"CCC\",\"PPP\",null]";
-
-    fn accounts(groups: &[(&str, &[&str], bool)]) -> AccountsSettings {
-        AccountsSettings {
-            enabled: true,
-            groups: groups
-                .iter()
-                .map(|(name, members, share)| AccountGroup {
-                    name: (*name).to_owned(),
-                    members: members.iter().map(|member| (*member).to_owned()).collect(),
-                    share_across_chats: *share,
-                })
-                .collect(),
-        }
-    }
 
     fn scope(
         adapter: &str,
@@ -1495,6 +1378,7 @@ mod tests {
             sender: "SSS".to_owned(),
             bot: bot.map(str::to_owned),
             sender_account: sender_account.map(str::to_owned),
+            shared: false,
         }
     }
 
@@ -1521,6 +1405,7 @@ mod tests {
             sender: "sender".to_owned(),
             bot: None,
             sender_account: None,
+            shared: false,
         }
     }
 
@@ -1545,113 +1430,45 @@ mod tests {
     }
 
     #[test]
-    fn namespace_without_optional_accounts_matches_pre_upgrade_bytes() {
-        let legacy = scope("AAA", "CCC", None, None);
-        let defaults = AccountsSettings::default();
+    fn conversation_keys_keep_the_sender_only_in_personal_scopes() {
+        let scope = scope("AAA", "CCC", None, None);
         assert_eq!(
-            legacy.namespace("probe", false, &defaults),
-            LEGACY_NAMESPACE
+            scope.namespace("probe", false),
+            "\0engram:[\"probe\",\"AAA\",\"CCC\",\"PPP\",\"SSS\"]"
         );
         assert_eq!(
-            legacy.namespace("probe", true, &defaults),
-            LEGACY_CHANNEL_NAMESPACE
-        );
-        // 空分组配置也是旧行为。
-        assert_eq!(
-            legacy.namespace("probe", false, &accounts(&[])),
-            LEGACY_NAMESPACE
+            scope.namespace("probe", true),
+            "\0engram:[\"probe\",\"AAA\",\"CCC\",\"PPP\",null]"
         );
     }
 
     #[test]
-    fn bot_group_unifies_platform_accounts() {
-        let grouped = accounts(&[
-            ("main-bot", &["qq:123456789", "telegram:engram_bot"], false),
-            ("other", &["qq:20002", "telegram:other_bot"], false),
-        ]);
-        let qq = scope("qq", "chat", Some("qq:123456789"), None);
-        let telegram = scope("telegram", "chat", Some("telegram:engram_bot"), None);
-        let namespace = qq.namespace("probe", false, &grouped);
-        assert_eq!(namespace, telegram.namespace("probe", false, &grouped));
-        assert!(namespace.contains("\"g:main-bot\""));
-
-        let other = scope("qq", "chat", Some("qq:20002"), None);
-        assert_ne!(namespace, other.namespace("probe", false, &grouped));
-
-        // 未编组的账号按账号本身隔离。
-        let stranger = scope("telegram", "chat", Some("telegram:stranger"), None);
-        assert_ne!(namespace, stranger.namespace("probe", false, &grouped));
-    }
-
-    #[test]
-    fn person_group_joins_platforms_and_honours_cross_chat_switch() {
-        let separate = accounts(&[
-            ("main-bot", &["qq:bot", "telegram:bot"], false),
-            ("owner", &["qq:10001", "telegram:owner_tg"], false),
-        ]);
-        let qq_private = scope("qq", "private", Some("qq:bot"), Some("qq:10001"));
-        let tg_private = scope(
-            "telegram",
-            "private",
-            Some("telegram:bot"),
-            Some("telegram:owner_tg"),
-        );
-        // bot 账号同组、person 账号同组：同一个人跨平台得到同一命名空间。
+    fn adapter_resolves_shared_keys_without_changing_physical_namespaces() {
+        let mut first = scope("qq", "room", Some("g:bot"), Some("g:person"));
+        let mut second = scope("telegram", "room", Some("g:bot"), Some("g:person"));
         assert_eq!(
-            qq_private.namespace("probe", false, &separate),
-            tg_private.namespace("probe", false, &separate)
+            first.namespace("probe", false),
+            second.namespace("probe", false)
         );
-
-        // 跨群聊共享关闭：不同群仍有各自的命名空间。
-        let qq_group = scope("qq", "group-a", Some("qq:bot"), Some("qq:10001"));
-        let tg_group = scope(
-            "telegram",
-            "group-b",
-            Some("telegram:bot"),
-            Some("telegram:owner_tg"),
-        );
-        assert_ne!(
-            qq_group.namespace("probe", false, &separate),
-            tg_group.namespace("probe", false, &separate)
-        );
-        // 群聊（channel）内维持旧语义：不按个人区分。
-        assert_ne!(
-            qq_private.namespace("probe", false, &separate),
-            qq_private.namespace("probe", true, &separate)
-        );
-
-        // 跨群聊共享开启：群聊编号不再参与命名空间。
-        let shared = accounts(&[
-            ("main-bot", &["qq:bot", "telegram:bot"], true),
-            ("owner", &["qq:10001", "telegram:owner_tg"], true),
-        ]);
+        assert!(!first.individual());
         assert_eq!(
-            qq_group.namespace("probe", false, &shared),
-            tg_group.namespace("probe", false, &shared)
+            first.namespace("probe", false),
+            "\0engram:[\"probe\",\"g:bot\",\"room\",\"PPP\",\"g:person\"]"
         );
-    }
-
-    #[test]
-    fn disabled_groups_fall_back_to_per_account_isolation() {
-        let mut disabled = accounts(&[
-            ("main-bot", &["qq:1", "telegram:bot"], false),
-            ("owner", &["qq:10001", "telegram:owner_tg"], false),
-        ]);
-        disabled.enabled = false;
-        let qq = scope("qq", "conv", Some("qq:1"), Some("qq:10001"));
-        let telegram = scope(
-            "telegram",
-            "conv",
-            Some("telegram:bot"),
-            Some("telegram:owner_tg"),
-        );
+        second.conversation = "other".into();
         assert_ne!(
-            qq.namespace("probe", false, &disabled),
-            telegram.namespace("probe", false, &disabled)
+            first.namespace("probe", false),
+            second.namespace("probe", false)
+        );
+        first.shared = true;
+        second.shared = true;
+        assert_eq!(
+            first.namespace("probe", false),
+            second.namespace("probe", true)
         );
         assert_eq!(
-            qq.namespace("probe", false, &disabled),
-            "\0astrbot:[\"probe\",\"qq:1\",\"conv\",\"PPP\",\"qq:10001\"]"
+            first.namespace("probe", false),
+            "\0engram:[\"probe\",\"g:bot\",null,\"PPP\",null]"
         );
     }
 
@@ -1804,8 +1621,7 @@ mod tests {
         assert_eq!(body["created"], json!(true));
         assert_eq!(body["mem_type"], json!("preference"));
 
-        let namespace =
-            memorize_scope_struct().namespace("probe", false, &AccountsSettings::default());
+        let namespace = memorize_scope_struct().namespace("probe", false);
         let stored = service
             .run_store(move |store| store.get_on(&namespace, Some(id), None, Some("fact"), None))
             .await
@@ -1851,6 +1667,28 @@ mod tests {
             serde_json::to_value(service.activity.page(Some(0))).unwrap(),
             json!({"cursor":"1","events":[{"ids":[id]}]})
         );
+    }
+
+    #[tokio::test]
+    async fn dated_batch_does_not_take_a_custom_fact_key() {
+        let service = service();
+        let fact = json!({"scope":memorize_scope(),"content":"fact","dedupe_key":"memory-batch/x"});
+        let batch = json!({"scope":memorize_scope(),"batch_id":"x","valid_from":"2020-01-01",
+            "summary":"summary","messages":[{"id":"1","role":"user","content":"source"}]});
+        let (status, original) = call(&service, "/memorize", fact.clone()).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, archived) = call(&service, "/remember", batch.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{archived}");
+        assert_ne!(original["id"], archived["id"]);
+        for (path, request, saved) in [
+            ("/remember", batch, archived),
+            ("/memorize", fact, original),
+        ] {
+            let (status, replay) = call(&service, path, request).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(replay["id"], saved["id"]);
+            assert_eq!(replay["created"], false);
+        }
     }
 
     #[tokio::test]

@@ -9,7 +9,7 @@ Host 的依赖（httpx 等）耦合。
 - ``persona`` 取群 ID 或发言人 ID；
 - ``sender`` 取发言人 ``user_id``；
 - ``bot`` 取配置里的 bot 账号，缺省时由调用方用接收账号拼出 ``<platform>:<账号>``；
-- ``sender_account`` 取 ``<platform>:<user_id>``，供 Engram 共享组把同一人的多个平台账号归一。
+- ``sender_account`` 取 ``<platform>:<user_id>``，标识当前平台上的发言人。
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ DESCRIBE_IMAGE_PATH = "/engram/describe-image"
 HEALTH_PATH = "/health"
 QUERY_MAX_CHARS = 1024
 PROFILE_MAX_CHARS = 900
-PROFILE_GROUP_MAX_CHARS = 506  # 服务端场景键还会加上 group: 前缀。
+PROFILE_GROUP_MAX_CHARS = 506  # 插件匹配场景时还会加上 group: 前缀。
 #: `/engram/recent` 的条数上限，与 Engram `limits.list_limit` 默认值一致。
 RECENT_MAX_LIMIT = 50
 #: conversation / persona / sender 缺省时的保留身份，平台账号不会以 `~` 开头。
@@ -214,6 +214,7 @@ class EngramClient:
         payload = {
             "scope": scope.to_payload(),
             "channel": bool(channel),
+            **({"include_profile": True} if actor or group_actor else {}),
             **({"actor": actor} if actor else {}),
             **({"profile_group": profile_group, "profile_actor": group_actor} if group_actor else {}),
             "query": clean_query[-QUERY_MAX_CHARS:],
@@ -240,6 +241,7 @@ class EngramClient:
         messages: Sequence[Mapping[str, str]],
         channel: bool = False,
         mem_type: str = "episodic",
+        profile_sample: bool = False,
         profile_group: str = "",
         author_accounts: Optional[Mapping[str, str]] = None,
     ) -> RememberResult:
@@ -273,6 +275,8 @@ class EngramClient:
         elif (not profile_group and not channel and (actor := scope.private_actor())
               and any(item.get("role") == "user" for item in messages)):
             payload["actor"] = actor
+        if profile_sample is True and (payload.get("actor") or payload.get("profile_authors")):
+            payload["profile_sample"] = True
         if mem_type:
             payload["mem_type"] = mem_type
         try:

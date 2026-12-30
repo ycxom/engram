@@ -14,16 +14,17 @@ pub(crate) struct Actor {
     pub alias: String,
 }
 
+pub(crate) fn valid_identifier(value: &str, limit: usize) -> bool {
+    !value.is_empty()
+        && value.trim() == value
+        && value.chars().count() <= limit
+        && !value.chars().any(char::is_control)
+}
+
 impl Actor {
     pub(crate) fn validate(&self) -> Result<(), String> {
-        for (value, limit) in [(&self.provider, 64), (&self.account, 512)] {
-            if value.is_empty()
-                || value.trim() != value
-                || value.chars().count() > limit
-                || value.chars().any(char::is_control)
-            {
-                return Err("invalid actor identifier".into());
-            }
+        if !valid_identifier(&self.provider, 64) || !valid_identifier(&self.account, 512) {
+            return Err("invalid actor identifier".into());
         }
         for value in [&self.display_name, &self.alias] {
             if value.chars().count() > 64 || value.chars().any(char::is_control) {

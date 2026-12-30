@@ -123,18 +123,12 @@ mod tests {
     use tower::ServiceExt;
 
     fn router(service: &MemoryTools, client: &str) -> Router {
-        crate::astrbot::routes(service.clone(), 16 * 1024).layer(Extension(crate::HistoryGrant {
-            client: client.into(),
-            unique_client: true,
-            sources: Default::default(),
-            all: false,
-            linked_only: false,
-            history_semantic: false,
-            retired: Default::default(),
-            recognition_providers: ["demo".to_owned(), "other".to_owned()].into(),
-            group_recognition_adapters: Default::default(),
-            identity_inference: false,
-        }))
+        crate::memory_api::routes(service.clone(), 16 * 1024).layer(Extension(
+            crate::AdapterIdentity {
+                client: client.into(),
+                retired: Default::default(),
+            },
+        ))
     }
 
     async fn call(router: &Router, op: &str, body: &Value) -> (StatusCode, Value) {
@@ -217,7 +211,7 @@ mod tests {
         assert_eq!(call(&app, "trend", &other).await.1, empty);
         other["channel"] = json!(true);
         assert_eq!(call(&app, "trend", &other).await.0, StatusCode::BAD_REQUEST);
-        let no_client = crate::astrbot::routes(service, 16 * 1024);
+        let no_client = crate::memory_api::routes(service, 16 * 1024);
         assert_eq!(
             call(&no_client, "trend", &query).await.0,
             StatusCode::FORBIDDEN
@@ -337,7 +331,7 @@ mod tests {
         assert_eq!(call(&app, "get", &other).await.0, StatusCode::NOT_FOUND);
         read["actor"]["display_name"] = json!("Kai");
         assert_eq!(call(&app, "get", &read).await.0, StatusCode::OK);
-        let no_client = crate::astrbot::routes(service, 16 * 1024);
+        let no_client = crate::memory_api::routes(service, 16 * 1024);
         assert_eq!(
             call(&no_client, "get", &read).await.0,
             StatusCode::FORBIDDEN

@@ -1,4 +1,4 @@
-//! Context that never expands via aliases, history grants or inferred identity.
+//! Context tied to an exact speaker, independent of aliases, archives or inferred identity.
 use super::*;
 use crate::store::relationship::WriteResult;
 use rusqlite::OptionalExtension;
@@ -9,7 +9,6 @@ mod topics;
 pub(crate) struct Context<'a> {
     pub(crate) store: &'a Store,
     pub(crate) owner: &'a str,
-    pub(crate) room: &'a str,
     pub(crate) namespace: &'a str,
     pub(crate) actor: Option<&'a Actor>,
 }
@@ -140,7 +139,7 @@ impl Context<'_> {
     fn source_sql(&self) -> String {
         let active = self.store.typed_active_on("m", "NULL", false);
         format!(
-            "FROM astrbot_sources s JOIN astrbot_batches b USING(namespace,batch_id)
+            "FROM memory_sources s JOIN memory_batches b USING(namespace,batch_id)
             JOIN memories m ON m.id=b.memory_id AND m.namespace=b.namespace
             LEFT JOIN actors a ON a.node_id=s.actor_node_id AND a.namespace=s.namespace
             WHERE s.namespace=?1 AND b.origin=?2 AND s.role='user' AND m.kind='summary'

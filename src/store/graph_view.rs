@@ -75,7 +75,7 @@ impl Store {
         while let Some(row) = rows.next()? {
             let id: i64 = row.get(0)?;
             let ns = row.get_ref(1)?.as_str()?;
-            let Some(key) = ns.strip_prefix("\0astrbot:") else {
+            let Some(key) = ns.strip_prefix(crate::store::CONVERSATION_PREFIX) else {
                 continue;
             };
             let Ok([base, adapter, conversation, persona, sender]) =
@@ -710,7 +710,7 @@ mod tests {
             "provider":"test", "account":"A1", "display_name":"原名"
         }))?;
         for room in ["room1", "room2"] {
-            let ns = format!("\0astrbot:{}", json!(["main", "test", room, "bot", "A1"]));
+            let ns = format!("\0engram:{}", json!(["main", "test", room, "bot", "A1"]));
             store.remember_with_context(
                 &ns,
                 "batch",

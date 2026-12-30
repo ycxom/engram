@@ -3,8 +3,8 @@
     python import_graph.py --db snapshot.sqlite3 --backup-root restore --export-package graph.json
     python3 import_graph.py --db engram.sqlite3 --from-package graph.json --apply
 
-Use stopped, checkpointed databases. The default is a read-only preview. The
-Engram application must migrate the destination to v10 or v11 before --apply. A package
+Use stopped, checkpointed databases. The default is a read-only preview. See
+--apply for the supported destination schema versions. A package
 contains entity labels, but no memory bodies, account bindings or raw session
 IDs. Keep it private and transfer it over a trusted channel. Its checksum detects
 corruption, not malicious changes. A stale package is rejected as a unit.
@@ -29,6 +29,8 @@ SOURCES = ("AstrBot-current", "NapCat-legacy")
 RELATIONS = {"mentioned_in": ("person", "fact"), "describes": ("topic", "fact"),
              "co_occurs_with": ("person", "person")}
 FORMAT = "engram-livingmemory-1"
+MIN_SCHEMA, MAX_SCHEMA = 10, 23
+SUPPORTED_SCHEMA = f"v{MIN_SCHEMA}–v{MAX_SCHEMA}"
 
 
 class InvalidGraph(ValueError):
@@ -364,7 +366,8 @@ def run(args):
     with closing(connection(args.db, args.apply)) as db, db:
         db.execute("BEGIN IMMEDIATE" if args.apply else "BEGIN")
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        require(not args.apply or 10 <= version <= 21, "--apply requires an Engram v10–v21 database")
+        require(not args.apply or MIN_SCHEMA <= version <= MAX_SCHEMA,
+                f"--apply requires an Engram {SUPPORTED_SCHEMA} database")
         memories = targets(db, args.namespace, time.time())
         if not args.from_package:
             package, counts = build(args.backup_root, args.namespace, memories, time.time())
@@ -385,7 +388,8 @@ def main(argv=None):
     inputs.add_argument("--backup-root", type=Path, help="directory containing both LivingMemory backup folders")
     inputs.add_argument("--from-package", type=Path, help="verify and load a private exported JSON package")
     parser.add_argument("--export-package", type=Path, help="write verified edges to a new private JSON file")
-    parser.add_argument("--apply", action="store_true", help="merge into the stopped v10 or v11 destination in one transaction")
+    parser.add_argument("--apply", action="store_true",
+                        help=f"merge into the stopped {SUPPORTED_SCHEMA} destination in one transaction")
     args = parser.parse_args(argv)
     if args.export_package and (args.from_package or args.apply):
         parser.error("--export-package requires a read-only --backup-root preview")

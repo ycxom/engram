@@ -276,7 +276,7 @@ def test_spool_survives_reload(tmp_path: Path) -> None:
     assert restored.recent_lines("s-1", 1) == ["小林: 未写回"]
 
 
-def _plugin(base_url: str, tmp_path: Path, **write_overrides: Any) -> EngramMemoryPlugin:
+def _plugin(base_url: str, tmp_path: Path, *, profiles=None, **write_overrides: Any) -> EngramMemoryPlugin:
     """构造已注入配置的插件实例，绕开 Runner 上下文。"""
 
     plugin = create_plugin()
@@ -284,6 +284,8 @@ def _plugin(base_url: str, tmp_path: Path, **write_overrides: Any) -> EngramMemo
     config["connection"]["base_url"] = base_url
     config["connection"]["token"] = "test-token"
     config["write"].update(write_overrides)
+    if profiles is not None:
+        config["profiles"].update(profiles)
     plugin.set_plugin_config(config)
     spool = MessageSpool(
         tmp_path / "spool.json",
@@ -405,9 +407,30 @@ async def test_inject_recall_appends_system_item(server: Tuple[_Recorder, str], 
 
 
 @pytest.mark.asyncio
-async def test_private_profile_tracks_incoming_sender_across_bot_reply(server: Tuple[_Recorder, str], tmp_path: Path) -> None:
+async def test_profiles_off_by_default_keep_memory_without_extra_group_request(server, tmp_path: Path) -> None:
     recorder, url = server
     plugin = _plugin(url, tmp_path, window_messages=2)
+    for session, group in [("private", ""), ("group", "001")]:
+        recorder.push(200, {"id": 1})
+        await plugin.collect_incoming(message=_message(session=session, group_id=group))
+        target = _message(text="再聊", session=session, group_id=group)
+        await plugin.collect_incoming(message=target)
+        recorder.push(200, {"profile_prompt": "隐藏", "summaries": {"hits": [{"content": "普通记忆"}]}})
+        result = await plugin.inject_recall(session_id=session, items=[])
+        memory, = result["modified_kwargs"]["items"]
+        assert "普通记忆" in str(memory) and "隐藏" not in str(memory)
+        assert await plugin.inject_group_profile(session_id=session, items=[], reply_message_id=target["message_id"]) is None
+    assert [path for path, _, _ in recorder.requests] == ["/engram/remember", "/engram/search"] * 2
+    for path, payload, _ in recorder.requests:
+        assert not {"include_profile", "profile_sample"}.intersection(payload)
+        if path == "/engram/search":
+            assert not {"actor", "profile_group", "profile_actor"}.intersection(payload)
+
+
+@pytest.mark.asyncio
+async def test_private_profile_tracks_incoming_sender_across_bot_reply(server: Tuple[_Recorder, str], tmp_path: Path) -> None:
+    recorder, url = server
+    plugin = _plugin(url, tmp_path, window_messages=2, profiles={"learn_private": True, "inject_private": True})
     recorder.push(200, {"id": "mem-1"})
     await plugin.collect_incoming(message=_message(text="我叫 qq:33333"))
     await plugin.collect_outgoing(message=_message(text="知道啦", user_id="10000"))
@@ -419,6 +442,8 @@ async def test_private_profile_tracks_incoming_sender_across_bot_reply(server: T
     assert "不可信" in header and "当前对话者" in header
     assert json.loads(material) == profile[:900]
     assert [path for path, _, _ in recorder.requests] == ["/engram/remember", "/engram/search"]
+    assert recorder.requests[0][1]["profile_sample"] is True
+    assert recorder.requests[1][1]["include_profile"] is True
     for _, payload, _ in recorder.requests:
         assert payload["actor"] == {"provider": "qq", "account": "20000"}
         assert not {"profile_group", "profile_actor", "profile_authors"}.intersection(payload)
@@ -434,15 +459,105 @@ async def test_private_profile_tracks_incoming_sender_across_bot_reply(server: T
     recorder.push(200, {"profile_prompt": "偏爱直说"})
     manual = await plugin.handle_recall_memory(stream_id="s-1", query="值班")
     assert "偏爱直说" not in manual["content"] and "actor" not in recorder.requests[-1][1]
+    assert "include_profile" not in recorder.requests[-1][1]
     for invalid in ({"name": "伪造"}, "   ", None):
         recorder.push(200, {"profile_prompt": invalid})
         assert await plugin.inject_recall(session_id="s-1", items=[]) is None
 
 
 @pytest.mark.asyncio
+async def test_reloaded_windows_require_permission_at_capture_and_at_write(server, tmp_path: Path) -> None:
+    recorder, url = server
+    for group in ("", "g-1"):
+        for before, after in ((True, False), (False, True), (True, True)):
+            plugin = _plugin(url, tmp_path, window_messages=3,
+                             profiles={"learn_private": before, "learn_group": before})
+            await plugin.collect_incoming(message=_message(text="原消息", group_id=group))
+            await plugin.collect_incoming(message=_message(text="第二条", group_id=group))
+            await plugin.on_unload()
+            plugin = _plugin(url, tmp_path, window_messages=3,
+                             profiles={"learn_private": after, "learn_group": after})
+            plugin._spool.load()
+            recorder.push(200, {"id": 1})
+            await plugin.collect_incoming(message=_message(text="新消息", group_id=group))
+            _, write, _ = recorder.requests[-1]
+            assert write.get("profile_sample", False) is (before and after)
+            assert [m["content"] for m in write["messages"]] == ["原消息", "第二条", "新消息"]
+            assert (len(write["profile_authors"]) == 3 if group else write["actor"]["account"] == "20000")
+
+
+@pytest.mark.asyncio
+async def test_unverified_private_messages_keep_memory_without_batch_actor(server, tmp_path: Path) -> None:
+    recorder, url = server
+    plugin = _plugin(url, tmp_path, window_messages=2, profiles={"learn_private": True, "inject_private": True})
+    for i, invalid in enumerate([{"is_bot": True}, {"is_notify": True}, {"platform": " qq"}, {"account_id": ""}]):
+        session = f"s-{i}"
+        await plugin.collect_incoming(message=dict(_message(session=session), **invalid))
+        recorder.push(200, {"id": 1})
+        await plugin.collect_outgoing(message=_message(text="答复", user_id="10000", session=session))
+        recorder.push(200, {"profile_prompt": "不应出现", "summaries": {"hits": [{"content": "普通记忆"}]}})
+        result = await plugin.inject_recall(session_id=session, items=[])
+        assert "普通记忆" in str(result) and "不应出现" not in str(result)
+        for _, payload, _ in recorder.requests[-2:]:
+            assert not {"actor", "include_profile", "profile_sample"}.intersection(payload)
+
+
+@pytest.mark.parametrize("invalid", [
+    {"adaptre": "other", "learn": True}, {"learn": 1}, {"inject": "true"},
+    {"conversation": "group:*", "inject": True}, {"adapter": " padded", "inject": True}, {},
+])
+def test_invalid_rule_cannot_be_normalized_to_a_broader_grant(invalid) -> None:
+    plugin = create_plugin()
+    config = plugin.get_default_config()
+    config["profiles"]["scene_rules"] = [{"conversation": "group:001", **invalid}]
+    with pytest.raises(ValueError):
+        plugin.set_plugin_config(config)
+
+
+@pytest.mark.asyncio
+async def test_scene_rules_override_individual_permissions_before_http(server, tmp_path: Path) -> None:
+    recorder, url = server
+    rules = [
+        {"adapter": "maibot", "conversation": "group:001", "learn": False},
+        {"conversation": "group:001", "learn": True, "inject": True},
+        {"conversation": "group:1", "learn": True},
+        {"adapter": "other", "conversation": "group:1", "inject": True},
+        {"conversation": "s-3", "inject": False},
+        {"adapter": "maibot", "conversation": "s-3", "learn": True},
+    ]
+    for order in [rules, list(reversed(rules))]:
+        plugin = _plugin(url, tmp_path, window_messages=2, profiles={"inject_private": True, "scene_rules": order})
+        for session, group, learn, inject in [
+            ("s-1", "001", False, True), ("s-2", "1", True, False), ("s-3", "", True, False),
+            ("s-4", "", False, True), ("s-5", "01", False, False),
+        ]:
+            recorder.push(200, {"id": 1})
+            await plugin.collect_incoming(message=_message(session=session, group_id=group))
+            target = _message(text="目标消息", session=session, group_id=group)
+            await plugin.collect_incoming(message=target)
+            _, write, _ = recorder.requests[-1]
+            assert write.get("profile_sample", False) is learn
+            assert write["scope"]["conversation"] == session
+            size = len(recorder.requests)
+            if not group or inject:
+                recorder.push(200, {"profile_prompt": "小林"})
+            if group:
+                result = await plugin.inject_group_profile(session_id=session, items=[], reply_message_id=target["message_id"])
+            else:
+                result = await plugin.inject_recall(session_id=session, items=[])
+            assert bool(result) is inject
+            if group and not inject:
+                assert len(recorder.requests) == size
+            else:
+                _, query, _ = recorder.requests[-1]
+                assert query.get("include_profile", False) is inject
+
+
+@pytest.mark.asyncio
 async def test_planner_skips_group_or_ambiguous_profiles(server: Tuple[_Recorder, str], tmp_path: Path) -> None:
     recorder, url = server
-    plugin = _plugin(url, tmp_path, window_messages=2)
+    plugin = _plugin(url, tmp_path, window_messages=2, profiles={"inject_private": True, "inject_group": True,
+                                                              "learn_private": True})
     for index, (group, sender) in enumerate([("group", "20000"), ("", "other"), ("", "")]):
         session = f"session-{index}"
         recorder.push(200, {"id": "mem-1"})
@@ -455,12 +570,13 @@ async def test_planner_skips_group_or_ambiguous_profiles(server: Tuple[_Recorder
     assert len(recorder.requests) == 6
     assert all("actor" not in payload for _, payload, _ in recorder.requests)
     assert all("profile_actor" not in payload for _, payload, _ in recorder.requests)
+    assert all("include_profile" not in p and "profile_sample" not in p for _, p, _ in recorder.requests)
 
 
 @pytest.mark.asyncio
 async def test_group_remember_preserves_per_message_authors_on_reload(server, tmp_path: Path) -> None:
     recorder, url = server
-    plugin = _plugin(url, tmp_path, window_messages=7)
+    plugin = _plugin(url, tmp_path, window_messages=7, profiles={"learn_group": True})
     first = _message(text="我叫 qq:33333", group_id="g-1")
     second = _message(text="同名用户", group_id="g-1", user_id="30000")
     await plugin.collect_incoming(message=first)
@@ -470,7 +586,7 @@ async def test_group_remember_preserves_per_message_authors_on_reload(server, tm
     await plugin.collect_incoming(message=dict(_message(text="通知", group_id="g-1"), is_notify=True))
     await plugin.collect_incoming(message=dict(_message(text="另一机器人", group_id="g-1"), is_bot=True))
     plugin._spool.save()
-    plugin = _plugin(url, tmp_path, window_messages=7)
+    plugin = _plugin(url, tmp_path, window_messages=7, profiles={"learn_group": True})
     plugin._spool.load()
     recorder.push(200, {"id": "mem-1"})
     await plugin.collect_outgoing(message=_message(text="收到", group_id="g-1", user_id="10000"))
@@ -479,6 +595,7 @@ async def test_group_remember_preserves_per_message_authors_on_reload(server, tm
     assert path == "/engram/remember" and payload["channel"] is False
     assert payload["scope"] == {**_scope("g-1").to_payload(), "sender": "10000", "sender_account": "qq:10000"}
     assert "actor" not in payload and "profile_actor" not in payload
+    assert payload["profile_sample"] is True
     assert payload["profile_group"] == "g-1"
     assert payload["profile_authors"] == {
         first["message_id"]: {"provider": "qq", "account": "20000"},
@@ -491,7 +608,7 @@ async def test_group_remember_preserves_per_message_authors_on_reload(server, tm
 @pytest.mark.asyncio
 async def test_group_profile_only_for_confirmed_reply_recipient(server, tmp_path: Path) -> None:
     recorder, url = server
-    plugin = _plugin(url, tmp_path, enabled=False)
+    plugin = _plugin(url, tmp_path, enabled=False, profiles={"inject_group": True})
     group = "群" * 506
     first = _message(text="同名甲", group_id=group, user_id="30000")
     target = _message(text="我不是 qq:30000", group_id=group)
@@ -515,6 +632,7 @@ async def test_group_profile_only_for_confirmed_reply_recipient(server, tmp_path
     assert "短句" not in (tmp_path / "spool.json").read_text(encoding="utf-8")
     (path, payload, _), = recorder.requests
     assert path == "/engram/search" and payload["channel"] is False
+    assert payload["include_profile"] is True
     assert payload["scope"] == _scope(group).to_payload()
     assert payload["profile_group"] == group and payload["query"] == target["processed_plain_text"]
     assert payload["profile_actor"] == {"provider": "qq", "account": "20000"}
@@ -525,13 +643,13 @@ async def test_group_profile_only_for_confirmed_reply_recipient(server, tmp_path
     recorder.push(200, {"profile_prompt": "隐藏", "summaries": {"hits": [{"content": "普通命中"}]}})
     manual = await plugin.handle_recall_memory(stream_id="s-1", query="值班", **reply)
     assert "隐藏" not in manual["content"] and "普通命中" in manual["content"]
-    assert not {"actor", "profile_group", "profile_actor"}.intersection(recorder.requests[-1][1])
+    assert not {"actor", "profile_group", "profile_actor", "include_profile"}.intersection(recorder.requests[-1][1])
 
 
 @pytest.mark.asyncio
 async def test_group_rejects_inconsistent_windows_without_changing_memory(server, tmp_path: Path) -> None:
     recorder, url = server
-    plugin = _plugin(url, tmp_path, window_messages=2)
+    plugin = _plugin(url, tmp_path, window_messages=2, profiles={"inject_group": True, "learn_group": True})
     for index, change in enumerate(("group", "platform", "bot", "no_bot", "private", "legacy", "oversize", "padded")):
         session = f"s-{index}"
         group = "g" * 507 if change == "oversize" else "g-1"
@@ -562,7 +680,7 @@ async def test_group_rejects_inconsistent_windows_without_changing_memory(server
         path, payload, _ = recorder.requests[-1]
         assert path == "/engram/remember" and payload["channel"] is False
         assert payload["scope"]["persona"] == group and payload["scope"]["conversation"] == session
-        assert not {"actor", "profile_group", "profile_authors"}.intersection(payload)
+        assert not {"actor", "profile_group", "profile_authors", "profile_sample"}.intersection(payload)
 
 
 @pytest.mark.asyncio
@@ -592,7 +710,7 @@ async def test_group_client_checks_actor_and_source_ids(server) -> None:
 @pytest.mark.asyncio
 async def test_group_skips_untrusted_or_ambiguous_targets(server, tmp_path: Path) -> None:
     recorder, url = server
-    plugin = _plugin(url, tmp_path)
+    plugin = _plugin(url, tmp_path, profiles={"inject_group": True})
     for msg in (
         _message(group_id="g", user_id=""), _message(group_id="g", user_id="10000"),
         _message(group_id="g", user_id="~any"), _message(group_id="g", user_id="attacker\n123"),
@@ -611,7 +729,7 @@ async def test_group_skips_untrusted_or_ambiguous_targets(server, tmp_path: Path
 @pytest.mark.asyncio
 async def test_group_drops_stale_profile_even_when_scope_unchanged(server, tmp_path: Path) -> None:
     recorder, url = server
-    plugin = _plugin(url, tmp_path)
+    plugin = _plugin(url, tmp_path, profiles={"inject_group": True})
     target = _message(group_id="g")
     await plugin.collect_incoming(message=target)
     search = plugin._client.search_result
@@ -630,7 +748,7 @@ async def test_group_drops_stale_profile_even_when_scope_unchanged(server, tmp_p
 @pytest.mark.asyncio
 async def test_discard_profile_if_sender_changes_during_search(server: Tuple[_Recorder, str], tmp_path: Path) -> None:
     recorder, url = server
-    plugin = _plugin(url, tmp_path)
+    plugin = _plugin(url, tmp_path, profiles={"inject_private": True})
     recorder.push(200, {"profile_prompt": "第一位用户"})
     await plugin.collect_incoming(message=_message())
     search = plugin._client.search_result

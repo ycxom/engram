@@ -1,6 +1,6 @@
 use super::{
-    ApiError, Client, Json, JsonRejection, MemoryTools, Object, Router, Scope, State, StatusCode,
-    post, read_scope, require, search_budget, valid_text,
+    ApiError, Client, History, Json, JsonRejection, MemoryTools, Object, Router, Scope, State,
+    StatusCode, post, require, search_budget, valid_text,
 };
 use crate::store::walk::GraphResult;
 use serde::Deserialize;
@@ -13,6 +13,8 @@ pub(super) fn routes() -> Router<MemoryTools> {
 #[serde(deny_unknown_fields)]
 struct Args {
     scope: Object<Scope>,
+    #[serde(default)]
+    history: History,
     #[serde(default)]
     channel: bool,
     query: String,
@@ -34,6 +36,7 @@ async fn search(
     })?;
     let Object(scope) = args.scope;
     scope.validate()?;
+    args.history.validate()?;
     let settings = service.settings();
     require(
         valid_text(args.query.trim(), settings.limits.query_chars),
@@ -52,9 +55,9 @@ async fn search(
                 crate::social::Forbidden
             );
             let namespace = scope.checked_namespace(store, args.channel, &access)?;
-            let linked = scope.linked_scope(store, &access);
+            let linked = scope.linked_scope(store, &args.history);
             store.graph_search(
-                read_scope(&namespace, &access, linked.as_deref()),
+                args.history.read_scope(&namespace, linked.as_deref()),
                 args.query.trim(),
                 depth,
                 limit,
@@ -77,7 +80,7 @@ mod tests {
     use tower::ServiceExt;
 
     async fn call(service: &MemoryTools, data: Value) -> (StatusCode, Value) {
-        let response = crate::astrbot::routes(service.clone(), 16384)
+        let response = crate::memory_api::routes(service.clone(), 16384)
             .oneshot(
                 Request::post("/graph/search")
                     .header("content-type", "application/json")

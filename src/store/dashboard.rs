@@ -1,4 +1,4 @@
-//! 管理看板按当前基库与所属 AstrBot 作用域统计仍在库中的记录，包含已过期的记忆和边。
+//! 管理看板按当前基库与所属 会话作用域统计仍在库中的记录，包含已过期的记忆和边。
 
 use super::{ALL_SCOPES, Store};
 use anyhow::Result;
@@ -9,7 +9,7 @@ impl Store {
     pub(crate) fn dashboard(&self, offset_minutes: i32) -> Result<Value> {
         let _snapshot = self.db.unchecked_transaction()?;
         let stats = self.stats_all()?;
-        let (low, high) = self.astrbot_bounds()?;
+        let (low, high) = self.conversation_bounds()?;
         let vector = &self.settings.vector;
         // 每条记忆只计一次。查向量键和边的索引，不读向量 BLOB，也不把多个模型和多条边相乘。
         let (base_memories, vectors, model_vectors, edges): (i64, i64, i64, i64) = self.db.query_row(
@@ -37,7 +37,7 @@ impl Store {
 
     /// `created_at` 是 UTC 秒。用同一个本地偏移计算日期和半开区间，先汇总再补齐空日。
     fn creation_trend(&self, utc_now: &str, offset_minutes: i32) -> Result<Vec<Value>> {
-        let (low, high) = self.astrbot_bounds()?;
+        let (low, high) = self.conversation_bounds()?;
         let mut statement = self.db.prepare(&format!(
             "WITH RECURSIVE local(today) AS (SELECT date(?4, ?5 || ' minutes')),
              days(day) AS (
@@ -83,11 +83,11 @@ mod tests {
 
         let fact = store.write("@Nori #Tea", "fact", 0.5)?.id;
         store.write("🍵", "message", 0.5)?;
-        let scope = "\0astrbot:[\"team\",\"a\",\"c\",\"p\",null]";
+        let scope = "\0engram:[\"team\",\"a\",\"c\",\"p\",null]";
         let (summary, _) = store.remember(scope, "b", "#Book", &[])?;
         let other = Store::open(&path, "team2".into())?;
         let hidden = other.write("#Hidden", "fact", 0.5)?.id;
-        let foreign_scope = "\0astrbot:[\"team2\",\"a\",\"c\",\"p\",null]";
+        let foreign_scope = "\0engram:[\"team2\",\"a\",\"c\",\"p\",null]";
         let (foreign, _) = other.remember(foreign_scope, "b", "@Other", &[])?;
         store.db.execute(
             "UPDATE memories SET valid_until='2000-01-01' WHERE id=?1",

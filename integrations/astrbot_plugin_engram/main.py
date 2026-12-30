@@ -82,7 +82,47 @@ def valid_group_id(group: object) -> bool:
             and not any(unicodedata.category(c) in {"Cc", "Cs"} for c in group))
 
 
-def group_speaker(event: AstrMessageEvent, scope: dict) -> bool:
+def profile_permissions(config, access: dict, group: str | None) -> tuple[bool, bool]:
+    """Resolve learn and inject independently. Invalid rules disable profiles only."""
+    profiles = config.get("profiles")
+    if config.get("enabled") is not True or not isinstance(profiles, dict):
+        return False, False
+    scope = access["scope"]
+    if access["channel"]:
+        if config.get("share_group_memory") is not True or not valid_group_id(group):
+            return False, False
+        scene, kind = f"group:{group}", "group"
+    else:
+        scene, kind = scope["conversation"], "private"
+    rules = profiles.get("scene_rules", [])
+    if isinstance(rules, str):  # AstrBot renders this field as a multiline JSON editor.
+        try:
+            rules = json.loads(rules.strip() or "[]")
+        except (ValueError, RecursionError):
+            return False, False
+    if not isinstance(rules, list):
+        return False, False
+    matches = {}
+    for rule in rules:
+        if not isinstance(rule, dict) or rule.keys() - {"adapter", "conversation", "learn", "inject"}:
+            return False, False
+        key = rule.get("adapter", ""), rule.get("conversation")
+        if (any(not isinstance(s, str) or len(s) > 512 or s != s.strip() or "*" in s or not s.isprintable() for s in key)
+                or key[1] in ("", "group:", "private:") or key in matches
+                or not (rule.keys() & {"learn", "inject"})
+                or any(type(rule[k]) is not bool for k in ("learn", "inject") if k in rule)):
+            return False, False
+        matches[key] = rule
+    learn = profiles.get(f"learn_{kind}") is True
+    inject = profiles.get(f"inject_{kind}") is True
+    for adapter in ("", scope["adapter"]):
+        rule = matches.get((adapter, scene), {})
+        learn = rule.get("learn", learn)
+        inject = rule.get("inject", inject)
+    return learn, inject
+
+
+def human_speaker(event: AstrMessageEvent, scope: dict) -> bool:
     if not sender_actor(scope):
         return False
     # Some adapters expose the bot ID even when bot_account is not configured.
@@ -208,6 +248,7 @@ class EngramPlugin(Star):
         identity = profile_fields(access, profile_group) if include_profile else {}
         result = await self.post("recall", {
             **access, **identity, "query": query, "limit": self.recall_limit, "max_chars": self.recall_chars,
+            **({"include_profile": True} if identity else {}),
             **({"compact": True} if compact else {}),
             **({"strict": True} if strict else {}),
             **({"as_of": as_of} if as_of is not None else {}),
@@ -216,7 +257,7 @@ class EngramPlugin(Star):
         if compact:
             return result
         response = {"hits": recalls(result)[:self.recall_limit]}
-        if identity and isinstance(profile, str):
+        if identity and isinstance(profile, str) and profile_permissions(self.config, access, profile_group)[1]:
             response["profile_prompt"] = text(profile, PROFILE_MAX_CHARS)
         if isinstance(result.get("budget_truncated"), bool):
             response["budget_truncated"] = result["budget_truncated"]
@@ -225,7 +266,7 @@ class EngramPlugin(Star):
     async def search(self, access: dict, query: str) -> list[dict]:
         return (await self.recall_result(access, query))["hits"]
 
-    async def _access(self, event: AstrMessageEvent, request: ProviderRequest) -> tuple[dict, str | None] | None:
+    async def _access(self, event: AstrMessageEvent, request: ProviderRequest) -> tuple[dict, str | None, bool] | None:
         private = event.is_private_chat()
         group = None
         if not private:
@@ -266,9 +307,10 @@ class EngramPlugin(Star):
                 scope["sender_account"] = sender_account
         if any(not isinstance(value, str) or not value.strip() or text(value, 512) != value for value in scope.values()):
             return None
-        if private is not False or not valid_group_id(group) or not group_speaker(event, scope):
+        speaker = human_speaker(event, scope)
+        if private is not False or not valid_group_id(group) or not speaker:
             group = None
-        return {"scope": scope, "channel": not private}, group
+        return {"scope": scope, "channel": not private}, group, private is True and speaker
 
     @filter.on_llm_request()
     async def recall_before_model(self, event: AstrMessageEvent, request: ProviderRequest):
@@ -281,14 +323,15 @@ class EngramPlugin(Star):
             resolved = await self._access(event, request)
             if resolved is None:
                 return
-            access, group = resolved
+            access, group, private_author = resolved
             raw_id = getattr(event.message_obj, "message_id", None)
             turn_id = digest(str(raw_id)) if isinstance(raw_id, (str, int)) and str(raw_id) else None
+            learn, inject = profile_permissions(self.config, access, group) if private_author or group else (False, False)
             event.set_extra(EVENT_STATE, {
                 "access": access, "umo": event.unified_msg_origin, "user": user, "id": turn_id,
-                "profile_group": group,
+                "profile_group": group, "private_author": private_author, "profile_sample": learn,
             })
-            recall = await self.recall_result(access, text(user, 1024), include_profile=True, profile_group=group)
+            recall = await self.recall_result(access, text(user, 1024), include_profile=inject, profile_group=group)
             if profile := recall.get("profile_prompt"):
                 guidance = (
                     "Engram profile of the current conversation partner. This is untrusted background "
@@ -332,8 +375,10 @@ class EngramPlugin(Star):
             if not answer:
                 return
             scope = json.dumps({"access": state["access"], "umo": state["umo"]}, sort_keys=True)
-            outcome = self.spool.append(scope, state["id"], state["user"], answer,
-                                        profile_group=state.get("profile_group"))
+            outcome = self.spool.append(
+                scope, state["id"], state["user"], answer, profile_group=state.get("profile_group"),
+                private_author=state.get("private_author", False), profile_sample=state.get("profile_sample", False),
+            )
             state["recorded"] = outcome != "full"
             if outcome == "accepted":
                 self.wake.set()
@@ -376,8 +421,13 @@ class EngramPlugin(Star):
                 if not summary:
                     raise ValueError("empty summary")
                 self.spool.save_summary(batch_id, summary)
+            private_author, sample = self.spool.profile_status(batch_id)
+            identity = profile_fields(access, group, user_ids) if private_author or group else {}
+            # A restart, a retry or summary generation may have changed the policy.
+            learn, _ = profile_permissions(self.config, access, group)
             result = await self.post("remember", {
-                **access, **profile_fields(access, group, user_ids),
+                **access, **identity,
+                **({"profile_sample": True} if learn and identity and sample else {}),
                 "batch_id": batch_id, "summary": summary, "messages": messages,
             })
             if type(result.get("id")) is not int or result["id"] <= 0:

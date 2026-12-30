@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     settings::VectorSettings,
-    store::{Date, GRANTED_HISTORY, IMPORTED_KEY_PATTERN, MemType},
+    store::{Date, IMPORTED_KEY_PATTERN, MemType, SELECTED_HISTORY},
 };
 use anyhow::Result;
 use rusqlite::{ToSql, params};
@@ -31,7 +31,7 @@ pub(super) struct Filter<'a> {
     kind: Option<&'a str>,
     kinds: Option<String>,
     mem_type: Option<&'static str>,
-    grants: Option<String>,
+    sources: Option<String>,
     all: bool,
     linked: Option<&'a str>,
     day: String,
@@ -43,7 +43,7 @@ pub(super) struct Filter<'a> {
 impl Filter<'_> {
     pub fn predicate(&self) -> String {
         format!(
-            "{} AND ((namespace=:local AND (:kind IS NULL OR kind=:kind)) OR {GRANTED_HISTORY})
+            "{} AND ((namespace=:local AND (:kind IS NULL OR kind=:kind)) OR {SELECTED_HISTORY})
             AND (:kinds IS NULL OR kind IN (SELECT value FROM json_each(:kinds)))
             AND (:mem_type IS NULL OR memories.mem_type=:mem_type)",
             self.active
@@ -58,7 +58,7 @@ impl Filter<'_> {
             (":kinds", &self.kinds),
             (":mem_type", &self.mem_type),
             (":all_sources", &self.all),
-            (":grants", &self.grants),
+            (":sources", &self.sources),
             (":linked", &self.linked),
             (":pattern", &IMPORTED_KEY_PATTERN),
         ]
@@ -130,7 +130,7 @@ impl View {
         let mut top = Top::new(config);
         if let Some(q) = &rows.packed {
             // Keep just i8 in RAM. Read original f32 candidates in primary-key order,
-            // within the same SQLite snapshot that authorized this view.
+            // within the same SQLite snapshot used to build this view.
             let mut candidates = graph.search(ef, q.scorer(query));
             candidates.sort_unstable();
             let keys = candidates
@@ -296,7 +296,7 @@ impl Store {
             dims,
             kinds: query.kinds.map(serde_json::to_string).transpose()?,
             mem_type: query.mem_type.map(MemType::as_str),
-            grants: scope.grants()?,
+            sources: scope.sources_json()?,
             all: scope.all_history_sources,
             linked: scope.linked_scope,
             active: self.typed_active_on("memories", ":day", query.options.include_expired),

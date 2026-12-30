@@ -23,7 +23,8 @@ class Spool:
             CREATE TABLE IF NOT EXISTS turns (
                 seq INTEGER PRIMARY KEY, scope TEXT NOT NULL, turn_id TEXT NOT NULL,
                 user_text TEXT, assistant_text TEXT, batch_id TEXT,
-                received_at INTEGER NOT NULL, profile_group TEXT, UNIQUE(scope, turn_id)
+                received_at INTEGER NOT NULL, profile_group TEXT, private_author INTEGER NOT NULL DEFAULT 0,
+                profile_sample INTEGER NOT NULL DEFAULT 0, UNIQUE(scope, turn_id)
             );
             CREATE INDEX IF NOT EXISTS turns_scope ON turns(scope, batch_id, seq);
             CREATE TABLE IF NOT EXISTS batches (
@@ -39,10 +40,15 @@ class Spool:
                 name TEXT PRIMARY KEY, count INTEGER NOT NULL
             );
         """)
-        # Preserve the original scope and deduplication keys. Pending turns from
-        # before this upgrade have no verified group, even in a mixed window.
-        if not any(row["name"] == "profile_group" for row in self.db.execute("PRAGMA table_info(turns)")):
+        # Keep existing scope and deduplication keys. Never infer permissions or
+        # missing author data for pending turns from an older queue.
+        columns = {row["name"] for row in self.db.execute("PRAGMA table_info(turns)")}
+        if "profile_group" not in columns:
             self.db.execute("ALTER TABLE turns ADD COLUMN profile_group TEXT")
+        if "private_author" not in columns:
+            self.db.execute("ALTER TABLE turns ADD COLUMN private_author INTEGER NOT NULL DEFAULT 0")
+        if "profile_sample" not in columns:
+            self.db.execute("ALTER TABLE turns ADD COLUMN profile_sample INTEGER NOT NULL DEFAULT 0")
 
     @contextmanager
     def transaction(self) -> Iterator[None]:
@@ -51,7 +57,8 @@ class Spool:
             yield
 
     def append(self, scope: str, turn_id: str, user: str, assistant: str, *,
-               profile_group: str | None = None) -> Literal["accepted", "duplicate", "full"]:
+               profile_group: str | None = None, private_author: bool = False,
+               profile_sample: bool = False) -> Literal["accepted", "duplicate", "full"]:
         now = int(time.time())
         with self.transaction():
             self.db.execute(
@@ -61,11 +68,12 @@ class Spool:
             if self.db.execute("SELECT 1 FROM turns WHERE scope = ? AND turn_id = ?", (scope, turn_id)).fetchone():
                 return "duplicate"
             inserted = self.db.execute("""
-                INSERT INTO turns (scope, turn_id, user_text, assistant_text, received_at, profile_group)
-                SELECT ?, ?, ?, ?, ?, ?
+                INSERT INTO turns (scope, turn_id, user_text, assistant_text, received_at,
+                                   profile_group, private_author, profile_sample)
+                SELECT ?, ?, ?, ?, ?, ?, ?, ?
                 WHERE (SELECT COUNT(*) FROM turns WHERE user_text IS NOT NULL) < 4096
                   AND (SELECT COUNT(*) FROM turns WHERE scope = ? AND user_text IS NOT NULL) < 240
-                """, (scope, turn_id, user, assistant, now, profile_group, scope))
+                """, (scope, turn_id, user, assistant, now, profile_group, private_author is True, profile_sample is True, scope))
             if inserted.rowcount:
                 return "accepted"
             self.db.execute("""
@@ -108,6 +116,13 @@ class Spool:
     def messages(self, batch_id: str) -> list[dict[str, str]]:
         return self.batch_contents(batch_id)[0]
 
+    def profile_status(self, batch_id: str) -> tuple[bool, bool]:
+        # Both the private actor and the learning flag apply to the entire window.
+        private, sample = self.db.execute(
+            "SELECT MIN(private_author), MIN(profile_sample) FROM turns WHERE batch_id = ?", (batch_id,),
+        ).fetchone()
+        return private == 1, sample == 1
+
     def batch_contents(self, batch_id: str) -> tuple[list[dict[str, str]], str | None, list[str]]:
         rows = self.db.execute("SELECT * FROM turns WHERE batch_id = ? ORDER BY seq", (batch_id,))
         messages = []
@@ -146,6 +161,6 @@ class Spool:
                 """, (json.dumps(self.messages(batch_id), ensure_ascii=False), failed_status, int(time.time()), batch_id))
             self.db.execute("""
                 UPDATE turns SET user_text = NULL, assistant_text = NULL, batch_id = NULL, profile_group = NULL,
-                    received_at = ? WHERE batch_id = ?
+                    private_author = 0, profile_sample = 0, received_at = ? WHERE batch_id = ?
                 """, (int(time.time()), batch_id))
             self.db.execute("DELETE FROM batches WHERE id = ?", (batch_id,))

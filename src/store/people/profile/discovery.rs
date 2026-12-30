@@ -106,8 +106,11 @@ impl Discovery {
             }
             // The row is a scheduling anchor only. No prompt exists until the
             // model succeeds and the original sources are checked again.
-            tx.execute("INSERT INTO person_profiles(base,target_id,label,personality,tone,clients,mcp,automatic)
-                        VALUES(?1,?2,?3,'','','[]',0,1)",params![base,id,label])?;
+            tx.execute(
+                "INSERT INTO person_profiles(base,target_id,label,personality,tone,automatic)
+                        VALUES(?1,?2,?3,'','',1)",
+                params![base, id, label],
+            )?;
             store.configure_learning(&id, account)?;
             tx.commit()?;
             break;

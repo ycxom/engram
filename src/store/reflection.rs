@@ -422,7 +422,7 @@ mod tests {
                     .id,
             );
         }
-        store.remember("\0astrbot:other", "foreign", "#星图 另一会话", &[])?;
+        store.remember("\0engram:other", "foreign", "#星图 另一会话", &[])?;
         store.db.execute_batch(
             "UPDATE memories SET created_at=id;
             UPDATE memories SET created_at=1 WHERE id=2;

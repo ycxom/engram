@@ -254,7 +254,8 @@ async def http_server(binary, db, namespace, token, adapter_token=None, admin_lo
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
     base_url = f"http://127.0.0.1:{port}"
-    http = {"bind": f"127.0.0.1:{port}", "mcp_token": token, "astrbot_token": adapter_token, "admin_login": admin_login}
+    http = {"bind": f"127.0.0.1:{port}", "mcp_token": token, "admin_login": admin_login,
+            "adapter_tokens": [{"name":"fixture-bot", "token":adapter_token}] if adapter_token else []}
     config_path = db.parent / f"{namespace}-config.json"
     command = [str(binary), *config_args(db, namespace, http=http, settings=settings)]
     log_path = db.parent / "http.log"
@@ -297,10 +298,10 @@ async def verify_auth(client, base_url):
     print("PASS HTTP bearer authentication and public health endpoint", flush=True)
 
 
-async def exercise_bot_api(client, base_url, token, adapter_token):
+async def exercise_memory_api(client, base_url, token, adapter_token):
     scope = {"adapter": "test-platform", "conversation": "group:17", "persona": "test-persona", "sender": "alice"}
     other_scopes = [{**scope, key: "unrelated"} for key in scope]
-    query = "海蓝指南针 AstrBot"
+    query = "海蓝指南针 Engram"
     summary = f"{query} 放在二层"
     messages = [
         {"id": f"turn-{i}", "role": "user" if i % 2 == 0 else "assistant", "content": f"原始消息 {i}"}
@@ -310,7 +311,8 @@ async def exercise_bot_api(client, base_url, token, adapter_token):
     messages[0]["content"] += " 冷库"
     messages[1]["content"] += " 琥珀警报"
     messages[2]["content"] += " ﬃ" * 150 + f"\n设备编号 {source_query}\n  保留空格。" + " 尾" * 160
-    window = {"scope": scope, "batch_id": "window-a", "summary": summary, "messages": messages, "when_to_read": "privateastrbottrigger"}
+    trigger = "privateconversationtrigger"
+    window = {"scope": scope, "batch_id": "window-a", "summary": summary, "messages": messages, "when_to_read": trigger}
 
     async def post(path, body):
         response = await client.post(
@@ -320,13 +322,15 @@ async def exercise_bot_api(client, base_url, token, adapter_token):
         return response
 
     auth = {"Authorization": f"Bearer {adapter_token}"}
+    # Authentication and origin checks must reject before parsing any JSON.
+    # Sending an unread body here can cause a TCP reset after the response on Windows.
     for prefix in ("engram", "astrbot"):
         url = f"{base_url}/{prefix}/remember"
         for headers in ({}, {"Authorization": f"Bearer {token}"}):
-            response = await client.post(url, json=window, headers=headers)
+            response = await client.post(url, headers=headers)
             assert response.status_code == 401, response.text
         for forbidden in ({"Origin": base_url}, {"Host": "elsewhere.invalid"}):
-            response = await client.post(url, json=window, headers={**auth, **forbidden})
+            response = await client.post(url, headers={**auth, **forbidden})
             assert response.status_code == 403, response.text
     response = await client.get(f"{base_url}/mcp", headers={"Authorization": f"Bearer {adapter_token}"})
     assert response.status_code == 401, response.text
@@ -361,10 +365,10 @@ async def exercise_bot_api(client, base_url, token, adapter_token):
     assert tight["summaries"]["budget_truncated"] and not tight["summaries"]["hits"], tight
     absent = (await post("recall", {"scope": scope, "query": "fixtureabsent"})).json()
     assert not absent["hits"] and not absent.get("budget_truncated", False), absent
-    contextual = (await post("recall", {"scope": scope, "query": "privateastrbottrigger"})).json()
+    contextual = (await post("recall", {"scope": scope, "query": trigger})).json()
     assert contextual["hits"][0]["matched_field"] == "when_to_read", contextual
     for other in other_scopes:
-        hidden_trigger = (await post("recall", {"scope": other, "query": "privateastrbottrigger"})).json()
+        hidden_trigger = (await post("recall", {"scope": other, "query": trigger})).json()
         assert hidden_trigger["hits"] == [], hidden_trigger
         hidden = (await post("recall", {"scope": other, "query": query, "channel": True})).json()
         assert hidden["hits"] == [], hidden
@@ -372,7 +376,7 @@ async def exercise_bot_api(client, base_url, token, adapter_token):
         assert (await post("forget", {"scope": other, "id": memory_id})).json() == {"deleted": False}
     body = {"scope": scope, "id": memory_id}
     source_search = {"scope": scope, "query": "zq4872"}
-    assert (await client.post(f"{base_url}/engram/search_sources", json=source_search)).status_code == 401
+    assert (await client.post(f"{base_url}/engram/search_sources")).status_code == 401
     assert (await post("recall", source_search)).json()["hits"] == []
     found = (await post("search_sources", {**source_search, "id": memory_id})).json()
     assert len(found["hits"]) == 1, found
@@ -437,6 +441,8 @@ async def exercise_bot_api(client, base_url, token, adapter_token):
     saved = await post("remember", historical)
     saved.raise_for_status()
     historical_id = saved.json()["id"]
+    dated = await post("get", {"scope": scope, "id": historical_id, "as_of": "2020-03-31"})
+    assert dated.raise_for_status().json()["key"] == "memory-batch/historical"
     historical_search = {**source_search, "as_of": "2020-03-31", "strict": True}
     found = (await post("search", historical_search)).json()["ranked"]
     assert [row["memory_id"] for row in found] == [historical_id], found
@@ -446,7 +452,7 @@ async def exercise_bot_api(client, base_url, token, adapter_token):
     assert (await post("search", {**historical_search, "as_of": "2020-04-01"})).json()["ranked"] == []
     assert (await post("get", {"scope": scope, "id": historical_id})).status_code == 404
     assert (await post("forget", {"scope": scope, "id": historical_id})).json()["deleted"]
-    print("PASS Engram bot API auth, isolation, cross-prefix deduplication, budget feedback, Unicode snippets, exact evidence, recent listing and scoped concurrent withdrawal", flush=True)
+    print("PASS Engram memory API auth, isolation, cross-prefix deduplication, budget feedback, Unicode snippets, exact evidence, recent listing and scoped concurrent withdrawal", flush=True)
     return scope, query, shared["id"]
 
 
@@ -458,7 +464,7 @@ async def exercise_memorize(client, base_url, token, adapter_token):
     async def post(path, body):
         return await client.post(f"{base_url}/engram/{path}", json=body, headers=headers)
 
-    anonymous = await client.post(f"{base_url}/engram/memorize", json={"scope": scope, "content": "无鉴权"})
+    anonymous = await client.post(f"{base_url}/engram/memorize")
     assert anonymous.status_code == 401, anonymous.text
     assert (await post("memorize", {"scope": scope, "content": ""})).status_code == 400
     assert (await post("memorize", {"scope": scope, "content": "x", "mem_type": "someday"})).status_code == 400
@@ -621,25 +627,19 @@ async def exercise_personal_records(client, base, adapter_token):
 
 
 async def exercise_accounts(client, base_url, config_path, admin_login, adapter_token):
-    """多账号共享组：不同 adapter 的同组 bot 共享记忆，管理接口热更新后立即生效。"""
-    initial = {
-        "enabled": True,
-        "groups": [
-            {"name": "main-bot", "members": ["qq:10001", "telegram:10001"], "share_across_chats": False},
-        ],
-    }
+    """The adapter chooses physical keys. No mapping is stored with the server."""
     headers = {"Authorization": f"Bearer {adapter_token}"}
     ui = {"Origin": base_url}
     login = await client.post(f"{base_url}/login", headers=ui, json=admin_login)
     assert login.status_code == 204, login.text
     admin = {**ui, "Cookie": login.headers["set-cookie"].split(";", 1)[0]}
 
-    current = await client.get(f"{base_url}/api/admin/accounts", headers=admin)
-    assert current.status_code == 200 and current.json() == initial, current.text
+    assert (await client.get(f"{base_url}/api/admin/accounts", headers=admin)).status_code == 404
+    assert "accounts" not in (await client.get(base_url+'/api/config',headers=admin)).json()['settings']
 
     marker = secrets.token_hex(4)
     content = f"accountcheck{marker} 同组共享"
-    bot_scope = {"adapter": "qq-adapter", "conversation": "group:5", "persona": "p", "sender": "s", "bot": "qq:10001"}
+    bot_scope = {"adapter": "qq-adapter", "conversation": "group:5", "persona": "p", "sender": "s", "bot": "g:main-bot"}
 
     async def search(scope):
         response = await client.post(f"{base_url}/engram/search", json={"scope": scope, "query": f"accountcheck{marker}"}, headers=headers)
@@ -649,37 +649,20 @@ async def exercise_accounts(client, base_url, config_path, admin_login, adapter_
     stored = await client.post(f"{base_url}/engram/memorize", json={"scope": bot_scope, "content": content}, headers=headers)
     assert stored.status_code == 200, stored.text
     memory_id = stored.json()["id"]
-    # 同组账号换一个 adapter（模拟另一个平台）依然共享同一命名空间。
-    assert await search({**bot_scope, "adapter": "telegram-adapter", "bot": "telegram:10001"}) == [memory_id]
-    # 未加入任何组的账号保持独立。
-    assert await search({**bot_scope, "bot": "qq:99999"}) == []
-
-    # 热更新：把 wechat:10001 加进组，保存后立刻生效，不需要重启。
-    updated = {
-        "enabled": True,
-        "groups": [
-            {"name": "main-bot", "members": ["qq:10001", "telegram:10001", "wechat:10001"], "share_across_chats": False},
-        ],
-    }
-    saved = await client.put(f"{base_url}/api/admin/accounts", headers=admin, json=updated)
-    assert saved.status_code == 200 and saved.json() == updated, saved.text
-    assert json.loads(config_path.read_text(encoding="utf-8"))["settings"]["accounts"] == updated
-    assert await search({**bot_scope, "adapter": "wechat-adapter", "bot": "wechat:10001"}) == [memory_id]
-    assert (await client.get(f"{base_url}/api/admin/accounts", headers=admin)).json() == updated
-
-    # 非法配置（同一成员出现在两个组）被拒绝，磁盘上的配置文件保持不变。
+    assert await search(dict(bot_scope, adapter='telegram-adapter')) == [memory_id]
+    assert await search(dict(bot_scope, bot='qq:10001')) == []
+    other = dict(bot_scope, conversation='group:6', sender='other')
+    assert await search(other) == []
+    shared = dict(bot_scope, shared=True)
+    created = await client.post(base_url+'/engram/memorize', json=dict(scope=shared, content=content), headers=headers)
+    assert await search(dict(other, shared=True)) == [created.raise_for_status().json()['id']]
+    assert await search(bot_scope) == [memory_id]
     before = config_path.read_bytes()
-    invalid = {
-        "enabled": True,
-        "groups": [
-            {"name": "left", "members": ["qq:10001"], "share_across_chats": False},
-            {"name": "right", "members": ["qq:10001"], "share_across_chats": True},
-        ],
-    }
-    rejected = await client.put(f"{base_url}/api/admin/accounts", headers=admin, json=invalid)
-    assert rejected.status_code == 400 and "qq:10001" in rejected.json()["error"], rejected.text
+    document = (await client.get(base_url+'/api/config', headers=admin)).json()
+    document['settings']['accounts'] = {'enabled': True, 'groups': []}
+    assert (await client.put(base_url+'/api/config', headers=admin, json=document)).status_code == 400
     assert config_path.read_bytes() == before
-    print("PASS shared account groups across adapters plus validated hot reload", flush=True)
+    print('PASS adapter-supplied shared keys, legacy policy rejection, isolation', flush=True)
 
 
 async def exercise_admin(client, base_url, mcp_token, adapter_token, admin_login, shared_id, config_path, keys):
@@ -694,7 +677,7 @@ async def exercise_admin(client, base_url, mcp_token, adapter_token, admin_login
     assert 'id="login-form"' in page.text and 'id="view-memories"' not in page.text
     assert admin_login["password"] not in page.text and mcp_token not in page.text
     for origin in ({}, {"Origin": "https://elsewhere.invalid"}):
-        denied = await client.post(f"{base_url}/login", headers=origin, json=admin_login)
+        denied = await client.post(f"{base_url}/login", headers=origin)
         assert denied.status_code == 403 and "set-cookie" not in denied.headers
     wrong = await client.post(f"{base_url}/login", headers=ui, json={**admin_login, "password": "invalid password"})
     assert wrong.status_code == 401 and "set-cookie" not in wrong.headers
@@ -843,9 +826,16 @@ async def exercise_admin(client, base_url, mcp_token, adapter_token, admin_login
         json={**document, "settings": {"search": {"candidate_limit": 0}}},
     )
     assert invalid_settings.status_code == 400 and "settings.search.candidate_limit" in invalid_settings.json()["error"], invalid_settings.text
+    settings = document["settings"]
+    # An older configuration is exposed with canonical names, including non-default limits.
+    assert "astrbot" not in settings and settings["conversation"]["batch_messages"] == 121
+    assert "astrbot_bytes" not in settings["body"] and settings["body"]["conversation_bytes"] == 2 * 1024 * 1024
+    for duplicate in ({**settings, "astrbot": settings["conversation"]},
+                      {**settings, "body": {**settings["body"], "astrbot_bytes": 16}}):
+        rejected = await client.put(f"{base_url}/api/config", headers=ui, json={**document, "settings": duplicate})
+        assert rejected.status_code == 400
     assert (await get_json("/api/config", ui)).json() == document
     rotated = secrets.token_urlsafe(32)
-    settings = document["settings"]
     staged = {
         **document,
         "namespace": "renamed",
@@ -853,11 +843,16 @@ async def exercise_admin(client, base_url, mcp_token, adapter_token, admin_login
         "settings": {
             **settings,
             "limits": {**settings["limits"], "query_chars": 4},
-            "body": {**settings["body"], "astrbot_bytes": 16},
+            "body": {**settings["body"], "conversation_bytes": 16},
         },
     }
-    saved = await client.put(f"{base_url}/api/config", headers=ui, json=staged)
+    # A legacy admin client can save both aliases. The reply and file must use the new names.
+    legacy = {**staged["settings"], "body": staged["settings"]["body"].copy()}
+    legacy["astrbot"] = legacy.pop("conversation")
+    legacy["body"]["astrbot_bytes"] = legacy["body"].pop("conversation_bytes")
+    saved = await client.put(f"{base_url}/api/config", headers=ui, json={**staged, "settings": legacy})
     assert saved.status_code == 200 and saved.json()["namespace"] == "renamed", saved.text
+    assert saved.json()["settings"] == staged["settings"]
     assert saved.headers["x-engram-restart-required"] == "namespace"
     assert (await get_json("/api/config", ui)).headers["x-engram-restart-required"] == "namespace"
     assert (await get_json("/api/stats", ui)).json()["namespace"] == document["namespace"]
@@ -865,10 +860,11 @@ async def exercise_admin(client, base_url, mcp_token, adapter_token, admin_login
     rest_path = "/api/v1/memories?limit=1"
     assert (await get_json(rest_path, {"Authorization": f"Bearer {mcp_token}"})).status_code == 401
     assert (await get_json(rest_path, {"Authorization": f"Bearer {rotated}", "Host": "engram.test"})).status_code == 200
-    adapter = await client.post(f"{base_url}/engram/stats", headers={"Authorization": f"Bearer {adapter_token}"}, json={"scope": {"adapter": "astrbot"}})
+    adapter = await client.post(f"{base_url}/engram/stats", headers={"Authorization": f"Bearer {adapter_token}"}, json={"scope": {"adapter": "demo"}})
     assert adapter.status_code == 413, adapter.text
     on_disk = json.loads(config_path.read_text(encoding="utf-8"))
     assert on_disk["namespace"] == "renamed" and on_disk["http"]["admin_login"] == admin_login, on_disk
+    assert on_disk["settings"] == staged["settings"]
     assert not config_path.with_suffix(".json.tmp").exists(), "temporary config file must be renamed away"
     restored = await client.put(f"{base_url}/api/config", headers=ui, json=document)
     assert restored.status_code == 200, restored.text
@@ -910,81 +906,69 @@ async def exercise_history_access(client, base, ui, document, mcp_token, adapter
         assert (await anonymous.get(source_endpoint, headers=standard)).status_code == 401
     recall_body = {
         "scope": {"adapter": "tyxo:qq:fixture", "conversation": "private:fixture", "persona": "fixture", "sender": "fixture"},
-        "query": "archiveprobe", "history": {"astrbot_current": True, "napcat_legacy": True},
+        "query": "archiveprobe",
     }
 
     old = await client.put(base + "/api/config", headers=ui, json={
         **document, "http": {**document["http"], "tyxo_token": key,
                              "tyxo_history": {"astrbot_current": True, "napcat_legacy": False}},
     })
-    old.raise_for_status()
-    saved_http = old.json()["http"]
-    assert "tyxo_token" not in saved_http and "tyxo_history" not in saved_http
-    assert saved_http["adapter_tokens"][-1]["token"] == key
-    assert saved_http["adapter_tokens"][-1]["history_sources"] == ["AstrBot-current"]
+    assert old.status_code == 400
+    entries = [*document["http"]["adapter_tokens"], {"name":"First bot", "token":key},
+               {"name":"Second bot", "token":other_key}]
+    config = {**document, "http":{**document["http"], "adapter_tokens":entries}}
+    (await client.put(base+'/api/config',headers=ui,json=config)).raise_for_status()
+    for header in (first,second,standard):
+        result = await client.post(base+'/engram/recall',headers=header,json=recall_body)
+        assert not result.raise_for_status().json()['hits']
 
-    async def set_access(current, legacy, *, all_sources=False):
-        sources = [source for source, granted in (("AstrBot-current", current), (custom, legacy)) if granted]
-        entries = [*document["http"]["adapter_tokens"],
-                   {"name": "First bot", "token": key, "history_sources": sources, "all_history_sources": all_sources},
-                   {"name": "Second bot", "token": other_key, "history_sources": [custom]}]
-        response = await client.put(base + "/api/config", headers=ui, json={
-            **document, "http": {**document["http"], "adapter_tokens": entries},
-        })
+    async def recall(headers, **history):
+        response = await client.post(base+'/engram/recall',headers=headers,json=dict(recall_body,history=history))
         response.raise_for_status()
+        return {hit['memory']['id'] for hit in response.json()['hits']}
 
-    async def recall(headers):
-        response = await client.post(base + "/engram/recall", headers=headers, json=recall_body)
-        response.raise_for_status()
-        return {hit["memory"]["id"] for hit in response.json()["hits"]}
+    async def expand(headers, source, **history):
+        return await client.post(base+'/engram/get',headers=headers,
+                                 json=dict(scope=recall_body['scope'],id=records[source],history=history))
 
-    async def expand(headers, source):
-        return await client.post(base + "/engram/get", headers=headers,
-                                 json={"scope": recall_body["scope"], "id": records[source]})
-
-    assert await recall(first) == {records["AstrBot-current"]}
-    await set_access(True, False)
-    assert await recall(first) == {records["AstrBot-current"]}
-    assert await recall(second) == {records[custom]}
-    assert not await recall(standard)
-    assert (await expand(first, "AstrBot-current")).json()["kind"] == "fact"
-    assert (await expand(second, custom)).json()["kind"] == "message"
-    assert (await expand(first, custom)).status_code == 404
-    assert (await expand(standard, custom)).status_code == 404
-    assert (await client.get(base + "/api/v1/memories", headers=first)).status_code == 401
-    await set_access(True, True)
-    assert await recall(first) == {records["AstrBot-current"], records[custom]}
+    current = 'AstrBot-current'
+    assert await recall(first,sources=[current]) == {records[current]}
+    assert await recall(second,sources=[custom]) == {records[custom]}
+    assert await recall(standard,sources=[custom]) == {records[custom]}
+    assert (await expand(first,current,sources=[current])).json()['kind'] == 'fact'
+    assert (await expand(second,custom,sources=[custom])).json()['kind'] == 'message'
+    assert (await expand(first,custom,sources=[current])).status_code == 404
+    assert (await expand(standard,custom)).status_code == 404
+    assert (await client.get(base+'/api/v1/memories',headers=first)).status_code == 401
+    assert await recall(first,sources=[current,custom]) == {records[current], records[custom]}
     archived = records[custom]
     await client.post(base + "/engram/forget", headers=first, json={"scope": recall_body["scope"], "id": archived})
     assert (await client.get(f"{base}/api/v1/memories/{archived}", headers=mcp)).status_code == 200
-    await set_access(True, False, all_sources=True)
-    assert await recall(first) == set(records.values())
+    assert await recall(first,all=True) == set(records.values())
     for source, memory_key in (("Future", "livingmemory/Future/fixture"), ("Private", "normal/fixture")):
         record = await client.post(base + "/api/v1/memories", headers=mcp, json={
             "key": memory_key, "content": f"archiveprobe {source} fixture", "expected_revision": 0,
         })
         record.raise_for_status()
         records[source] = record.json()["id"]
-    assert await recall(first) == {ident for name, ident in records.items() if name != "Private"}
-    assert (await expand(first, "Private")).status_code == 404
+    assert await recall(first,all=True) == {ident for name, ident in records.items() if name != 'Private'}
+    assert (await expand(first,'Private',all=True)).status_code == 404
+    recall_body['history'] = dict(all=True)
     filtered = await client.post(base + "/engram/recall", headers=first, json={**recall_body,"kinds":["message"]})
     assert [h["memory"]["id"] for h in filtered.json()["hits"]] == [archived]
     filtered = await client.post(base + "/engram/recall", headers=first, json={**recall_body,"mem_type":"preference"})
     assert not filtered.json()["hits"]
-    assert await recall(second) == {records[custom]}
-    await set_access(True, False)
-    assert await recall(first) == {records["AstrBot-current"]}
-    await set_access(False, False)
+    assert await recall(second,sources=[custom]) == {records[custom]}
+    assert await recall(first,sources=[current]) == {records[current]}
     assert not await recall(first)
-    assert (await expand(first, "AstrBot-current")).status_code == 404
-    assert await recall(second) == {records[custom]}
+    assert (await expand(first,current)).status_code == 404
     (await client.put(base + "/api/config", headers=ui, json=document)).raise_for_status()
-    assert (await client.post(base + "/engram/recall", headers=first, json=recall_body)).status_code == 401
-    assert (await client.post(base + "/engram/recall", headers=second, json=recall_body)).status_code == 401
+    assert (await client.post(base + "/engram/recall", headers=first)).status_code == 401
+    assert (await client.post(base + "/engram/recall", headers=second)).status_code == 401
     for ident in records.values():
         (await client.delete(f"{base}/api/v1/memories/{ident}", headers=mcp)).raise_for_status()
     assert (await client.get(source_endpoint, headers=ui)).json() == initial
-    print("PASS dynamic history discovery, literal source grants, hot revocation, and adapter write isolation", flush=True)
+    print("PASS dynamic history discovery, request-level literal filters, hot revocation, and adapter write isolation", flush=True)
 
 
 async def exercise_social(client, base, admin_login, adapter_token, mcp_token):
@@ -1005,28 +989,22 @@ async def exercise_social(client, base, admin_login, adapter_token, mcp_token):
         if status == 200:
             return result.json()
 
-    assert (await client.get(endpoint + "scopes", headers=qq)).status_code == 401
+    assert (await client.get(endpoint+'scopes', headers=qq)).status_code == 404
     assert (await client.get(base + '/api/people', headers=qq)).status_code == 401
     assert (await client.get(base + '/api/reflection', headers=qq)).status_code == 401
-    await post(mcp, "social", owner, 401, query="你好")
-    assert not (await post(qq, "social", owner, query="共享记忆：未授权"))["action"]
+    assert (await client.post(base + '/engram/social', headers=mcp)).status_code == 401
+    await post(qq,'social',owner,403,query='未配置身份')
     (await client.post(base + "/login", headers=ui, json=admin_login)).raise_for_status()
     report = (await client.get(base + '/api/reflection', headers=ui)).raise_for_status().json()
     assert 0 <= report['scanned'] <= report['limit'] and isinstance(report['groups'], list)
     cfg = (await client.get(base + "/api/config", headers=ui)).json()
     first = cfg["http"]["adapter_tokens"][0]["name"]
     tokens = [*cfg["http"]["adapter_tokens"], {"name": "VPet", "token": secret}]
-    tokens[0]['recognition_providers'] = ['fixture']
-    data = {"enabled": True, "bindings": [
-        dict(owner, id="qq", label="手机", client=first, person="fixture", owner=True),
-        dict(desktop, id="desktop", label="桌宠", client="VPet", person="fixture", owner=True),
-        dict(group, id="speaker", label="游戏群小雨", client=first, conversation_kind="group",
-             related_adapters=["tyxo-social:v1:onebot:test"]),
-        dict(audience, id="audience", label="读书群", client=first)],
-        "grants": [{"from": "qq", "to": "desktop", "memories": True, "mood": True},
-                   {"from": "desktop", "to": "qq", "memories": True},
-                   {"from": "speaker", "to": "desktop", "report": True, "quotes": True},
-                   {"from": "speaker", "to": "audience", "gossip": True}]}
+    data = {'bindings': [
+        dict(owner, id='qq', label='手机', client=first, person='fixture'),
+        dict(desktop, id='desktop', label='桌宠', client='VPet', person='fixture'),
+        dict(group, id='speaker', label='游戏群小雨', client=first, conversation_kind='group'),
+        dict(audience, id='audience', label='读书群', client=first)]}
 
     async def save(social, status=200, *, profiles=None):
         settings = {**cfg['settings'], 'social': social}
@@ -1037,30 +1015,34 @@ async def exercise_social(client, base, admin_login, adapter_token, mcp_token):
             "http": {**cfg["http"], "adapter_tokens": tokens}})
         assert result.status_code == status, (result.status_code, result.text)
 
-    for invalid in ({"from": "speaker", "to": "audience", "report": True},
-                    {"from": "qq", "to": "audience", "gossip": True},
-                    {"from": "speaker", "to": "desktop", "memories": True},
-                    {"from": "qq", "to": "desktop", "mood": True, "quotes": True}):
-        await save(dict(data, grants=[invalid]), 400)
-    for update in (dict(client="missing"), dict(sender="*"), dict(person="someone-else")):
+    await save(dict(data, grants=[]),400)
+    for update in (dict(client=' '), dict(client='invalid '), dict(sender='*'), dict(person='invalid id')):
         await save(dict(data, bindings=[dict(data["bindings"][0], **update), *data["bindings"][1:]]), 400)
     await save(data)
     await post(pet, "social", owner, 403, query="你好")
     await post(qq, "social", dict(owner, persona="other"), 403, query="你好")
     await post(qq, "social", owner, 400, query="hello", mood=101)
     await post(qq, "social", owner, 400, query="共享记忆：" + "字" * 1024)
-    assert (await post(qq, "social", owner, query="共享记忆：喜欢柚子茶", mood=90))["action"] == "shared"
-    assert (await post(qq, "social", owner, query="共享记忆：" + "字" * 301))["action"] == "invalid"
-    assert (await post(pet, "social", desktop, query="共享记忆：周六野餐"))["action"] == "shared"
-    assert "周六野餐" in (await post(qq, "social", owner, query="周六有什么安排"))["context"]
-    peek = await client.post(endpoint + "preview", headers=ui, json={"binding": "qq", "query": "撤回共享记忆：喜欢柚子茶"})
-    assert peek.status_code == 200 and not peek.json()["action"]
-    await post(qq, "social", owner, query="撤回共享记忆：喜欢柚子茶", intent="context", mood=-90)
-    seen = (await post(pet, "social", desktop, query="喜欢什么"))["context"]
-    assert "柚子茶" in seen and "+90/100" in seen and "未授权" not in seen
-    assert not (await post(qq, "social", audience, query="喜欢什么"))["context"]
-    assert (await post(qq, "social", owner, query="撤回共享记忆：喜欢柚子茶"))["action"] == "withdrawn"
-    assert "柚子茶" not in (await post(pet, "social", desktop, query="喜欢什么"))["context"]
+    tea = dict(type='share',content='喜欢柚子茶')
+    assert (await post(qq,'social',owner,query='共享记忆：未选择'))['action'] is None
+    assert (await post(qq,'social',owner,query='保存',action=tea,mood=90))['action']=='shared'
+    await post(qq,'social',owner,422,query='保存',action=dict(tea,content='字'*301))
+    assert (await post(pet,'social',desktop,query='保存',action=dict(tea,content='周六野餐')))['action']=='shared'
+    # Disconnecting a module must not erase its identity or break an explicit read.
+    offline = tokens.pop()
+    await save(data)
+    assert (await client.post(base + '/engram/social', headers=pet)).status_code == 401
+    assert '周六野餐' in (await post(qq,'social',owner,query='周六',sources=[dict(binding='desktop',facts=True)]))['context']
+    tokens.append(offline)
+    await save(data)
+    assert (await client.post(endpoint+'preview',headers=ui)).status_code == 404
+    assert (await post(qq,'social',owner,query='撤回共享记忆：喜欢柚子茶'))['action'] is None
+    reads = [dict(binding='qq',facts=True,mood=True)]
+    seen = (await post(pet,'social',desktop,query='喜欢什么',sources=reads))['context']
+    assert '柚子茶' in seen and '+90/100' in seen and '未选择' not in seen, seen
+    assert not (await post(qq,'social',audience,query='喜欢什么'))['context']
+    assert (await post(qq,'social',owner,query='撤回',action=dict(tea,type='withdraw')))['action']=='withdrawn'
+    assert '柚子茶' not in (await post(pet,'social',desktop,query='喜欢什么',sources=reads))['context']
 
     window = dict(batch_id="game", summary="不可转述的摘要", messages=[
         {"id": "g1", "role": "user", "content": "排位连跪，明天再开黑"},
@@ -1070,34 +1052,21 @@ async def exercise_social(client, base, admin_login, adapter_token, mcp_token):
         {"id": "g5", "role": "user", "content": "告状，谁说你是笨蛋？"},
         {"id": "g6", "role": "user", "content": "撤回共享记忆：笨蛋"}])
     mid = (await post(qq, "remember", group, **window))["id"]
-    scopes = (await client.get(endpoint + "scopes", headers=ui)).json()["scopes"]
-    assert len(scopes) == 1 and scopes[0]["messages"] == 5 and scopes[0]["sender"] == "speaker", scopes
-    assert "不可转述" not in json.dumps(scopes, ensure_ascii=False)
-    await post(qq, "social", audience, 403, query="谁欺负你了？")
-    await post(pet, "social", desktop, 403, query="八卦")
-    for auth, scope, text in [(qq, audience, "其他群的事别八卦"), (pet, desktop, "别告状"),
-                              (pet, desktop, "不要聊别的群，来杯奶茶")]:
-        no_chat = await post(auth, "social", scope, query=text)
-        assert no_chat["mode"] == "context" and "原文#" not in no_chat["context"]
-        assert not no_chat["permissions"]["report"] and not no_chat["permissions"]["gossip"]
-    gossip = await post(qq, "social", audience, query="其他群的游戏八卦")
-    assert gossip["mode"] == "gossip" and "游戏与战绩" in gossip["context"] and "连跪" not in gossip["context"], gossip
-    report = await post(pet, "social", desktop, query="谁欺负你了？")
-    assert report["mode"] == "report" and "笨蛋，你把奶茶喝光了" in report["context"]
-    assert not any(v in report["context"] for v in ["助手", "123456", "不可转述", "连跪", "周六野餐"])
-    assert f"记忆#{mid}/原文#" in report["context"]
-    for path, body in [("evidence", dict(id=mid)), ("get", dict(id=mid)), ("forget", dict(id=mid)),
-                       ("forget_batch", dict(batch_id="game")), ("remember", window), ("memorize", dict(content="test")),
-                       ("search", dict(query="奶茶")), ("recall", dict(query="奶茶")), ("search_sources", dict(query="奶茶")),
-                       ("recent", {}), ("stats", {})]:
-        await post(pet, path, group, 403, **body)
-    alias = dict(group, adapter="test", sender="fake", bot=group["adapter"], sender_account=group["sender"])
-    await post(pet, "evidence", alias, 403, id=mid)
-    await post(pet, "recent", dict(group, adapter="tyxo-social:v1:onebot:test"), 403)
-    await save(dict(data, enabled=False))
-    await post(pet, "evidence", group, 403, id=mid)
-    assert not (await post(pet, "social", desktop, query="告状"))["context"]
-    await save(data)
+    for auth, scope, text in [(qq,audience,'其他群的八卦'), (pet,desktop,'谁欺负你了？')]:
+        assert (await post(auth,'social',scope,query=text)) == dict(action=None,context='')
+    topics = [dict(binding='speaker',chat='topics')]
+    quotes = [dict(binding='speaker',chat='quotes')]
+    gossip = await post(qq,'social',audience,query='游戏',sources=topics)
+    assert '游戏' in gossip['context'] and '连跪' not in gossip['context'], gossip
+    report = await post(pet,'social',desktop,query='奶茶',sources=quotes)
+    assert '笨蛋，你把奶茶喝光了' in report['context'], report
+    assert not any(v in report['context'] for v in ['助手','123456','不可转述','周六野餐'])
+    assert f'记忆#{mid}/原文#' in report['context']
+    await post(pet,'social',desktop,403,query='奶茶',sources=[dict(binding='missing',facts=True)])
+    await post(pet,'social',desktop,422,query='奶茶',sources=quotes*2)
+    await post(pet,'get',desktop,404,id=mid)
+    # Signed-in adapters can explicitly address the same physical namespace.
+    assert (await post(pet,'evidence',group,id=mid))['messages'][0]['id']=='g1'
     alice = dict(group, sender="11001001")
     bob = dict(group, sender="11001002")
     actor = dict(provider="fixture",account=alice['sender'],display_name="青苹果",alias="primary")
@@ -1118,14 +1087,14 @@ async def exercise_social(client, base, admin_login, adapter_token, mcp_token):
     assert len(view['edges'])==2 and any(n['label']=='primary' for n in view['nodes']),view
     elsewhere = dict(alice, conversation='group:elsewhere')
     query = dict(query='雨天带了伞',actor=actor)
-    recognized = await post(qq,'recall',elsewhere,**query)
+    recognized = await post(qq,'recall',elsewhere,recognition=True,**query)
     assert recognized['familiar'] and recognized['known'] and not recognized['hits']
     assert '青苹果' not in str(recognized)
     await post(qq,'get',elsewhere,404,id=first_id)
     await post(qq,'recall',bob,400,**query)
     assert 'known' not in await post(pet,'recall',elsewhere,**query)
     stranger = dict(elsewhere,sender='11001999')
-    unknown = await post(qq,'recall',stranger,query='你好',actor=dict(actor,account=stranger['sender']))
+    unknown = await post(qq,'recall',stranger,query='你好',recognition=True,actor=dict(actor,account=stranger['sender']))
     assert not unknown['known'] and not unknown['familiar']
     async def directory():
         return (await client.get(base+'/api/people',headers=ui)).raise_for_status().json()['people']
@@ -1136,7 +1105,7 @@ async def exercise_social(client, base, admin_login, adapter_token, mcp_token):
     endpoint_profile = base + '/api/people/profile'
     target_id = person['profile_targets'][0]['id']
     target = dict(person_id=person['id'],target_id=target_id)
-    edit = dict(target, revision=None, personality='喜欢直说', tone='先给结论', clients=[first], mcp=False)
+    edit = dict(target, revision=None, personality='喜欢直说', tone='先给结论')
     assert (await client.put(endpoint_profile, headers=ui, json=dict(edit,tone='字'*301))).status_code == 400
     (await client.put(endpoint_profile, headers=ui, json=edit)).raise_for_status()
     saved = next(t['profile'] for p in await directory() for t in p['profile_targets'] if t['id'] == target_id)
@@ -1144,13 +1113,14 @@ async def exercise_social(client, base, admin_login, adapter_token, mcp_token):
     assert (await client.put(endpoint_profile, headers=ui, json=edit)).status_code == 409
     assert 'profile_prompt' not in await post(qq,'recall',elsewhere,**query)
     rule = dict(adapter=elsewhere['adapter'], conversation=elsewhere['conversation'], inject=True)
-    await save(data, profiles={**cfg['settings']['profiles'], 'scene_rules': [rule]})
+    await save(data, 400, profiles={**cfg['settings']['profiles'], 'scene_rules': [rule]})
     assert 'profile_prompt' not in await post(qq,'recall',alice,**query)
     assert 'profile_prompt' not in await post(qq,'search',dict(elsewhere, adapter='different'),**query)
+    query['include_profile'] = True
     profile = (await post(qq,'recall',elsewhere,**query))['profile_prompt']
     assert '喜欢直说' in profile and '先给结论' in profile and alice['sender'] not in profile
     assert (await post(qq,'search',elsewhere,**query))['profile_prompt'] == profile
-    assert 'profile_prompt' not in await post(pet,'recall',elsewhere,**query)
+    assert (await post(pet,'recall',elsewhere,**query))['profile_prompt'] == profile
     assert 'profile_prompt' not in await post(qq,'search',elsewhere,channel=True,**query)
     assert 'profile_prompt' not in await post(qq,'search',bob,**query)
     assert 'profile_prompt' not in await post(qq,'search',alice,query='primary')
@@ -1161,18 +1131,15 @@ async def exercise_social(client, base, admin_login, adapter_token, mcp_token):
     scoped = dict(elsewhere, sender_account='fixture:' + alice['sender'], bot='fixture:bot')
     assert (await post(qq,'search',scoped,**query))['profile_prompt'] == profile
     for key, share in [('sender_account', False), ('bot', True)]:
-        accounts = dict(enabled=True,groups=[dict(name='shared',members=[scoped[key],'other:peer'],share_across_chats=share)])
-        (await client.put(base+'/api/admin/accounts',headers=ui,json=accounts)).raise_for_status()
-        assert 'profile_prompt' not in await post(qq,'search',scoped,**query)
-    (await client.put(base+'/api/admin/accounts',headers=ui,json=cfg['settings']['accounts'])).raise_for_status()
+        assert 'profile_prompt' not in await post(qq,'search',dict(scoped,shared=share,**{key:'g:shared'}),**query)
     assert (await post(qq,'recall',scoped,**query))['profile_prompt'] == profile
     rest_url = base + '/api/v1/memories/search'
     args = dict(query='uniquemissingtoken',profile_id=target_id)
-    assert 'profile_prompt' not in (await client.post(rest_url,headers=mcp,json=args)).raise_for_status().json()
+    assert 'profile_prompt' not in (await client.post(rest_url,headers=mcp,json=dict(query=args['query']))).raise_for_status().json()
     async def revision():
         return next(t['profile']['revision'] for p in await directory() for t in p['profile_targets'] if t['id']==target_id)
     old_rev = await revision()
-    (await client.put(endpoint_profile,headers=ui,json=dict(edit,revision=old_rev,mcp=True))).raise_for_status()
+    (await client.put(endpoint_profile,headers=ui,json=dict(edit,revision=old_rev,learning=False))).raise_for_status()
     assert (await client.post(rest_url,headers=mcp,json=args)).raise_for_status().json()['profile_prompt'] == profile
     async with httpx.AsyncClient(trust_env=False,headers=mcp) as transport:
         async with connect(streamable_http_client(base+'/mcp',http_client=transport)) as session:
@@ -1186,8 +1153,7 @@ async def exercise_social(client, base, admin_login, adapter_token, mcp_token):
     assert 'desktop' in merged['bindings']
     assert 'profile_prompt' not in await post(pet,'search',desktop,query='你好')
     assert sum(bool(t['profile']) for t in merged['profile_targets']) == 1
-    context = (await post(pet,'social',desktop,query='你好'))['context']
-    assert '熟人' in context and '带了伞' not in context and '青苹果' not in context
+    assert not (await post(pet,'social',desktop,query='你好'))['context']
     await post(pet,'get',desktop,404,id=first_id)
     link = dict(id=merged['links'][0]['id'])
     (await client.post(base+'/api/people/unlink',headers=ui,json=link)).raise_for_status()
@@ -1197,30 +1163,26 @@ async def exercise_social(client, base, admin_login, adapter_token, mcp_token):
     (await client.request('DELETE',endpoint_profile,headers=ui,json=dict(target,revision=await revision()))).raise_for_status()
     assert 'profile_prompt' not in await post(qq,'recall',elsewhere,**query)
     assert 'profile_prompt' not in (await client.post(rest_url,headers=mcp,json=args)).raise_for_status().json()
-    binding, = [t for t in other['profile_targets'] if t['clients']==['VPet']]
+    binding, = [t for t in other['profile_targets'] if t['label'].startswith('桌宠')]
     bound = dict(person_id=other['id'],target_id=binding['id'])
-    bound_edit = dict(bound,revision=None,personality='',tone='轻松地聊天',clients=['VPet'],mcp=False)
-    assert (await client.put(endpoint_profile,headers=ui,json=dict(bound_edit,clients=[first]))).status_code == 409
+    bound_edit = dict(bound,revision=None,personality='',tone='轻松地聊天')
     (await client.put(endpoint_profile,headers=ui,json=bound_edit)).raise_for_status()
-    assert '轻松地聊天' in (await post(pet,'search',desktop,query='你好'))['profile_prompt']
-    assert 'profile_prompt' not in await post(qq,'recall',owner,query='你好')
-    assert 'profile_prompt' not in await post(pet,'search',dict(desktop,persona='other'),query='你好')
-    assert 'profile_prompt' not in await post(pet,'search',desktop,channel=True,query='你好')
-    bound_rev = next(t['profile']['revision'] for p in await directory() for t in p['profile_targets'] if t['id']==binding['id'])
-    (await client.put(endpoint_profile,headers=ui,json=dict(bound_edit,clients=[],revision=bound_rev))).raise_for_status()
+    fetch = dict(query='你好',include_profile=True)
+    assert '轻松地聊天' in (await post(pet,'search',desktop,**fetch))['profile_prompt']
+    assert 'profile_prompt' not in await post(qq,'recall',owner,**fetch)
+    assert 'profile_prompt' not in await post(pet,'search',dict(desktop,persona='other'),**fetch)
+    assert 'profile_prompt' not in await post(pet,'search',desktop,channel=True,**fetch)
     assert 'profile_prompt' not in await post(pet,'search',desktop,query='你好')
-    print('PASS profile editing, grants, zero-hit MCP/REST and scoped prompt isolation',flush=True)
+    print('PASS profile editing, explicit retrieval, zero-hit MCP/REST and scoped prompt isolation',flush=True)
     remote = dict(group, adapter='other', sender='opaque-a')
     peer = dict(provider='other', account='opaque-a', display_name='薄荷糖')
     await post(qq,'remember',remote,actor=peer,**incoming)
-    await post(qq,'identity',alice,403,actor=actor,action='list')
-    tokens[0].update(recognition_providers=['fixture','other'],identity_inference=True)
-    await save(data)
-    await post(pet,'identity',remote,403,actor=peer,action='list')
-    await post(qq,'identity',alice,400,actor=peer,action='list')
-    await post(qq,'identity',remote,403,actor=dict(peer,provider='unknown'),action='list')
+    await post(qq,'identity',alice,422,actor=actor,action='list')
+    providers = ['fixture','other']
+    await post(pet,'identity',remote,400,actor=peer,action='list',providers=[])
+    await post(qq,'identity',alice,400,actor=peer,action='list',providers=providers)
     async def identity(action, **kwargs):
-        return await post(qq,'identity',remote,actor=peer,action=action,**kwargs)
+        return await post(qq,'identity',remote,actor=peer,action=action,providers=providers,**kwargs)
     candidate, = (await identity('list'))['candidates']
     assert not candidate['linked'] and 'account' not in candidate and candidate['provider']=='fixture'
     assert (await identity('link',id=candidate['id']))['changed']
@@ -1234,17 +1196,13 @@ async def exercise_social(client, base, admin_login, adapter_token, mcp_token):
     for scope,batch in [(alice,'author1'),(alice,'author2'),(bob,'author1')]:
         await post(qq,'forget_batch',scope,batch_id=batch)
     await post(qq, "forget_batch", group, batch_id="game")
-    assert not (await post(qq,'recall',elsewhere,**query))['known']
-    assert "奶茶" not in (await post(pet, "social", desktop, query="告状"))["context"]
-    await save(dict(data, grants=[]))
-    await post(pet, "social", desktop, 403, query="告状")
-    assert not (await post(qq, "social", owner, query="周六"))["context"]
-    for binding, expected in [("qq", {"facts": 0, "moods": 1}), ("desktop", {"facts": 1, "moods": 0})]:
-        reset = await client.post(endpoint + "reset", headers=ui, json={"binding": binding})
-        assert reset.json() == expected, reset.text
+    assert not (await post(qq,'recall',elsewhere,recognition=True,**query))['known']
+    assert '奶茶' not in (await post(pet,'social',desktop,query='奶茶',sources=quotes))['context']
+    assert not (await post(qq,'social',owner,query='周六'))['context']
+    assert (await client.post(endpoint+'reset',headers=ui)).status_code == 404
     (await client.put(base + "/api/config", headers=ui, json=cfg)).raise_for_status()
     (await client.post(base + "/logout", headers=ui)).raise_for_status()
-    print("PASS two-client social grants, private reports, quotes, evidence, withdrawal, and hot revocation", flush=True)
+    print('PASS explicit social data, quotes, attribution, evidence and withdrawal',flush=True)
 
 
 async def smoke(binary, db):
@@ -1259,7 +1217,7 @@ async def smoke(binary, db):
     async with http_server(binary, db, primary, token) as (base_url, _config_path):
         async with httpx.AsyncClient(trust_env=False) as client:
             for prefix in ("engram", "astrbot"):
-                disabled = await client.post(f"{base_url}/{prefix}/recall", headers=headers, json={})
+                disabled = await client.post(f"{base_url}/{prefix}/recall", headers=headers)
                 assert disabled.status_code == 404, disabled.text
             assert (await client.get(f"{base_url}/")).status_code == 404
 
@@ -1267,10 +1225,11 @@ async def smoke(binary, db):
     admin_login = {"username": "smoke-admin", "password": secrets.token_urlsafe(32)}
     keys = {"vector": secrets.token_urlsafe(24), "rerank": secrets.token_urlsafe(24), "vision": secrets.token_urlsafe(24)}
     admin_settings = {name: {"api_key": key} for name, key in keys.items()}
+    admin_settings.update(astrbot={"batch_messages": 121}, body={"astrbot_bytes": 2 * 1024 * 1024})
     async with http_server(binary, db, primary, token, adapter_token, admin_login, settings=admin_settings) as (base_url, config_path):
         async with httpx.AsyncClient(trust_env=False, timeout=10) as client:
             await verify_auth(client, base_url)
-            scope, query, shared_id = await exercise_bot_api(client, base_url, token, adapter_token)
+            scope, query, shared_id = await exercise_memory_api(client, base_url, token, adapter_token)
             await exercise_memorize(client, base_url, token, adapter_token)
             await exercise_personal_records(client, base_url, adapter_token)
             await exercise_admin(client, base_url, token, adapter_token, admin_login, shared_id, config_path, keys)
@@ -1330,13 +1289,7 @@ async def smoke(binary, db):
             assert evidence.json()["messages"][0]["id"] == "turn-0", evidence.text
             await verify_snapshot(binary, db, primary, config_path, scope, shared_id, token, adapter_token, client, base_url)
 
-    accounts = {
-        "enabled": True,
-        "groups": [
-            {"name": "main-bot", "members": ["qq:10001", "telegram:10001"], "share_across_chats": False},
-        ],
-    }
-    async with http_server(binary, db, "smoke-accounts", token, adapter_token, admin_login, settings={"accounts": accounts}) as (base_url, config_path):
+    async with http_server(binary, db, "smoke-accounts", token, adapter_token, admin_login) as (base_url, config_path):
         async with httpx.AsyncClient(trust_env=False, timeout=10) as client:
             await exercise_accounts(client, base_url, config_path, admin_login, adapter_token)
 
@@ -1367,12 +1320,12 @@ async def smoke(binary, db):
 async def verify_snapshot(binary, db, namespace, config_path, scope, shared_id, token, adapter_token, client, url):
     headers = {"Authorization": f"Bearer {adapter_token}"}
     body = {"scope": scope, "channel": True, "query": "zq4872"}
-    async def locate(base):
-        result = await client.post(base + "/engram/search_sources", headers=headers, json=body)
+    async def locate(http, base):
+        result = await http.post(base + "/engram/search_sources", headers=headers, json=body)
         result.raise_for_status()
         return result.json()["hits"][0]["source_seq"]
 
-    seq = await locate(url)
+    seq = await locate(client, url)
     async with httpx.AsyncClient(headers={"Authorization": f"Bearer {token}"}, trust_env=False) as mcp_client:
         async with connect(streamable_http_client(url + "/mcp", http_client=mcp_client)) as session:
             first = await call(session, "memory_write", key="backup.preference", content="version one")
@@ -1387,12 +1340,13 @@ async def verify_snapshot(binary, db, namespace, config_path, scope, shared_id, 
     restored = directory / "engram.sqlite3"
     assert restored.is_file()
     async with http_server(binary, restored, namespace, token, adapter_token) as (base, _):
-        assert await locate(base) == seq
-        request = {"scope": scope, "channel": True, "id": shared_id, "source_seq": seq}
-        exact = await client.post(base + "/engram/evidence", headers=headers, json=request)
-        assert exact.json()["messages"][0]["id"] == "turn-2", exact.text
-        hidden = await client.post(base + "/engram/evidence", headers=headers, json={**request, "channel": False})
-        assert hidden.status_code == 404, hidden.text
+        async with httpx.AsyncClient(trust_env=False) as restored_client:
+            assert await locate(restored_client, base) == seq
+            request = {"scope": scope, "channel": True, "id": shared_id, "source_seq": seq}
+            exact = await restored_client.post(base + "/engram/evidence", headers=headers, json=request)
+            assert exact.json()["messages"][0]["id"] == "turn-2", exact.text
+            hidden = await restored_client.post(base + "/engram/evidence", headers=headers, json={**request, "channel": False})
+            assert hidden.status_code == 404, hidden.text
         async with httpx.AsyncClient(headers={"Authorization": f"Bearer {token}"}, trust_env=False) as mcp_client:
             async with connect(streamable_http_client(base + "/mcp", http_client=mcp_client)) as session:
                 assert (await call(session, "memory_get", key=first["key"])) == second
@@ -1412,7 +1366,7 @@ async def verify_rest(base_url, client, session):
         spec = (await public.get(base_url + '/openapi.json')).json()
         assert spec['openapi'].startswith('3.1.')
         assert {'get', 'patch', 'delete'} <= spec['paths']['/api/v1/memories/{id}'].keys()
-    assert (await client.post(base, json={'content': 'x'}, headers={'Origin': 'https://example.org'})).status_code == 403
+    assert (await client.post(base, headers={'Origin': 'https://example.org'})).status_code == 403
     assert (await client.post(base, json={'content': 'x' * 3000})).status_code == 413
     assert (await client.post(base, json={'content': ''})).status_code == 422
     response = await client.post(base, headers={'Origin': base_url, 'Sec-Fetch-Site': 'same-origin'},
@@ -1450,7 +1404,7 @@ async def verify_settings(binary, db):
     settings = {
         "search": {"weight_relevance": 0, "weight_importance": 1, "weight_freshness": 0},
         "limits": {"search_limit": 1, "list_limit": 2, "search_max_chars": 10},
-        "astrbot": {"recall_limit": 1, "evidence_page_size": 2, "batch_messages": 2},
+        "conversation": {"recall_limit": 1, "evidence_page_size": 2, "batch_messages": 2},
         "body": {"mcp_bytes": 2048},
     }
     async with http_server(binary, db, "settings", "settings-token", settings=settings) as (base_url, _):
@@ -1488,6 +1442,8 @@ async def verify_settings(binary, db):
     for invalid, message in (
         ({"search": {"freshness_decay": 5}}, "settings.search.freshness_decay must be between 0 and 1"),
         ({"limits": {"search_limit": 0}}, "settings.limits.search_limit must be between 1 and 100"),
+        ({"conversation": {}, "astrbot": {}}, "at line 1, column"),
+        ({"body": {"astrbot_bytes": 512, "conversation_bytes": 512}}, "at line 1, column"),
         ({"vector": {"enabled": True}}, "settings.vector.base_url is required when vector.enabled is true"),
         ({"rerank": {"enabled": True, "base_url": "https://example.com/v1", "model": "m", "top_n": 0}},
          "settings.rerank.top_n must be between 1 and 100"),

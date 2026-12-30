@@ -270,7 +270,7 @@ mod tests {
         let mut store = Store::open(Path::new(":memory:"), "main".into())?;
         let a = store.write("甲\n第二行", "fact", 0.9)?.id;
         let b = store.write("乙", "summary", 0.7)?.id;
-        store.namespace = "\0astrbot:[\"main\",\"adapter\",\"room\",\"persona\"]".into();
+        store.namespace = "\0engram:[\"main\",\"adapter\",\"room\",\"persona\"]".into();
         let hidden = store.write("丙", "fact", 1.0)?.id;
         store.namespace = "main".into();
         store.db.execute("INSERT INTO memory_relations(from_id, to_id, weight, manual) VALUES (?1, ?2, 0, 1), (?1, ?3, 1, 0), (?2, ?1, 2, 0)", params![a, b, hidden])?;

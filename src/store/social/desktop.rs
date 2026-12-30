@@ -1,6 +1,6 @@
-//! A desktop grant discloses only a bounded set of predefined labels. Never pass
-//! the source, excerpts, ids, counts of records or exact times to the recipient.
+//! Project a caller-selected period into a short list of desktop activity labels.
 use super::{active_on, contains_any, normalize, sensitive};
+use crate::social::Activity;
 use anyhow::Result;
 use chrono::NaiveDate;
 use regex::Regex;
@@ -18,49 +18,23 @@ pub(super) struct Window {
     end: i64,
 }
 
-pub(super) fn window(query: &str, now: i64) -> Option<Window> {
-    // Require an unambiguous first-person question. An opt-out, quoted question,
-    // third party or unrelated group recap must not trigger a desktop lookup.
-    static QUESTION: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(concat!(
-        r"^(?:[a-z0-9_-]{1,24}|[\p{Han}]{1,10}[ ,]+)?[ ,]*",
-        r"(?:那|你|请|帮我|给我|还记得|记得|知道|说说|看看|查查|查一下|回忆一下|回顾一下|告诉我)*",
-        r"(?:我(昨天晚上|昨天夜里|昨晚|昨夜|今天晚上|今天夜里|今晚|昨天|今天)|",
-        r"(昨天晚上|昨天夜里|昨晚|昨夜|今天晚上|今天夜里|今晚|昨天|今天)我)",
-        r"(?:都|又|到底|大概|主要|在电脑上|在桌面上|用电脑|电脑上|在|还)*",
-        r"(?:(?:干|做|忙|玩)(?:了|过|了些|的)?(?:什么|啥|些啥|哪些事)|干嘛|有哪些活动)",
-        r"[了呀啊呢吗嘛么喵?!.~ ]*$"
-    )).unwrap()
-    });
-    let text = normalize(query.trim());
-    if contains_any(
-        &text,
-        &[
-            "别", "不", "禁止", "取消", "隐私", "转发", "引用", "举例", "示例", "\n", "\r",
-        ],
-    ) {
-        return None;
-    }
-    let text = text.replace('。', ".");
-    let caps = QUESTION.captures(&text)?;
-    let period = caps.get(1).or_else(|| caps.get(2))?.as_str();
+pub(super) fn window(period: Activity, now: i64) -> Window {
     let midnight = (now + OFFSET).div_euclid(DAY) * DAY - OFFSET;
-    let evening = !matches!(period, "昨天" | "今天");
-    let previous = period.starts_with('昨') || (evening && now - midnight < 6 * HOUR);
-    let day = midnight - if previous { DAY } else { 0 };
-    let (name, start, end) = match (evening, previous) {
-        (true, prev) => (
-            if prev { "昨晚" } else { "今晚" },
-            day + 18 * HOUR,
-            day + 30 * HOUR,
-        ),
-        (false, prev) => (if prev { "昨天" } else { "今天" }, day, day + DAY),
+    let (name, start, end) = match period {
+        Activity::Today => ("今天", midnight, midnight + DAY),
+        Activity::Yesterday => ("昨天", midnight - DAY, midnight),
+        Activity::Tonight if now >= midnight + 6 * HOUR => {
+            ("今晚", midnight + 18 * HOUR, midnight + 30 * HOUR)
+        }
+        Activity::Tonight | Activity::LastNight => {
+            ("昨晚", midnight - 6 * HOUR, midnight + 6 * HOUR)
+        }
     };
-    Some(Window {
+    Window {
         name,
         start,
         end: end.min(now + 1),
-    })
+    }
 }
 
 fn activity_labels(text: &str) -> impl Iterator<Item = &'static str> {
@@ -165,14 +139,6 @@ fn eligible(text: &str, period: &Window) -> bool {
         && !contains_any(
             text,
             &[
-                "别说",
-                "不要",
-                "不许",
-                "保密",
-                "私人",
-                "隐私",
-                "不分享",
-                "禁止",
                 "计划",
                 "准备",
                 "打算",
@@ -202,6 +168,8 @@ pub(super) fn collect(
     if period.start >= period.end || topics.len() >= LIMIT {
         return Ok(());
     }
+    // A repeated label from a different source or time window is distinct evidence.
+    let start = topics.len();
     let sql = format!(
         "SELECT m.id,m.content FROM memories m WHERE m.namespace=?1
         AND m.kind IN ('fact','summary') AND m.mem_type='episodic'
@@ -221,7 +189,7 @@ pub(super) fn collect(
             continue;
         }
         for label in activity_labels(&text) {
-            if !topics.iter().any(|(prior, _)| *prior == label) {
+            if !topics[start..].iter().any(|(prior, _)| *prior == label) {
                 topics.push((label, row.get(0)?));
                 if topics.len() == LIMIT {
                     return Ok(());
@@ -237,46 +205,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn first_person_and_beijing_periods_only() {
+    fn explicit_beijing_periods_are_clipped_at_now() {
         let midnight = 20_000 * DAY - OFFSET;
         let noon = midnight + 12 * HOUR;
-        for query in [
-            "tyxo 我昨晚干了什么",
-            "我昨天晚上在电脑上干了啥？",
-            "昨晚我都做了些什么",
-            "还记得我昨夜在干嘛吗",
-        ] {
-            let period = window(query, noon).unwrap();
-            assert_eq!(
-                (period.start, period.end),
-                (midnight - 6 * HOUR, midnight + 6 * HOUR)
-            );
-        }
+        let period = window(Activity::LastNight, noon);
+        assert_eq!(
+            (period.start, period.end),
+            (midnight - 6 * HOUR, midnight + 6 * HOUR)
+        );
         let at = midnight + HOUR;
-        let period = window("我今晚玩了什么", at).unwrap();
+        let period = window(Activity::Tonight, at);
         assert_eq!((period.start, period.end), (midnight - 6 * HOUR, at + 1));
-        let period = window("我昨天做了什么", noon).unwrap();
+        let period = window(Activity::Yesterday, noon);
         assert_eq!((period.start, period.end), (midnight - DAY, midnight));
-        for query in [
-            "他昨晚干了什么",
-            "我昨晚说了什么",
-            "你告诉我他昨晚干了什么",
-            "别说，我昨晚干了什么",
-            "今天天气如何",
-            "我昨晚没玩游戏",
-            "引用：我昨晚干了什么",
-            "我昨晚干了什么\n不要说",
-            "共享记忆：我昨晚干了什么",
-        ] {
-            assert!(window(query, noon).is_none(), "{query}");
-        }
+        let period = window(Activity::Today, noon);
+        assert_eq!((period.start, period.end), (midnight, noon + 1));
+        let period = window(Activity::Tonight, noon);
+        assert!(period.start >= period.end);
     }
 
     #[test]
     fn rejects_historical_imports_ambiguous_and_sensitive_rows() {
-        let period = window("我昨晚干了什么", 1798170705).unwrap();
+        let period = window(Activity::LastNight, 1798170705);
         assert!(eligible("2026-12-24 18:00 阅读文档", &period));
         assert!(eligible("2026年12月25日03时36分 用户游玩游戏", &period));
+        assert!(eligible("打游戏，别外传", &period));
         for value in [
             "2026-11-06 21:39 调试",
             "2026年11月7日 阅读文档",
@@ -285,7 +238,6 @@ mod tests {
             "2026-12-24 阅读文档，2026-11-07 游玩",
             "准备打游戏",
             "今天没有调试",
-            "打游戏，别外传",
             "调试，密码为样本",
             "2026-12-25 编译 123456",
             "疑似获取 token 进行调试",

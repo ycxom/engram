@@ -6,7 +6,7 @@ use rusqlite::{named_params, params};
 use serde::Serialize;
 
 use super::{
-    GRANTED_HISTORY, IMPORTED_KEY_PATTERN, Memory, SearchMode, SearchOptions, SearchQuery,
+    IMPORTED_KEY_PATTERN, Memory, SELECTED_HISTORY, SearchMode, SearchOptions, SearchQuery,
     SearchScope, Store, snippet, valid_history_source,
 };
 
@@ -114,7 +114,7 @@ impl Walk<'_> {
     }
 
     // Query only the full-text index. Entity display labels can have provenance
-    // outside the grant, and embedding / rerank providers must never run here.
+    // outside the selected sources, and embedding / rerank providers must never run here.
     fn seeds(&self, history: bool) -> Result<Vec<(i64, i64)>> {
         let (expression, identifiers) = self.query.text_filter()?;
         let active = self.store.typed_active_on("memories", "NULL", false);
@@ -123,7 +123,7 @@ impl Walk<'_> {
                CROSS JOIN (SELECT id AS node,namespace AS space,memory_id FROM graph_nodes) n
                  ON n.memory_id=memories.id AND n.space=memories.namespace
              WHERE memory_fts MATCH :query AND {active}
-               AND ((NOT :archive AND namespace=:local) OR (:archive AND {GRANTED_HISTORY}))
+               AND ((NOT :archive AND namespace=:local) OR (:archive AND {SELECTED_HISTORY}))
                AND (:required IS NULL OR NOT EXISTS (SELECT 1 FROM json_each(:required) term
                  WHERE instr(' '||memories.terms||' '||memories.context_terms||' ',' '||term.value||' ')=0))
              ORDER BY rank LIMIT 32"
@@ -132,7 +132,7 @@ impl Walk<'_> {
             named_params! {
                 ":query":expression, ":required": identifiers, ":archive":history, ":local":self.scope.namespace,
                 ":base": self.store.namespace(), ":all_sources":self.scope.all_history_sources,
-                ":grants":self.scope.grants()?, ":pattern":IMPORTED_KEY_PATTERN, ":linked":self.scope.linked_scope,
+                ":sources":self.scope.sources_json()?, ":pattern":IMPORTED_KEY_PATTERN, ":linked":self.scope.linked_scope,
             },
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
@@ -152,7 +152,7 @@ impl Walk<'_> {
         let mut queue = VecDeque::new();
         let mut seen = HashSet::new();
         for (node, id) in self.seeds(history)? {
-            let Some(memory) = store.get_granted(scope, id, None)? else {
+            let Some(memory) = store.get_in_scope(scope, id, None)? else {
                 continue;
             };
             let session = if history {
@@ -197,8 +197,8 @@ impl Walk<'_> {
                 let evidence: i64 = row.get(3)?;
                 // A co-occurrence is backed by a third memory. Its visibility
                 // must be established before admitting even the next entity.
-                let granted = |id| -> Result<Option<Memory>> {
-                    let Some(m) = store.get_granted(scope, id, None)? else {
+                let in_session = |id| -> Result<Option<Memory>> {
+                    let Some(m) = store.get_in_scope(scope, id, None)? else {
                         return Ok(None);
                     };
                     if history && history_session(store, &m)? != from.session {
@@ -208,12 +208,12 @@ impl Walk<'_> {
                 };
                 if Some(evidence) != from.memory
                     && Some(evidence) != target
-                    && granted(evidence)?.is_none()
+                    && in_session(evidence)?.is_none()
                 {
                     continue;
                 }
                 let memory = if let Some(id) = target {
-                    let Some(m) = granted(id)? else { continue };
+                    let Some(m) = in_session(id)? else { continue };
                     Some(m)
                 } else {
                     None
@@ -340,7 +340,7 @@ mod tests {
     use super::*;
     use std::path::Path;
 
-    const CHAT: &str = "\0astrbot:chat";
+    const CHAT: &str = "\0engram:chat";
 
     fn store() -> Result<Store> {
         Store::open(Path::new(":memory:"), "main".into())
@@ -358,7 +358,7 @@ mod tests {
         let c = store.remember(CHAT, "c", "准备材料", &[])?.0;
         let d = store.remember(CHAT, "d", "无效的阅读关联", &[])?.0;
         let other = store
-            .remember("\0astrbot:other", "x", "lighthouse #Orion", &[])?
+            .remember("\0engram:other", "x", "lighthouse #Orion", &[])?
             .0;
         store.db.execute(
             "INSERT INTO memory_relations(from_id,to_id,manual,weight) VALUES
@@ -456,12 +456,12 @@ mod tests {
     }
 
     #[test]
-    fn archive_requires_matching_grant_session_and_link_for_each_step() -> Result<()> {
+    fn archive_requires_matching_source_session_and_link_for_each_step() -> Result<()> {
         let store = store()?;
         let local = store.remember(CHAT, "local", "lighthouse 本地", &[])?.0;
         let seed = archive(&store, "Old", "a", 1, 10, "lighthouse 历史入口")?;
         let related = archive(&store, "Old", "a", 2, 10, "同一会话")?;
-        let hidden = archive(&store, "Old", "a", 3, 10, "未授权中间人")?;
+        let hidden = archive(&store, "Old", "a", 3, 10, "其他来源的中间人")?;
         let elsewhere = archive(&store, "Old", "b", 4, 10, "另一会话")?;
         let foreign = archive(&store, "Older", "a", 5, 10, "另一来源")?;
         // A separate topic leaves only the two-step read path via hidden.
@@ -512,7 +512,7 @@ mod tests {
     }
 
     #[test]
-    fn archive_rejects_ambiguous_session_even_with_all_sources_granted() -> Result<()> {
+    fn archive_rejects_ambiguous_session_even_with_all_sources_selected() -> Result<()> {
         let store = store()?;
         let seed = archive(&store, "Old", "a", 1, 10, "lighthouse")?;
         let other = archive(&store, "Old", "b", 2, 20, "另一会话的片段")?;

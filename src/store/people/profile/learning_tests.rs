@@ -1,9 +1,9 @@
 use super::*;
-use crate::store::{MemType, SourceMessage, Validity, actors::Actor};
+use crate::store::{MemType, ProfileArchive, SourceMessage, Validity, actors::Actor};
 use serde_json::Value;
 use std::path::Path;
 
-const NS: &str = "\0astrbot:[\"main\",\"bot\",\"dm\",\"persona\",\"x\"]";
+const NS: &str = "\0engram:[\"main\",\"bot\",\"dm\",\"persona\",\"x\"]";
 
 fn actor() -> Actor {
     Actor {
@@ -28,8 +28,6 @@ fn edit(revision: Option<String>) -> Edit {
         revision,
         personality: "手写偏好".into(),
         tone: "手写语气".into(),
-        clients: vec!["bot".into()],
-        mcp: true,
         learning: true,
     }
 }
@@ -52,7 +50,7 @@ fn write(
             content: (*line).to_owned(),
         })
         .collect::<Vec<_>>();
-    Ok(s.remember_with_context(
+    Ok(s.archive_batch(
         ns,
         batch,
         summary,
@@ -61,6 +59,11 @@ fn write(
         Validity::default(),
         MemType::Factual,
         author.as_ref(),
+        None,
+        ProfileArchive {
+            sample: true,
+            ..Default::default()
+        },
     )?
     .0)
 }
@@ -74,12 +77,12 @@ fn setup(s: &Store) -> Result<()> {
         &["第一句", "第二句", "第三句"],
         Some(actor()),
     )?;
-    assert!(s.save_profile(edit(None), &["bot".into()])?);
+    assert!(s.save_profile(edit(None))?);
     Ok(())
 }
 
 fn profile(s: &Store) -> Result<Value> {
-    Ok(s.people_list()?["people"][0]["profile_targets"][0]["profile"].take())
+    Ok(s.people_with_profiles()?["people"][0]["profile_targets"][0]["profile"].take())
 }
 
 fn due(s: &Store) -> Result<()> {
@@ -92,8 +95,175 @@ fn learned() -> Option<(String, String)> {
 }
 
 #[test]
-fn group_scene_controls_evidence_even_during_learning() -> Result<()> {
+fn ordinary_batches_keep_authors_but_retries_and_volume_cannot_change_sampling() -> Result<()> {
     let mut s = Store::open(Path::new(":memory:"), "main".into())?;
+    s.settings.profiles.auto_create = true;
+    let ordinary = |batch: &str| {
+        let messages = (0..100)
+            .map(|i| SourceMessage {
+                occurred_at: None,
+                id: i.to_string(),
+                role: "user".into(),
+                content: format!("未选中的发言{i}"),
+            })
+            .collect::<Vec<_>>();
+        s.remember_with_context(
+            NS,
+            batch,
+            "摘要",
+            &messages,
+            None,
+            Validity::default(),
+            MemType::Factual,
+            Some(&actor()),
+        )
+    };
+    let (memory, created, _) = ordinary("first")?;
+    assert!(created);
+    assert_eq!(s.account_person("demo", "x")?, Some(target().target_id));
+    assert_eq!(s.recognition("demo", "x")?, (true, true));
+    assert_eq!(
+        write(&s, NS, "first", "重试", &["被替换"], Some(actor()))?,
+        memory
+    );
+    assert!(s.profile_samples(target())?.is_empty());
+    assert!(Discovery::default().next(&s)?.is_none());
+    let original_count: i64 = s.db.query_row("SELECT count(*) FROM memory_sources s JOIN memory_batches b USING(namespace,batch_id)
+        WHERE b.profile_sample=0 AND s.actor_node_id IS NOT NULL AND s.content LIKE '未选中的发言%'", [], |r| r.get(0))?;
+    assert_eq!(original_count, 100);
+    let lines = ["第一句", "第二句", "第三句"];
+    assert_eq!(
+        write(&s, NS, "selected", "摘要", &lines, Some(actor()))?,
+        memory
+    );
+    ordinary("later")?;
+    assert_eq!(s.profile_samples(target())?, ["第三句", "第二句", "第一句"]);
+    let job = Discovery::default().next(&s)?.unwrap();
+    assert_eq!(job.samples, ["第三句", "第二句", "第一句"]);
+    assert!(s.finish_profile_learning(job, learned())?);
+    assert!(!s.forget_batch(NS, "selected")?.summary_deleted);
+    assert!(s.profile_prompt(&target().target_id)?.is_none());
+    assert!(s.profile_samples(target())?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn mixed_batches_need_an_exact_user_author_for_each_sample() -> Result<()> {
+    let mut s = Store::open(Path::new(":memory:"), "main".into())?;
+    let binding: crate::social::Binding = serde_json::from_value(
+        json!({"id":"mybinding","client":"bot","label":"绑定","adapter":"bot","conversation":"group:42","persona":"persona","sender":"x"}),
+    )?;
+    let ns = binding.namespace("main");
+    let bound = binding_id("main", &binding);
+    s.settings.social.bindings.push(binding);
+    let mut authors = HashMap::new();
+    let mut messages = Vec::new();
+    for (i, (account, role, text)) in [
+        ("x", "user", "甲"),
+        ("y", "user", "别人的话"),
+        ("x", "user", "乙"),
+        ("", "user", "未知发言"),
+        ("x", "assistant", "助手回复"),
+        ("x", "user", "丙"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = i.to_string();
+        if !account.is_empty() {
+            authors.insert(
+                id.clone(),
+                Actor {
+                    account: account.into(),
+                    ..actor()
+                },
+            );
+        }
+        messages.push(SourceMessage {
+            occurred_at: None,
+            id,
+            role: role.into(),
+            content: text.into(),
+        });
+    }
+    for (batch, sample) in [("selected", true), ("ordinary", false)] {
+        if !sample {
+            messages.clear();
+            authors.clear();
+            for i in 0..100 {
+                let id = i.to_string();
+                authors.insert(id.clone(), actor());
+                messages.push(SourceMessage {
+                    occurred_at: None,
+                    id,
+                    role: "user".into(),
+                    content: format!("普通发言{i}"),
+                });
+            }
+        }
+        s.archive_batch(
+            &ns,
+            batch,
+            "同一摘要",
+            &messages,
+            None,
+            Validity::default(),
+            MemType::Factual,
+            None,
+            None,
+            ProfileArchive {
+                adapter: Some("bot"),
+                multi_author: true,
+                authors: Some(("group:42", &authors)),
+                sample,
+            },
+        )?;
+    }
+    let other = account_id("main", "demo", "y");
+    assert_eq!(s.profile_samples(target())?, ["丙", "乙", "甲"]);
+    assert_eq!(
+        s.profile_samples(Target {
+            person_id: other.clone(),
+            target_id: other.clone()
+        })?,
+        ["别人的话"]
+    );
+    assert!(
+        s.profile_samples(Target {
+            person_id: bound.clone(),
+            target_id: bound
+        })?
+        .is_empty()
+    );
+    assert!(s.save_profile(edit(None))?);
+    let job = s.next_profile_learning()?.unwrap();
+    assert_eq!(job.samples, ["丙", "乙", "甲"]);
+    s.db.execute("UPDATE profile_authors SET account='y' WHERE seq=1", [])?;
+    assert!(!s.finish_profile_learning(job, learned())?);
+    assert_eq!(s.profile_samples(target())?, ["丙", "乙"]);
+    s.db.execute("UPDATE profile_authors SET account='x' WHERE seq=1", [])?;
+    due(&s)?;
+    assert!(s.finish_profile_learning(s.next_profile_learning()?.unwrap(), learned())?);
+    assert!(
+        s.actor_profile(&actor(), &ns)?
+            .unwrap()
+            .contains("补充偏好")
+    );
+    s.db.execute(
+        "UPDATE profile_authors SET revision=revision+1 WHERE seq=1",
+        [],
+    )?;
+    assert!(
+        !s.actor_profile(&actor(), &ns)?
+            .unwrap()
+            .contains("补充偏好")
+    );
+    Ok(())
+}
+
+#[test]
+fn sample_selection_is_checked_at_draft_commit_and_read() -> Result<()> {
+    let s = Store::open(Path::new(":memory:"), "main".into())?;
     let group = NS.replace("dm", "group:123");
     write(&s, NS, "pm", "私聊", &["私下发言"], Some(actor()))?;
     write(
@@ -105,28 +275,29 @@ fn group_scene_controls_evidence_even_during_learning() -> Result<()> {
         Some(actor()),
     )?;
     write(&s, &group, "unknown", "群聊", &["未署名旧消息"], None)?;
-    assert_eq!(s.profile_samples(target())?, ["私下发言"]);
-    s.settings.profiles.learn_private = false;
-    s.settings.profiles.learn_group = true;
-    assert_eq!(s.profile_samples(target())?, ["第三句", "第二句", "第一句"]);
-    // Without a recorded adapter the namespace's bot key is not sufficient
-    // to rule out that the samples came through the disabled adapter.
-    s.settings.profiles.scene_rules = serde_json::from_str(
-        r#"[{"conversation":"group:123","adapter":"disabled","learn":false}]"#,
-    )?;
-    assert!(s.profile_samples(target())?.is_empty());
-    s.settings.profiles.scene_rules.clear();
-    assert!(s.save_profile(edit(None), &["bot".into()])?);
+    assert_eq!(
+        s.profile_samples(target())?,
+        ["第三句", "第二句", "第一句", "私下发言"]
+    );
+    assert!(s.save_profile(edit(None))?);
     let job = s.next_profile_learning()?.unwrap();
-    s.settings.profiles.learn_group = false;
+    s.db.execute(
+        "UPDATE memory_batches SET profile_sample=0 WHERE batch_id='group'",
+        [],
+    )?;
     assert!(!s.finish_profile_learning(job, learned())?);
-    assert!(s.profile_samples(target())?.is_empty());
-    s.settings.profiles.learn_group = true;
+    assert_eq!(s.profile_samples(target())?, ["私下发言"]);
+    s.db.execute(
+        "UPDATE memory_batches SET profile_sample=1 WHERE batch_id='group'",
+        [],
+    )?;
     due(&s)?;
     assert!(s.finish_profile_learning(s.next_profile_learning()?.unwrap(), learned())?);
-    assert_eq!(profile(&s)?["learned_count"], 3);
-    s.settings.profiles.learn_group = false;
-    let manual = s.mcp_profile_prompt(&target().target_id)?.unwrap();
+    assert_eq!(profile(&s)?["learned_count"], 4);
+    s.db.execute("UPDATE memory_batches SET profile_sample=0", [])?;
+    assert!(s.profile_samples(target())?.is_empty());
+    assert_eq!(profile(&s)?["learned_count"], 0);
+    let manual = s.profile_prompt(&target().target_id)?.unwrap();
     assert!(manual.contains("手写偏好") && !manual.contains("补充偏好"));
     Ok(())
 }
@@ -161,33 +332,42 @@ fn discovery_waits_for_distinct_sender_messages_and_respects_exclusion() -> Resu
     assert!(profile(&s)?["prompt"].as_str().unwrap().is_empty());
     assert!(s.finish_profile_learning(job, learned())?);
     assert_eq!(profile(&s)?["learned_count"], 4);
-    assert!(s.mcp_profile_prompt(&target().target_id)?.is_none());
-    assert!(s.actor_profile("bot", &actor(), NS)?.is_none());
+    s.settings.profiles.auto_create = false;
+    s.settings.profiles.learning_enabled = false;
+    assert!(
+        s.profile_prompt(&target().target_id)?
+            .unwrap()
+            .contains("补充偏好")
+    );
+    assert!(s.actor_profile(&actor(), NS)?.unwrap().contains("补充语气"));
+    s.settings.profiles.learning_enabled = true;
+    s.settings.profiles.auto_create = true;
+    assert!(s.delete_profile(target(), profile(&s)?["revision"].as_str().unwrap())?);
+    write(&s, NS, "third", "再新增", &["第五句"], Some(actor()))?;
+    assert!(Discovery::default().next(&s)?.is_none());
+    assert!(profile(&s)?.is_null());
+    assert!(s.actor_profile(&actor(), NS)?.is_none());
     Ok(())
 }
 
 #[test]
-fn taking_over_an_automatic_profile_revokes_inherited_grants_and_inflight_work() -> Result<()> {
+fn taking_over_an_automatic_profile_keeps_valid_results_and_cancels_inflight_work() -> Result<()> {
     let mut s = Store::open(Path::new(":memory:"), "main".into())?;
     s.settings.profiles.auto_create = true;
-    s.settings.profiles.auto_mcp = true;
-    s.settings.profiles.auto_clients = vec!["bot".into()];
     write(&s, NS, "first", "摘要", &["甲", "乙", "丙"], Some(actor()))?;
     let mut cursor = Discovery::default();
     let job = cursor.next(&s)?.unwrap();
     assert!(s.finish_profile_learning(job, learned())?);
-    assert!(s.mcp_profile_prompt(&target().target_id)?.is_some());
-    assert!(s.actor_profile("bot", &actor(), NS)?.is_some());
+    assert!(s.profile_prompt(&target().target_id)?.is_some());
+    assert!(s.actor_profile(&actor(), NS)?.is_some());
     write(&s, NS, "second", "新摘要", &["丁"], Some(actor()))?;
     due(&s)?;
     let pending = cursor.next(&s)?.unwrap();
-    let mut e = edit(Some(profile(&s)?["revision"].as_str().unwrap().into()));
-    e.mcp = false;
-    e.clients.clear();
-    assert!(s.save_profile(e, &["bot".into()])?);
+    let e = edit(Some(profile(&s)?["revision"].as_str().unwrap().into()));
+    assert!(s.save_profile(e)?);
     assert!(!s.finish_profile_learning(pending, learned())?);
     assert_eq!(profile(&s)?["automatic"], false);
-    assert_eq!(profile(&s)?["learned_count"], 0);
+    assert_eq!(profile(&s)?["learned_count"], 3);
     let job = cursor.next(&s)?.unwrap();
     assert!(s.finish_profile_learning(job, learned())?);
     assert!(
@@ -196,8 +376,18 @@ fn taking_over_an_automatic_profile_revokes_inherited_grants_and_inflight_work()
             .unwrap()
             .contains("手写偏好")
     );
-    assert!(s.mcp_profile_prompt(&target().target_id)?.is_none());
-    assert!(s.actor_profile("bot", &actor(), NS)?.is_none());
+    assert_eq!(profile(&s)?["learned_count"], 4);
+    assert_eq!(
+        s.profile_prompt(&target().target_id)?,
+        s.actor_profile(&actor(), NS)?
+    );
+    let mut paused = edit(Some(profile(&s)?["revision"].as_str().unwrap().into()));
+    paused.personality.clear();
+    paused.tone.clear();
+    paused.learning = false;
+    assert!(s.save_profile(paused)?);
+    let prompt = s.actor_profile(&actor(), NS)?.unwrap();
+    assert!(!prompt.contains("手写偏好") && prompt.contains("补充语气"));
     Ok(())
 }
 
@@ -223,19 +413,18 @@ fn sample_window_is_shared_across_scopes_before_deduplication() -> Result<()> {
 #[test]
 fn learning_requires_a_stable_endpoint_and_unchanged_sources() -> Result<()> {
     let s = Store::open(Path::new(":memory:"), "main".into())?;
-    s.db.execute("INSERT INTO person_profiles(base,target_id,label,personality,tone,clients,mcp) VALUES('main','n_1','提及','手写','','[]',1)", [])?;
+    s.db.execute("INSERT INTO person_profiles(base,target_id,label,personality,tone) VALUES('main','n_1','提及','手写','')", [])?;
     let mut e = edit(Some(profile(&s)?["revision"].as_str().unwrap().to_owned()));
     e.target = Target {
         person_id: "n_1".into(),
         target_id: "n_1".into(),
     };
-    e.clients.clear();
-    assert!(s.save_profile(e, &[]).is_err());
+    assert!(s.save_profile(e).is_err());
     assert!(s.next_profile_learning()?.is_none());
     setup(&s)?;
     let job = s.next_profile_learning()?.unwrap();
     s.db.execute(
-        "UPDATE astrbot_sources SET content='修改后的发言' WHERE seq=2",
+        "UPDATE memory_sources SET content='修改后的发言' WHERE seq=2",
         [],
     )?;
     assert!(!s.finish_profile_learning(job, learned())?);
@@ -244,7 +433,7 @@ fn learning_requires_a_stable_endpoint_and_unchanged_sources() -> Result<()> {
     assert!(s.finish_profile_learning(job, learned())?);
     s.db.execute("UPDATE memories SET revision=revision+1", [])?;
     assert!(
-        !s.mcp_profile_prompt(&target().target_id)?
+        !s.profile_prompt(&target().target_id)?
             .unwrap()
             .contains("补充语气")
     );
@@ -257,7 +446,7 @@ fn opts_in_per_endpoint_and_persists_only_valid_guidance() -> Result<()> {
     let path = dir.path().join("test.db");
     let s = Store::open(&path, "main".into())?;
     let old: Edit = serde_json::from_value(
-        json!({"person_id":"x","target_id":"x","personality":"手写","tone":"","clients":[],"mcp":false}),
+        json!({"person_id":"x","target_id":"x","personality":"手写","tone":""}),
     )?;
     assert!(!old.learning);
     let mut e = edit(None);
@@ -271,7 +460,7 @@ fn opts_in_per_endpoint_and_persists_only_valid_guidance() -> Result<()> {
         &["ＡＢＣ", "abc ", "第二句"],
         Some(actor()),
     )?;
-    assert!(s.save_profile(e, &["bot".into()])?);
+    assert!(s.save_profile(e)?);
     assert!(s.next_profile_learning()?.is_none());
     assert_eq!(profile(&s)?["learning_status"], "等待本人发言");
     write(
@@ -296,28 +485,27 @@ fn opts_in_per_endpoint_and_persists_only_valid_guidance() -> Result<()> {
     assert_eq!(p["revision"], before["revision"]);
     assert_eq!(p["learned_count"], 3);
     assert!(p["learned_at"].as_i64().unwrap() > 0);
-    assert_eq!(p["clients"], json!(["bot"]));
-    let prompt = s.mcp_profile_prompt(&target().target_id)?.unwrap();
+    let prompt = s.profile_prompt(&target().target_id)?.unwrap();
     assert_eq!(prompt, p["prompt"].as_str().unwrap());
     assert!(prompt.chars().count() <= 900 && prompt.contains("低优先级"));
     assert!(prompt.contains(&"文".repeat(300)) && prompt.contains(&"语".repeat(300)));
     assert!(prompt.contains("偏偏") && prompt.contains("调调") && !prompt.contains("🌻"));
-    assert!(s.actor_profile("other", &actor(), NS)?.is_none());
-    assert_eq!(s.actor_profile("bot", &actor(), NS)?, Some(prompt));
+    assert_eq!(s.actor_profile(&actor(), NS)?, Some(prompt));
     due(&s)?;
     assert!(s.next_profile_learning()?.is_none(), "unchanged evidence");
     let mut e = edit(Some(p["revision"].as_str().unwrap().to_owned()));
     e.learning = false;
-    assert!(s.save_profile(e, &["bot".into()])?);
-    assert!(
-        !s.db
-            .prepare("SELECT 1 FROM person_profile_learning")?
-            .exists([])?
-    );
+    assert!(s.save_profile(e)?);
     let p = profile(&s)?;
     assert_eq!(p["learning"], false);
-    assert_eq!(p["learned_count"], 0);
-    assert!(!p["prompt"].as_str().unwrap().contains("低优先级"));
+    assert_eq!(p["learning_status"], "已关闭");
+    assert_eq!(p["learned_count"], 3);
+    assert!(p["prompt"].as_str().unwrap().contains("低优先级"));
+    write(&s, NS, "paused", "暂停时发言", &["新消息"], Some(actor()))?;
+    assert!(s.next_profile_learning()?.is_none());
+    assert_eq!(s.profile_progress()?["pending"], 0);
+    assert!(s.save_profile(edit(Some(p["revision"].as_str().unwrap().to_owned())))?);
+    assert_eq!(s.next_profile_learning()?.unwrap().samples.len(), 4);
     Ok(())
 }
 
@@ -342,7 +530,7 @@ fn revocation_invalidates_learning_even_if_the_summary_remains() -> Result<()> {
     assert_eq!(p["learned_count"], 0);
     assert_eq!(p["learned_personality"], "");
     assert!(p["learned_at"].is_null());
-    let prompt = s.mcp_profile_prompt(&target().target_id)?.unwrap();
+    let prompt = s.profile_prompt(&target().target_id)?.unwrap();
     assert!(prompt.contains("手写偏好") && !prompt.contains("补充偏好"));
     due(&s)?;
     let job = s.next_profile_learning()?.unwrap();
@@ -353,7 +541,7 @@ fn revocation_invalidates_learning_even_if_the_summary_remains() -> Result<()> {
 }
 
 #[test]
-fn changing_authorization_deleting_or_expiring_lease_rejects_old_jobs() -> Result<()> {
+fn editing_deleting_or_expiring_lease_rejects_old_jobs() -> Result<()> {
     let s = Store::open(Path::new(":memory:"), "main".into())?;
     setup(&s)?;
     let job = s.next_profile_learning()?.unwrap();
@@ -365,19 +553,18 @@ fn changing_authorization_deleting_or_expiring_lease_rejects_old_jobs() -> Resul
     write(&s, NS, "new", "新摘要", &["新增发言"], Some(actor()))?;
     due(&s)?;
     let job = s.next_profile_learning()?.unwrap();
-    let mut e = edit(Some(profile(&s)?["revision"].as_str().unwrap().into()));
-    e.mcp = false;
-    assert!(s.save_profile(e, &["bot".into()])?);
+    let previous = profile(&s)?["revision"].as_str().unwrap().to_owned();
+    let mut e = edit(Some(previous.clone()));
+    e.tone = "新语气".into();
+    assert!(s.save_profile(e)?);
+    assert!(!s.save_profile(edit(Some(previous.clone())))?);
+    assert!(!s.delete_profile(target(), &previous)?);
     assert!(!s.finish_profile_learning(job, learned())?);
-    assert!(s.mcp_profile_prompt(&target().target_id)?.is_none());
-    assert!(
-        !s.actor_profile("bot", &actor(), NS)?
-            .unwrap()
-            .contains("低优先级")
-    );
+    let current = s.actor_profile(&actor(), NS)?.unwrap();
+    assert!(current.contains("新语气") && current.contains("补充偏好"));
     let job = s.next_profile_learning()?.unwrap();
     assert!(s.delete_profile(target(), profile(&s)?["revision"].as_str().unwrap())?);
-    assert!(s.save_profile(edit(None), &["bot".into()])?);
+    assert!(s.save_profile(edit(None))?);
     assert!(!s.finish_profile_learning(job, learned())?);
     assert_eq!(profile(&s)?["learned_count"], 0);
     Ok(())
@@ -450,12 +637,12 @@ fn bindings_only_learn_their_sender_and_actors_require_authored_sources() -> Res
         person_id: id.clone(),
         target_id: id.clone(),
     };
-    assert!(s.save_profile(e, &["bot".into()])?);
+    assert!(s.save_profile(e)?);
     let job = s.next_profile_learning()?.unwrap();
     assert_eq!(job.samples, ["第三句", "第二句", "旧版发言"]);
     assert!(s.finish_profile_learning(job, learned())?);
     assert!(s.binding_profile(&binding)?.unwrap().contains("补充语气"));
     s.settings.social.bindings.clear();
-    assert!(!s.mcp_profile_prompt(&id)?.unwrap().contains("补充语气"));
+    assert!(!s.profile_prompt(&id)?.unwrap().contains("补充语气"));
     Ok(())
 }

@@ -56,14 +56,14 @@ def verify(args, folder):
     token = secrets.token_urlsafe(24)
     config = folder / 'engram.json'
     config.write_text(encode(dict(db=db.name, transport='http', http=dict(bind=bind, adapter_tokens=[
-        dict(name='Test archived scope', token=token, all_history_sources=True, linked_history_only=True)
+        dict(name='Test archived scope', token=token)
     ]))), encoding='utf-8')
     client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     base = 'http://' + bind
 
     def recall(query, scope):
         payload = json.dumps(dict(scope=scope, query=query, channel=False, limit=20, max_chars=100000,
-                                  linked_history_only=False, all_history_sources=True)).encode()
+                                  history=dict(all=True, linked_only=True))).encode()
         request = urllib.request.Request(base + '/engram/recall', payload, headers={
             'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token})
         with client.open(request, timeout=5) as reply:

@@ -23,7 +23,6 @@ use crate::{
     HttpRoutes, StartupConfig,
     admin_auth::{AdminLogin, Credentials, Sessions},
     allowed_request_host, diagnostics,
-    settings::AccountsSettings,
     store::{
         BatchRemoval, EvidenceMessage, Memory, MutationError, NebulaGraph, RelatedPage,
         SearchResult, Stats, Store, VersionPage, people::profile,
@@ -120,9 +119,6 @@ pub async fn routes(
             "/api/batches/{id}/summary",
             axum::routing::delete(delete_summary),
         )
-        .route("/api/admin/accounts", get(accounts).put(update_accounts))
-        .route("/api/admin/social/scopes", get(social_scopes))
-        .route("/api/admin/social/preview", post(social_preview))
         .route("/api/people", get(people))
         .route(
             "/api/people/profile",
@@ -139,7 +135,6 @@ pub async fn routes(
         )
         .route("/api/people/link", post(link_people))
         .route("/api/people/unlink", post(unlink_people))
-        .route("/api/admin/social/reset", post(social_reset))
         .route("/api/config", get(config).put(update_config))
         .route("/api/admin/history-sources", get(history_sources))
         .route("/api/admin/logs", get(logs))
@@ -856,12 +851,7 @@ async fn vector_stats(State(state): State<AdminState>) -> Result<Json<Value>, Ap
 }
 
 async fn people(State(state): State<AdminState>) -> Result<Json<Value>, ApiError> {
-    let clients = state.http.active.read().unwrap().profile_clients.clone();
-    Ok(Json(
-        state
-            .report(move |store| store.people_with_profiles(&clients))
-            .await?,
-    ))
+    Ok(Json(state.report(Store::people_with_profiles).await?))
 }
 
 async fn reflection(State(state): State<AdminState>) -> Result<Json<Value>, ApiError> {
@@ -877,21 +867,16 @@ fn profile_changed(changed: bool) -> Result<Json<Value>, ApiError> {
 
 async fn save_profile(
     State(state): State<AdminState>,
-    Json(mut edit): Json<profile::Edit>,
+    Json(edit): Json<profile::Edit>,
 ) -> Result<Json<Value>, ApiError> {
     require(
         edit.valid(),
         "请填写画像或启用自动学习，每项限 300 字，不能含非法控制字符。",
     )?;
-    edit.clients.sort();
-    edit.clients.dedup();
     profile_changed(
         state
             .service
-            .run_store(move |store| {
-                let clients = state.http.active.read().unwrap().profile_clients.clone();
-                store.save_profile(edit, &clients)
-            })
+            .run_store(move |store| store.save_profile(edit))
             .await?,
     )
 }
@@ -961,7 +946,7 @@ async fn draft_profile(
         .await?;
     require(
         !samples.is_empty(),
-        "没有可用的本人发言，不能根据他人的提及推断性格，请手动填写。",
+        "没有可用的本人原话样本，请手动填写画像。",
     )?;
     let count = samples.len();
     require(
@@ -1030,39 +1015,6 @@ async fn unlink_people(
     ))
 }
 
-async fn social_scopes(State(state): State<AdminState>) -> Result<Json<Value>, ApiError> {
-    let scopes = state.service.run_store(Store::social_scopes).await?;
-    Ok(Json(json!({"scopes":scopes})))
-}
-
-async fn social_preview(
-    State(state): State<AdminState>,
-    Json(args): Json<crate::social::Preview>,
-) -> Result<Json<crate::social::Reply>, ApiError> {
-    require(
-        crate::social::valid_query(&args.query),
-        "试查内容需为 1–1024 字",
-    )?;
-    Ok(Json(
-        state
-            .service
-            .run_store(move |store| store.social_preview(&args))
-            .await?,
-    ))
-}
-
-async fn social_reset(
-    State(state): State<AdminState>,
-    Json(args): Json<crate::social::Reset>,
-) -> Result<Json<Value>, ApiError> {
-    Ok(Json(
-        state
-            .service
-            .run_store(move |store| store.reset_social(&args.binding))
-            .await?,
-    ))
-}
-
 async fn config(State(state): State<AdminState>) -> Result<impl IntoResponse, ApiError> {
     tokio::task::spawn_blocking(move || {
         let _guard = state.config_write.lock().unwrap();
@@ -1082,42 +1034,6 @@ async fn config(State(state): State<AdminState>) -> Result<impl IntoResponse, Ap
             "Configuration task failed",
         )
     })?
-}
-
-/// 当前生效的账号共享组（运行时热值，保存后立即反映）。
-async fn accounts(State(state): State<AdminState>) -> Json<AccountsSettings> {
-    Json(state.service.accounts())
-}
-
-/// 保存账号共享组：校验 → 写配置文件（原子替换）→ 运行时热更新。
-async fn update_accounts(
-    State(state): State<AdminState>,
-    body: Result<Json<AccountsSettings>, JsonRejection>,
-) -> Result<Json<AccountsSettings>, ApiError> {
-    let Json(accounts) = body?;
-    accounts.validate().map_err(|error| {
-        ApiError::with_message(
-            StatusCode::BAD_REQUEST,
-            format!("账号共享组配置无效：{error}"),
-        )
-    })?;
-    let saved = tokio::task::spawn_blocking(move || {
-        let _guard = state.config_write.lock().unwrap();
-        let mut settings = (*state.service.settings()).clone();
-        settings.accounts = accounts.clone();
-        state
-            .service
-            .update_settings(settings, || write_accounts(&state.config_path, &accounts))?;
-        Ok::<_, ConfigError>(accounts)
-    })
-    .await
-    .map_err(|_| {
-        ApiError::with_message(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Configuration task failed",
-        )
-    })??;
-    Ok(Json(saved))
 }
 
 async fn update_config(
@@ -1172,7 +1088,6 @@ impl From<ConfigError> for ApiError {
 fn read_config(path: &std::path::Path) -> anyhow::Result<Value> {
     let bytes = std::fs::read(path)?;
     let mut value: Value = serde_json::from_slice(&bytes)?;
-    crate::normalize_adapter_tokens(&mut value)?;
     let settings = value.get("settings").cloned().unwrap_or_else(|| json!({}));
     let settings: crate::settings::Settings = serde_json::from_value(settings)?;
     value["settings"] = serde_json::to_value(settings)?;
@@ -1187,30 +1102,10 @@ fn hide_login(value: &mut Value) {
     }
 }
 
-/// 只写回 `settings.accounts`，其余配置原样保留；先校验再原子替换，
-/// 任何一步失败都不会污染磁盘上的现有配置。
-fn write_accounts(path: &std::path::Path, accounts: &AccountsSettings) -> Result<(), ConfigError> {
-    accounts
-        .validate()
-        .map_err(|error| ConfigError::Invalid(format!("账号共享组配置无效：{error}")))?;
-    let bytes = std::fs::read(path).map_err(|error| ConfigError::Io(error.to_string()))?;
-    let mut value: Value =
-        serde_json::from_slice(&bytes).map_err(|error| ConfigError::Io(error.to_string()))?;
-    if !value.get("settings").is_some_and(Value::is_object) {
-        value["settings"] = json!({});
-    }
-    value["settings"]["accounts"] =
-        serde_json::to_value(accounts).map_err(|error| ConfigError::Io(error.to_string()))?;
-    crate::validate_config(&value).map_err(|error| ConfigError::Invalid(error.to_string()))?;
-    persist_config(path, &value)
-}
-
 fn prepare_config(
     path: &std::path::Path,
     mut value: Value,
 ) -> Result<(Value, crate::Config), ConfigError> {
-    crate::normalize_adapter_tokens(&mut value)
-        .map_err(|error| ConfigError::Invalid(error.to_string()))?;
     if value.pointer("/http/admin_login").is_some() || value.pointer("/http/ui_token").is_some() {
         return Err(ConfigError::Invalid(
             "Admin credentials can only be changed in the configuration file".into(),
@@ -1226,6 +1121,17 @@ fn prepare_config(
     }
     let config =
         crate::parse_config(&value).map_err(|error| ConfigError::Invalid(error.to_string()))?;
+    // Keep sparse configuration documents sparse, including submissions from an older UI.
+    for (path, old, current) in [
+        ("/settings", "astrbot", "conversation"),
+        ("/settings/body", "astrbot_bytes", "conversation_bytes"),
+    ] {
+        if let Some(fields) = value.pointer_mut(path).and_then(Value::as_object_mut)
+            && let Some(field) = fields.remove(old)
+        {
+            fields.insert(current.into(), field);
+        }
+    }
     Ok((value, config))
 }
 
@@ -1340,10 +1246,7 @@ impl From<QueryRejection> for ApiError {
 impl From<anyhow::Error> for ApiError {
     fn from(error: anyhow::Error) -> Self {
         if error.is::<crate::social::Forbidden>() {
-            return Self::Static(
-                StatusCode::FORBIDDEN,
-                "请核对社交共享开关、已保存的身份和本次试查的授权",
-            );
+            return Self::Static(StatusCode::FORBIDDEN, "请核对身份数据和功能运行状态。");
         }
         if error.is::<crate::store::people::PersonConflict>() {
             return conflict("人物或关联已变化，请刷新后核对。");
@@ -1369,7 +1272,6 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::*;
-    use crate::settings::AccountGroup;
 
     /// 测试用临时目录。Windows 的 %TEMP% 在当前运行环境里可能拒绝访问，
     /// 统一放在工作区 target 下，Drop 时清理。
@@ -1399,17 +1301,8 @@ mod tests {
         let config_path = dir.path.join("engram.json");
         std::fs::write(&config_path, include_str!("../examples/engram.json"))
             .expect("write example config");
-        // 与真实启动一致：示例配置里的账号共享组进入运行时。
-        let example: Value =
-            serde_json::from_str(include_str!("../examples/engram.json")).expect("parse config");
-        let accounts: AccountsSettings =
-            serde_json::from_value(example["settings"]["accounts"].clone())
-                .expect("parse accounts");
         let config = crate::Config::load(&config_path).expect("parse config");
-        let settings = crate::Settings {
-            accounts,
-            ..crate::Settings::default()
-        };
+        let settings = config.settings.clone();
         let service = MemoryTools::new(
             Store::open_with(Path::new(":memory:"), "probe".into(), settings).expect("open store"),
         );
@@ -1439,131 +1332,58 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn accounts_round_trip_to_disk_and_hot_reload() {
-        let dir = TempDir::new("admin-accounts-roundtrip");
-        let state = test_state(&dir);
-        let Json(initial) = accounts(State(state.clone())).await;
-        assert!(initial.enabled);
-        assert_eq!(initial.groups.len(), 2);
-
-        let mut updated = initial.clone();
-        updated.enabled = false;
-        updated.groups = vec![AccountGroup {
-            name: "owner".to_owned(),
-            members: vec!["qq:10001".to_owned(), "telegram:owner_tg".to_owned()],
-            share_across_chats: true,
-        }];
-        let Json(saved) = update_accounts(State(state.clone()), Ok(Json(updated.clone())))
-            .await
-            .expect("save accounts");
-        assert_eq!(saved, updated);
-        // 运行时热值立即生效，无需重启。
-        assert_eq!(state.service.accounts(), updated);
-
-        // 磁盘只改写 settings.accounts，其他字段保持原样。
-        let value: Value = serde_json::from_str(
-            &std::fs::read_to_string(state.config_path.as_path()).expect("read config"),
-        )
-        .expect("parse config");
-        assert_eq!(value["settings"]["accounts"]["enabled"], json!(false));
-        assert_eq!(
-            value["settings"]["accounts"]["groups"][0]["name"],
-            json!("owner")
-        );
-        assert_eq!(
-            value["settings"]["accounts"]["groups"][0]["share_across_chats"],
-            json!(true)
-        );
-        assert_eq!(value["namespace"], json!("default"));
-
-        // GET 读到的是刚保存的值。
-        let Json(reloaded) = accounts(State(state.clone())).await;
-        assert_eq!(reloaded, updated);
-    }
-
-    #[tokio::test]
-    async fn encounters_grants_survive_config_and_account_updates() {
+    async fn adapter_identity_and_binding_survive_config_updates() {
         let dir = TempDir::new("admin-encounters");
         let state = test_state(&dir);
         let mut value = read_config(&state.config_path).unwrap();
-        let entry = json!({
-            "name":"client", "token":"unit-encounters", "recognition_providers":["qq"],
-            "group_recognition_adapters":["tyxo:qq:11", "tyxo:qq:22"]
-        });
+        let entry = json!({"name":"client", "token":"unit-encounters"});
         value["http"]["adapter_tokens"] = json!([entry]);
-        value["settings"]["social"] = json!({"enabled":false,"bindings":[{
+        value["settings"]["social"] = json!({"bindings":[{
             "id":"a", "label":"test", "client":"client", "adapter":"tyxo:qq:11",
             "conversation":"group:777", "persona":"test", "sender":"123"
         }]});
         update_config(State(state.clone()), Ok(Json(value)))
             .await
             .expect("save configuration");
-        let _ = update_accounts(State(state.clone()), Ok(Json(AccountsSettings::default())))
-            .await
-            .expect("save accounts");
         let saved = read_config(&state.config_path).unwrap();
         assert_eq!(saved["http"]["adapter_tokens"], json!([entry]));
         assert_eq!(
             saved["settings"]["social"]["bindings"][0]["client"],
             "client"
         );
+        let mut offline = saved.clone();
+        offline["http"]["adapter_tokens"] = json!([]);
+        update_config(State(state.clone()), Ok(Json(offline)))
+            .await
+            .expect("remove the last credential without erasing identity data");
+        let after = read_config(&state.config_path).unwrap();
+        assert_eq!(after["http"]["adapter_tokens"], json!([]));
+        assert_eq!(after["settings"]["social"], saved["settings"]["social"]);
     }
 
     #[tokio::test]
-    async fn invalid_account_groups_are_rejected_without_touching_disk() {
-        let dir = TempDir::new("admin-accounts-invalid");
+    async fn retired_policy_settings_never_silently_change_configuration() {
+        let dir = TempDir::new("retired-config");
         let state = test_state(&dir);
-        let before = std::fs::read(state.config_path.as_path()).expect("read config");
-
-        let conflicting = AccountsSettings {
-            enabled: true,
-            groups: vec![
-                AccountGroup {
-                    name: "left".to_owned(),
-                    members: vec!["qq:10001".to_owned()],
-                    share_across_chats: false,
-                },
-                AccountGroup {
-                    name: "right".to_owned(),
-                    members: vec!["qq:10001".to_owned()],
-                    share_across_chats: false,
-                },
-            ],
-        };
-        let error = update_accounts(State(state.clone()), Ok(Json(conflicting)))
-            .await
-            .expect_err("conflicting member must be rejected");
-        match error {
-            ApiError::Owned(status, message) => {
-                assert_eq!(status, StatusCode::BAD_REQUEST);
-                assert!(message.contains("账号共享组配置无效"));
-                assert!(message.contains("qq:10001"));
-                assert!(message.contains("left") && message.contains("right"));
-            }
-            _ => panic!("expected a 400 configuration error"),
+        let path = state.config_path.as_path();
+        let before = std::fs::read(path).unwrap();
+        for (pointer, invalid) in [
+            ("/settings/profiles", json!({"scene_rules":[]})),
+            ("/settings/social", json!({"grants":[]})),
+            ("/settings", json!({"accounts":{"groups":[]}})),
+            (
+                "/http/adapter_tokens/0",
+                json!({"name":"test","token":"abc","all_history_sources":true}),
+            ),
+        ] {
+            let mut value = read_config(path).unwrap();
+            *value.pointer_mut(pointer).unwrap() = invalid;
+            let result = update_config(State(state.clone()), Ok(Json(value))).await;
+            assert!(matches!(
+                result,
+                Err(ApiError::Owned(StatusCode::BAD_REQUEST, _))
+            ));
+            assert_eq!(std::fs::read(path).unwrap(), before);
         }
-        assert_eq!(
-            std::fs::read(state.config_path.as_path()).expect("read config"),
-            before,
-            "拒绝的配置不得改动磁盘"
-        );
-
-        // 非法组名同样在写盘前被拒绝。
-        let bad_name = AccountsSettings {
-            enabled: true,
-            groups: vec![AccountGroup {
-                name: "bad name".to_owned(),
-                members: vec!["qq:1".to_owned()],
-                share_across_chats: false,
-            }],
-        };
-        let error = update_accounts(State(state.clone()), Ok(Json(bad_name)))
-            .await
-            .expect_err("bad group name must be rejected");
-        assert!(matches!(error, ApiError::Owned(StatusCode::BAD_REQUEST, _)));
-        assert_eq!(
-            std::fs::read(state.config_path.as_path()).expect("read config"),
-            before
-        );
     }
 }

@@ -46,7 +46,7 @@ fn archive(
         )?
         .0;
     let seq: i64 = store.db.query_row(
-        "SELECT seq FROM astrbot_sources WHERE namespace=?1 AND batch_id=?2 AND role='user'",
+        "SELECT seq FROM memory_sources WHERE namespace=?1 AND batch_id=?2 AND role='user'",
         params![namespace, batch],
         |r| r.get(0),
     )?;
@@ -370,7 +370,7 @@ fn evidence_expiry_revision_and_author_are_rechecked_on_reads() -> Result<()> {
         if mutation == "author" {
             store
                 .db
-                .execute("UPDATE astrbot_sources SET actor_node_id=NULL", [])?;
+                .execute("UPDATE memory_sources SET actor_node_id=NULL", [])?;
         } else {
             store
                 .db
@@ -394,17 +394,9 @@ fn evidence_expiry_revision_and_author_are_rechecked_on_reads() -> Result<()> {
 }
 
 fn router(service: &MemoryTools, client: &str) -> Router {
-    crate::astrbot::routes(service.clone(), 16 * 1024).layer(Extension(crate::HistoryGrant {
+    crate::memory_api::routes(service.clone(), 16 * 1024).layer(Extension(crate::AdapterIdentity {
         client: client.into(),
-        unique_client: true,
-        sources: Default::default(),
-        all: true,
-        linked_only: false,
-        history_semantic: false,
         retired: Default::default(),
-        recognition_providers: Default::default(),
-        group_recognition_adapters: Default::default(),
-        identity_inference: false,
     }))
 }
 

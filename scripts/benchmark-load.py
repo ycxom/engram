@@ -2,7 +2,7 @@
 # requires-python = ">=3.10"
 # dependencies = ["mcp==1.26.0", "httpx>=0.27,<1"]
 # ///
-"""Benchmark scoped AstrBot lookups over loopback HTTP against private SQLite copies.
+"""Benchmark scoped Engram lookups over loopback HTTP against private SQLite copies.
 
 Run from the repository root with `cargo build --locked` and
 `uv run scripts/benchmark-load.py`. Latencies are nearest-rank percentiles of

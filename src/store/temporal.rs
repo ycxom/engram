@@ -314,7 +314,7 @@ mod tests {
                     store.evidence("channel", id, 0, options.as_of)?.is_some(),
                     Some(id) == expected
                 );
-                let seq: i64 = store.db.query_row("SELECT s.seq FROM astrbot_sources s JOIN astrbot_batches b USING(namespace,batch_id) WHERE b.memory_id=?1",[id],|r|r.get(0))?;
+                let seq: i64 = store.db.query_row("SELECT s.seq FROM memory_sources s JOIN memory_batches b USING(namespace,batch_id) WHERE b.memory_id=?1",[id],|r|r.get(0))?;
                 assert_eq!(
                     store
                         .evidence_source("channel", id, seq, options.as_of)?

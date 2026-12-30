@@ -1,16 +1,14 @@
-//! Direct, opt-in grants between exact chat identities. Never infer an owner from a display name.
-use std::collections::{HashMap, HashSet};
+//! Identity facts remain stable across requests. Each caller selects its own sources and operations.
+use std::collections::HashSet;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::Error};
 
 use crate::settings::valid_group_name;
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SocialSettings {
-    pub enabled: bool,
     pub bindings: Vec<Binding>,
-    pub grants: Vec<Grant>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
@@ -27,7 +25,7 @@ pub struct Binding {
     pub label: String,
     pub client: String,
     pub adapter: String,
-    /// Protect companion namespaces without making them social request identities.
+    /// Companion adapters are identity metadata, never implicit lookup sources.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub related_adapters: Vec<String>,
     pub conversation: String,
@@ -37,32 +35,6 @@ pub struct Binding {
     pub sender: String,
     #[serde(default)]
     pub person: String,
-    #[serde(default)]
-    pub owner: bool,
-    #[serde(default)]
-    pub memory_refs: Vec<MemoryRef>,
-}
-
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct MemoryRef {
-    pub id: i64,
-    pub revision: i64,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Grant {
-    pub from: String,
-    pub to: String,
-    pub memories: bool,
-    /// Fixed desktop activity categories only. Never includes approved or raw text.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub activity: bool,
-    pub mood: bool,
-    pub gossip: bool,
-    pub report: bool,
-    pub quotes: bool,
 }
 
 #[derive(Deserialize)]
@@ -72,6 +44,14 @@ pub struct Identity {
     pub conversation: String,
     pub persona: String,
     pub sender: String,
+}
+
+// An identity can outlive its credentials. New credentials with the same name
+// refer to that same module, including when restoring a snapshot offline.
+pub(crate) fn valid_client_name(value: &str) -> bool {
+    value == value.trim()
+        && (1..=128).contains(&value.chars().count())
+        && !value.chars().any(char::is_control)
 }
 
 fn valid_identity_part(value: &str) -> bool {
@@ -97,19 +77,6 @@ pub fn supported(adapter: &str, conversation: &str, persona: &str, sender: &str)
 }
 
 impl Binding {
-    pub(crate) fn covers_scope(
-        &self,
-        adapter: &str,
-        conversation: &str,
-        persona: &str,
-        sender: &str,
-    ) -> bool {
-        (adapter == self.adapter || self.related_adapters.iter().any(|other| other == adapter))
-            && conversation == self.conversation
-            && persona == self.persona
-            && sender == self.sender
-    }
-
     pub fn fields(&self) -> (&str, &str, &str, &str) {
         (
             &self.adapter,
@@ -120,14 +87,13 @@ impl Binding {
     }
 
     pub fn namespace(&self, base: &str) -> String {
-        let identity = serde_json::json!([
+        crate::store::conversation_namespace(
             base,
-            self.adapter,
-            self.conversation,
-            self.persona,
-            self.sender
-        ]);
-        format!("\0astrbot:{identity}")
+            &self.adapter,
+            Some(&self.conversation),
+            &self.persona,
+            Some(&self.sender),
+        )
     }
 
     /// Editing a label is harmless. Reassigning an id, client, chat or person must not transfer data.
@@ -148,7 +114,6 @@ impl Binding {
     }
 
     pub(crate) fn group(&self) -> bool {
-        // Existing opaque conversation IDs represented private local sessions.
         self.conversation_kind
             .or_else(|| prefixed_kind(&self.conversation))
             == Some(ConversationKind::Group)
@@ -172,14 +137,16 @@ impl Binding {
                 self.id
             ));
         }
-        if !supported(
-            &self.adapter,
-            &self.conversation,
-            &self.persona,
-            &self.sender,
-        ) {
+        if !valid_client_name(&self.client)
+            || !supported(
+                &self.adapter,
+                &self.conversation,
+                &self.persona,
+                &self.sender,
+            )
+        {
             return Err(format!(
-                "social 绑定 {} 需要完整会话和发言人标识，不支持通配符或控制字符",
+                "social 绑定 {} 需要完整客户端、会话和发言人标识，不支持通配符或控制字符",
                 self.id
             ));
         }
@@ -200,99 +167,25 @@ impl Binding {
                 self.id
             ));
         }
-        if (self.group() && !self.person.is_empty())
-            || ((self.owner || !self.memory_refs.is_empty()) && self.person.is_empty())
-        {
-            return Err(format!(
-                "social 绑定 {} 只能为私聊指定个人 ID，主人和核准记忆必须有个人 ID",
-                self.id
-            ));
-        }
-        let mut ids = HashSet::new();
-        if self.memory_refs.len() > 128
-            || self
-                .memory_refs
-                .iter()
-                .any(|r| r.id <= 0 || r.revision <= 0 || !ids.insert(r.id))
-        {
-            return Err(format!(
-                "social 绑定 {} 最多核准 128 个不同的记忆 ID，ID 和版本需为正整数",
-                self.id
-            ));
-        }
         Ok(())
     }
 }
 
 impl SocialSettings {
-    /// A group cannot have a person id. Verify its exact sender through an existing
-    /// owner DM on the same trusted client and adapter, independent of the group persona.
-    pub fn allows_activity(&self, from: &Binding, to: &Binding) -> bool {
-        if from.adapter != "vpetllm" || !from.owner || from.group() || from.person.is_empty() {
-            return false;
-        }
-        if !to.group() {
-            return to.owner && to.person == from.person;
-        }
-        let mut owners = self.bindings.iter().filter(|b| {
-            !b.group()
-                && b.owner
-                && b.client == to.client
-                && b.adapter == to.adapter
-                && b.sender == to.sender
-        });
-        owners.next().is_some_and(|b| b.person == from.person)
-            && owners.all(|b| b.person == from.person)
-    }
-
     pub fn validate(&self) -> Result<(), String> {
-        if self.bindings.len() > 256 || self.grants.len() > 1024 {
-            return Err("social 最多支持 256 个绑定与 1024 条授权".into());
+        if self.bindings.len() > 256 {
+            return Err("social 最多支持 256 个绑定".into());
         }
-        let mut bindings = HashMap::new();
+        let mut ids = HashSet::new();
         let mut scopes = HashSet::new();
         for b in &self.bindings {
             b.validate()?;
             let (_, conversation, persona, sender) = b.fields();
             let mut adapters = std::iter::once(&b.adapter).chain(&b.related_adapters);
-            if bindings.insert(&b.id, b).is_some()
+            if !ids.insert(&b.id)
                 || adapters.any(|a| !scopes.insert((a, conversation, persona, sender)))
             {
                 return Err(format!("social 绑定 {} 的 ID 或会话身份重复", b.id));
-            }
-        }
-        let mut pairs = HashSet::new();
-        let mut inputs = HashMap::new();
-        for g in &self.grants {
-            let (Some(from), Some(to)) = (bindings.get(&g.from), bindings.get(&g.to)) else {
-                return Err("social 授权必须引用已配置的绑定 ID".into());
-            };
-            let count = inputs.entry(&g.to).or_insert(0);
-            *count += 1;
-            if *count > 32
-                || g.from == g.to
-                || !pairs.insert((&g.from, &g.to))
-                || !(g.memories || g.activity || g.gossip || g.report || g.mood)
-            {
-                return Err(format!(
-                    "social 授权 {} → {} 不能为空、重复或指向自身，每个接收方最多 32 条",
-                    g.from, g.to
-                ));
-            }
-            if g.memories && (from.person.is_empty() || from.person != to.person) {
-                return Err("social 个人记忆仅能共享给已核实为同一个人的私聊".into());
-            }
-            if g.activity && !self.allows_activity(from, to) {
-                return Err("social 桌宠活动摘要需要同一人的桌宠和主人私聊绑定，群成员须与主人私聊的客户端、适配器和发言人一致".into());
-            }
-            if (g.gossip || g.report) && (!from.group() || from.conversation == to.conversation) {
-                return Err("social 八卦和告状只能使用其他群里指定成员的发言".into());
-            }
-            if g.report && !to.owner {
-                return Err("social 告状接收方必须是已绑定的主人私聊".into());
-            }
-            if g.quotes && !(g.gossip || g.report) {
-                return Err("social 引用原话需要同时授权八卦或告状".into());
             }
         }
         Ok(())
@@ -316,102 +209,100 @@ impl SocialSettings {
     }
 }
 
-#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Debug)]
-#[serde(rename_all = "snake_case")]
-pub enum Intent {
-    #[default]
-    Auto,
-    Context,
-    Gossip,
-    Report,
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryRef {
+    pub id: i64,
+    pub revision: i64,
 }
 
-impl Intent {
-    /// Direct opt-outs and memory edits must not enable a second, model-planned chat lookup.
-    pub fn suppress_chat(query: &str) -> bool {
-        command(query).is_some()
-            || [
-                "不要告状",
-                "别告状",
-                "别打小报告",
-                "不要打小报告",
-                "不要八卦",
-                "别八卦",
-                "不想听八卦",
-                "别说其他群",
-                "别说别的群",
-                "不要说其他群",
-                "不要说别的群",
-                "别聊其他群",
-                "别聊别的群",
-                "不要聊其他群",
-                "不要聊别的群",
-                "别吃瓜",
-                "不要吃瓜",
-            ]
+fn memory_refs<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<MemoryRef>, D::Error> {
+    let refs = Vec::<MemoryRef>::deserialize(d)?;
+    let mut ids = HashSet::new();
+    if refs.len() > 128
+        || refs
             .iter()
-            .any(|v| query.contains(v))
+            .any(|r| r.id <= 0 || r.revision <= 0 || !ids.insert(r.id))
+    {
+        return Err(D::Error::custom(
+            "expected up to 128 distinct positive memory IDs with positive revisions",
+        ));
     }
-
-    pub fn resolve(self, query: &str) -> Self {
-        if self != Self::Auto {
-            return self;
-        }
-        if Self::suppress_chat(query) {
-            return Self::Context;
-        }
-        if [
-            "告状",
-            "告个状",
-            "打小报告",
-            "谁欺负",
-            "谁惹你",
-            "谁骂你",
-            "受委屈",
-            "欺负你",
-            "跟主人说",
-            "向主人汇报",
-        ]
-        .iter()
-        .any(|v| query.contains(v))
-        {
-            return Self::Report;
-        }
-        if [
-            "八卦",
-            "吃瓜",
-            "有瓜",
-            "什么瓜",
-            "别的群",
-            "其他群",
-            "别群",
-            "隔壁群",
-            "群友在聊",
-            "群里在聊",
-            "其他平台",
-            "别的平台",
-        ]
-        .iter()
-        .any(|v| query.contains(v))
-        {
-            return Self::Gossip;
-        }
-        Self::Context
-    }
+    Ok(refs)
 }
 
-pub enum Command<'a> {
-    Share(&'a str),
-    Withdraw(&'a str),
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Chat {
+    Topics,
+    Quotes,
 }
 
-pub fn command(query: &str) -> Option<Command<'_>> {
-    let (action, content) = query.trim().split_once([':', '：'])?;
-    match action.trim() {
-        "共享记忆" => Some(Command::Share(content.trim())),
-        "撤回共享记忆" => Some(Command::Withdraw(content.trim())),
-        _ => None,
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Activity {
+    Today,
+    Yesterday,
+    Tonight,
+    LastNight,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Source {
+    pub binding: String,
+    #[serde(default)]
+    pub facts: bool,
+    #[serde(default)]
+    pub mood: bool,
+    #[serde(default)]
+    pub recognition: bool,
+    pub chat: Option<Chat>,
+    pub activity: Option<Activity>,
+    #[serde(default, deserialize_with = "memory_refs")]
+    pub memory_refs: Vec<MemoryRef>,
+}
+
+fn sources<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Source>, D::Error> {
+    let sources = Vec::<Source>::deserialize(d)?;
+    let mut ids = HashSet::new();
+    if sources.len() > 32
+        || sources
+            .iter()
+            .any(|s| !valid_group_name(&s.binding) || !ids.insert(&s.binding))
+    {
+        return Err(D::Error::custom("expected up to 32 distinct binding IDs"));
     }
+    Ok(sources)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionKind {
+    Share,
+    Withdraw,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Action {
+    #[serde(rename = "type")]
+    pub kind: ActionKind,
+    #[serde(deserialize_with = "action_content")]
+    pub content: String,
+}
+
+fn action_content<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let content = String::deserialize(d)?;
+    if content.trim().is_empty()
+        || content.chars().count() > 300
+        || content.chars().any(char::is_control)
+    {
+        return Err(D::Error::custom(
+            "expected a nonblank single line of at most 300 characters",
+        ));
+    }
+    Ok(content)
 }
 
 #[derive(Deserialize)]
@@ -419,46 +310,21 @@ pub fn command(query: &str) -> Option<Command<'_>> {
 pub struct Request {
     pub scope: Identity,
     pub query: String,
-    #[serde(default)]
-    pub intent: Intent,
+    #[serde(default, deserialize_with = "sources")]
+    pub sources: Vec<Source>,
+    #[serde(default, deserialize_with = "memory_refs")]
+    pub base_memory_refs: Vec<MemoryRef>,
     pub mood: Option<i32>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Preview {
-    pub binding: String,
-    pub query: String,
-    #[serde(default)]
-    pub intent: Intent,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Reset {
-    pub binding: String,
-}
-
-#[derive(Default, Serialize)]
-pub struct Permissions {
-    pub gossip: bool,
-    pub report: bool,
-    pub mood: bool,
-    pub memories: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub activity: bool,
+    pub action: Option<Action>,
 }
 
 #[derive(Serialize)]
 pub struct Reply {
     #[serde(skip)]
     pub(crate) memory_ids: Vec<i64>,
-    /// Missing when the user did not request a digest or no grant was available.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub activity_topics: Option<usize>,
-    pub mode: Intent,
     pub context: String,
-    pub permissions: Permissions,
     pub action: Option<&'static str>,
 }
 
@@ -466,7 +332,7 @@ pub struct Reply {
 pub struct Forbidden;
 impl std::fmt::Display for Forbidden {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("未启用或未授权此社交身份")
+        f.write_str("身份不匹配或功能未启用")
     }
 }
 impl std::error::Error for Forbidden {}

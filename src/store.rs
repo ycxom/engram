@@ -9,7 +9,7 @@ use std::{
 use anyhow::{Result, bail, ensure};
 use rmcp::schemars;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
 pub(crate) mod actors;
@@ -45,6 +45,7 @@ pub(crate) struct ProfileArchive<'a> {
     pub adapter: Option<&'a str>,
     pub multi_author: bool,
     pub authors: Option<(&'a str, &'a HashMap<String, actors::Actor>)>,
+    pub sample: bool,
 }
 
 #[cfg(test)]
@@ -265,7 +266,7 @@ pub struct SearchOptions {
 }
 
 /// 单次请求内的查询输入。摘要、事实和来源共用分词，只有需要向量的分支才触发嵌入。
-/// 不跨请求保留文本或向量，也不缓存候选、授权或排序结果。
+/// 不跨请求保留文本或向量，也不缓存候选、来源选择或排序结果。
 pub(crate) struct SearchQuery<'a> {
     text: &'a str,
     pub(crate) history_semantic: bool,
@@ -329,7 +330,7 @@ impl<'a> SearchScope<'a> {
         }
     }
 
-    fn grants(&self) -> Result<Option<String>> {
+    fn sources_json(&self) -> Result<Option<String>> {
         Ok(
             (!self.all_history_sources && !self.history_sources.is_empty())
                 .then(|| serde_json::to_string(self.history_sources))
@@ -340,13 +341,13 @@ impl<'a> SearchScope<'a> {
 
 const IMPORTED_KEY_PATTERN: &str = "livingmemory/*/?*";
 
-// Identical ACL for discovery and expansion. Bind the history source list as data, never as a glob.
-const GRANTED_HISTORY: &str = "((:all_sources OR :grants IS NOT NULL) AND namespace = :base
+// Discovery, expansion and direct reads use the same literal source filter.
+const SELECTED_HISTORY: &str = "((:all_sources OR :sources IS NOT NULL) AND namespace = :base
     AND logical_key GLOB :pattern AND instr(substr(logical_key, length('livingmemory/') + 1), '/') > 1
     AND (:linked IS NULL OR EXISTS (SELECT 1 FROM history_scope_links link
         WHERE link.scope_key = :linked AND link.memory_id = memories.id AND link.memory_revision = memories.revision))
-    AND (:all_sources OR EXISTS (SELECT 1 FROM json_each(:grants) grant_source
-        WHERE instr(logical_key, 'livingmemory/' || grant_source.value || '/') = 1)))";
+    AND (:all_sources OR EXISTS (SELECT 1 FROM json_each(:sources) source
+        WHERE instr(logical_key, 'livingmemory/' || source.value || '/') = 1)))";
 
 pub(crate) fn valid_history_source(name: &str) -> bool {
     !name.is_empty() && !name.contains('/') && !name.chars().any(char::is_control)
@@ -469,7 +470,7 @@ pub struct NebulaGraph {
     pub model: String,
     /// 图中包含的记忆类型。
     pub kinds: Vec<String>,
-    /// 图中包含的命名空间数量（基础命名空间 + AstrBot 作用域）。
+    /// 图中包含的命名空间数量（基础命名空间 + 会话作用域）。
     pub namespaces: i64,
 }
 
@@ -480,13 +481,24 @@ pub struct BatchRemoval {
     pub summary_deleted: bool,
 }
 
-/// AstrBot 作用域命名空间的闭开区间：`"\0astrbot:[<base>,"` 为下界，末字节加一为上界。
-///
-/// 作用域命名空间形如 `"\0astrbot:" + JSON [base, adapter, conversation, persona, sender?]`，
-/// 带引号的 base 后紧跟逗号即可锁定第一个元素；按 BLOB 比较可绕过 NUL 前缀的字符串语义。
+/// A base namespace cannot contain NUL. Only derived conversation keys use this prefix.
+pub(crate) const CONVERSATION_PREFIX: &str = "\0engram:";
+
+pub(crate) fn conversation_namespace(
+    base: &str,
+    adapter: &str,
+    conversation: Option<&str>,
+    persona: &str,
+    sender: Option<&str>,
+) -> String {
+    let identity = serde_json::json!([base, adapter, conversation, persona, sender]);
+    format!("{CONVERSATION_PREFIX}{identity}")
+}
+
+/// The comma after the quoted base pins the first element. Compare BLOBs to include the NUL.
 fn namespace_bounds(namespace: &str) -> Result<(Vec<u8>, Vec<u8>)> {
     let base = serde_json::to_string(namespace)?;
-    let low = format!("\0astrbot:[{base},").into_bytes();
+    let low = format!("{CONVERSATION_PREFIX}[{base},").into_bytes();
     let mut high = low.clone();
     *high.last_mut().expect("nonempty") += 1;
     Ok((low, high))
@@ -507,7 +519,29 @@ pub struct Stats {
     pub batches: i64,
 }
 
-pub use crate::astrbot::{EvidenceMessage, SourceMessage};
+#[derive(Deserialize, Serialize)]
+pub struct SourceMessage {
+    pub id: String,
+    pub role: String,
+    pub content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub occurred_at: Option<i64>,
+}
+
+#[derive(Serialize)]
+pub struct Evidence {
+    pub id: i64,
+    pub messages: Vec<EvidenceMessage>,
+    pub next_after: Option<i64>,
+}
+
+#[derive(Serialize)]
+pub struct EvidenceMessage {
+    pub batch_id: String,
+    #[serde(flatten)]
+    pub source: SourceMessage,
+}
+
 use crate::settings::Settings;
 
 pub struct Store {
@@ -648,7 +682,7 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn get_granted(
+    pub(crate) fn get_in_scope(
         &self,
         scope: SearchScope<'_>,
         id: i64,
@@ -656,11 +690,11 @@ impl Store {
     ) -> Result<Option<Memory>> {
         let active = self.typed_active_on("memories", ":day", false);
         let mut stmt = self.db.prepare_cached(&format!(
-            "SELECT {FIELDS} FROM memories WHERE id=:id AND {active} AND (namespace=:local OR {GRANTED_HISTORY})"
+            "SELECT {FIELDS} FROM memories WHERE id=:id AND {active} AND (namespace=:local OR {SELECTED_HISTORY})"
         ))?;
         Ok(stmt.query_row(rusqlite::named_params! {
             ":id": id, ":day": as_of.as_ref().map(Date::as_str), ":local": scope.namespace,
-            ":all_sources": scope.all_history_sources, ":grants": scope.grants()?, ":base": self.namespace(),
+            ":all_sources": scope.all_history_sources, ":sources": scope.sources_json()?, ":base": self.namespace(),
             ":pattern": IMPORTED_KEY_PATTERN, ":linked": scope.linked_scope,
         }, Memory::from_row).optional()?)
     }
@@ -793,7 +827,7 @@ impl Store {
         }
         if let Some((id, raw_type)) = transaction
             .query_row(
-                "SELECT batch.memory_id, memories.mem_type FROM astrbot_batches AS batch
+                "SELECT batch.memory_id, memories.mem_type FROM memory_batches AS batch
                  JOIN memories ON memories.id = batch.memory_id AND memories.namespace = batch.namespace
                  WHERE batch.namespace = ?1 AND batch.batch_id = ?2",
                 params![namespace, batch_id],
@@ -807,10 +841,21 @@ impl Store {
                 .map_err(|_| anyhow::anyhow!("invalid mem_type {existing:?} in database"))?;
             return Ok((id, false, existing));
         }
-        // Dated batches are distinct even when summaries have identical text.
-        let batch_key = validity
-            .specified()
-            .then(|| format!("astrbot-batch/{batch_id}"));
+        // The logical key separates dated summaries with identical text. A fact may
+        // already own the preferred key. Replays use the batch ID checked above.
+        let batch_key = if validity.specified() {
+            let mut key = format!("memory-batch/{batch_id}");
+            if transaction
+                .prepare_cached("SELECT 1 FROM memories WHERE namespace=?1 AND logical_key=?2")?
+                .exists(params![namespace, key])?
+            {
+                key.push('/');
+                key.push_str(&uuid::Uuid::new_v4().simple().to_string());
+            }
+            Some(key)
+        } else {
+            None
+        };
         let memory = Self::write_in(
             &transaction,
             namespace,
@@ -828,17 +873,17 @@ impl Store {
             .map(|a| actors::attach(&transaction, namespace, &memory, a))
             .transpose()?;
         transaction.execute(
-            "INSERT INTO astrbot_batches(namespace,batch_id,memory_id,origin,profile_adapter,multi_author)
-             VALUES (?1,?2,?3,?4,?5,?6)",
-            params![namespace, batch_id, memory.id, origin, profiles.adapter, profiles.multi_author],
+            "INSERT INTO memory_batches(namespace,batch_id,memory_id,origin,profile_adapter,multi_author,profile_sample)
+             VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            params![namespace, batch_id, memory.id, origin, profiles.adapter, profiles.multi_author, profiles.sample],
         )?;
         {
             let mut insert = transaction.prepare(
-                "INSERT INTO astrbot_sources(namespace,batch_id,message_id,role,content,occurred_at,actor_node_id)
+                "INSERT INTO memory_sources(namespace,batch_id,message_id,role,content,occurred_at,actor_node_id)
                  VALUES (?1,?2,?3,?4,?5,?6,CASE WHEN ?4='user' THEN ?7 END)",
             )?;
             let mut index = transaction
-                .prepare("INSERT INTO astrbot_source_fts(rowid, terms) VALUES (?1, ?2)")?;
+                .prepare("INSERT INTO memory_source_fts(rowid, terms) VALUES (?1, ?2)")?;
             for message in messages {
                 insert.execute(params![
                     namespace,
@@ -850,13 +895,10 @@ impl Store {
                     actor_node
                 ])?;
                 let seq = transaction.last_insert_rowid();
-                if let Some((scene, authors)) = profiles.authors
+                if profiles.multi_author
+                    && message.role == "user"
+                    && let Some((scene, authors)) = profiles.authors
                     && let Some(author) = authors.get(&message.id)
-                    && self
-                        .settings
-                        .accounts
-                        .group_of(&format!("{}:{}", author.provider, author.account))
-                        .is_none()
                 {
                     transaction
                         .prepare_cached(
@@ -893,7 +935,7 @@ impl Store {
         let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         let memory_id: Option<i64> = tx
             .query_row(
-                "DELETE FROM astrbot_batches WHERE namespace = ?1 AND batch_id = ?2
+                "DELETE FROM memory_batches WHERE namespace = ?1 AND batch_id = ?2
              AND (?3 IS NULL OR memory_id = ?3) RETURNING memory_id",
                 params![namespace, batch_id, expected_memory],
                 |row| row.get(0),
@@ -904,7 +946,7 @@ impl Store {
         };
         let summary_deleted = tx.execute(
             "DELETE FROM memories WHERE id = ?1 AND namespace = ?2 AND kind = 'summary'
-             AND NOT EXISTS (SELECT 1 FROM astrbot_batches WHERE memory_id = ?1)",
+             AND NOT EXISTS (SELECT 1 FROM memory_batches WHERE memory_id = ?1)",
             params![id, namespace],
         )? == 1;
         if !summary_deleted {
@@ -944,16 +986,16 @@ impl Store {
         let mut statement = self.db.prepare_cached(&format!(
             "SELECT batch.memory_id, source.seq, source.batch_id, source.message_id,
                     source.role, source.content, source.occurred_at
-             FROM astrbot_source_fts
-             JOIN astrbot_sources AS source ON source.seq = astrbot_source_fts.rowid
-             JOIN astrbot_batches AS batch USING (namespace,batch_id)
+             FROM memory_source_fts
+             JOIN memory_sources AS source ON source.seq = memory_source_fts.rowid
+             JOIN memory_batches AS batch USING (namespace,batch_id)
              JOIN memories ON memories.id = batch.memory_id AND memories.namespace = batch.namespace
-             WHERE astrbot_source_fts MATCH ?1 AND source.namespace = ?2
+             WHERE memory_source_fts MATCH ?1 AND source.namespace = ?2
                    AND (?3 IS NULL OR batch.memory_id = ?3)
                    AND (?7 IS NULL OR memories.mem_type = ?7)
                    AND {active} AND (?6 IS NULL OR NOT EXISTS (
-                      SELECT 1 FROM json_each(?6) term WHERE instr(' ' || astrbot_source_fts.terms || ' ', ' ' || term.value || ' ') = 0))
-             ORDER BY bm25(astrbot_source_fts), source.seq DESC LIMIT ?4",
+                      SELECT 1 FROM json_each(?6) term WHERE instr(' ' || memory_source_fts.terms || ' ', ' ' || term.value || ' ') = 0))
+             ORDER BY bm25(memory_source_fts), source.seq DESC LIMIT ?4",
         ))?;
         let mut rows = statement.query(params![
             expression,
@@ -979,19 +1021,19 @@ impl Store {
         id: i64,
         seq: i64,
         as_of: Option<Date>,
-    ) -> Result<Option<crate::astrbot::Evidence>> {
+    ) -> Result<Option<Evidence>> {
         let message = self
             .db
             .query_row(
                 &format!("SELECT source.seq, source.batch_id, source.message_id, source.role, source.content, source.occurred_at
-             FROM astrbot_batches AS batch JOIN astrbot_sources AS source USING (namespace,batch_id)
+             FROM memory_batches AS batch JOIN memory_sources AS source USING (namespace,batch_id)
              JOIN memories m ON m.id=batch.memory_id AND m.namespace=batch.namespace
              WHERE batch.memory_id = ?1 AND batch.namespace = ?2 AND source.seq = ?3 AND {}", self.typed_active_on("m","?4",false)),
                 params![id, namespace, seq, as_of.as_ref().map(Date::as_str)],
                 evidence_message,
             )
             .optional()?;
-        Ok(message.map(|message| crate::astrbot::Evidence {
+        Ok(message.map(|message| Evidence {
             id,
             messages: vec![message],
             next_after: None,
@@ -1004,13 +1046,12 @@ impl Store {
         id: i64,
         after: i64,
         as_of: Option<Date>,
-    ) -> Result<Option<crate::astrbot::Evidence>> {
-        use crate::astrbot::Evidence;
-        let page_size = self.settings.astrbot.evidence_page_size as usize;
+    ) -> Result<Option<Evidence>> {
+        let page_size = self.settings.conversation.evidence_page_size as usize;
         let date = as_of.as_ref().map(Date::as_str);
         let mut statement = self.db.prepare(&format!(
             "SELECT source.seq, source.batch_id, source.message_id, source.role, source.content, source.occurred_at
-             FROM astrbot_batches AS batch JOIN astrbot_sources AS source USING (namespace,batch_id)
+             FROM memory_batches AS batch JOIN memory_sources AS source USING (namespace,batch_id)
              JOIN memories m ON m.id=batch.memory_id AND m.namespace=batch.namespace
              WHERE batch.memory_id = ?1 AND batch.namespace = ?2 AND source.seq > ?3 AND {}
              ORDER BY source.seq LIMIT ?4",
@@ -1032,7 +1073,7 @@ impl Store {
             messages.push(evidence_message(row)?);
         }
         if messages.is_empty() && !self.db.query_row(
-            &format!("SELECT EXISTS(SELECT 1 FROM astrbot_batches b JOIN memories m ON m.id=b.memory_id AND m.namespace=b.namespace WHERE b.memory_id = ?1 AND b.namespace = ?2 AND {})",self.typed_active_on("m","?3",false)),
+            &format!("SELECT EXISTS(SELECT 1 FROM memory_batches b JOIN memories m ON m.id=b.memory_id AND m.namespace=b.namespace WHERE b.memory_id = ?1 AND b.namespace = ?2 AND {})",self.typed_active_on("m","?3",false)),
             params![id, namespace, date],
             |row| row.get::<_, bool>(0),
         )? {
@@ -1533,23 +1574,19 @@ impl Store {
         Ok(true)
     }
 
-    /// Inclusive lower and exclusive upper bound of the AstrBot scope namespaces
-    /// that belong to this instance's base namespace. A scope namespace is
-    /// `"\0astrbot:" + JSON [base, adapter, conversation, persona, sender?]`, so the
-    /// quoted base string followed by `,` pins the first element; comparing as
-    /// BLOBs keeps the comparison byte-exact despite the NUL prefix.
-    fn astrbot_bounds(&self) -> Result<(Vec<u8>, Vec<u8>)> {
+    /// Half-open range of conversation namespaces for this instance.
+    fn conversation_bounds(&self) -> Result<(Vec<u8>, Vec<u8>)> {
         namespace_bounds(&self.namespace)
     }
 
     /// One row per batch, including batches sharing a summary.
     pub fn batches(&self) -> Result<Vec<Batch>> {
-        let (low, high) = self.astrbot_bounds()?;
+        let (low, high) = self.conversation_bounds()?;
         let sql = format!(
             "SELECT {FIELDS}, (
-                  SELECT count(*) FROM astrbot_sources AS source
+                  SELECT count(*) FROM memory_sources AS source
                    WHERE source.namespace = batch.namespace AND source.batch_id = batch.batch_id), batch.batch_id
-             FROM astrbot_batches AS batch JOIN memories ON memories.id = batch.memory_id
+             FROM memory_batches AS batch JOIN memories ON memories.id = batch.memory_id
              WHERE CAST(batch.namespace AS BLOB) >= ?1 AND CAST(batch.namespace AS BLOB) < ?2
               ORDER BY memories.id DESC, batch.batch_id"
         );
@@ -1574,8 +1611,8 @@ impl Store {
         memory_id: Option<i64>,
     ) -> Result<BatchPage> {
         let offset = page_offset(page, page_size)?;
-        let (low, high) = self.astrbot_bounds()?;
-        let filter = "FROM astrbot_batches AS batch JOIN memories ON memories.id = batch.memory_id
+        let (low, high) = self.conversation_bounds()?;
+        let filter = "FROM memory_batches AS batch JOIN memories ON memories.id = batch.memory_id
               WHERE CAST(batch.namespace AS BLOB) >= ?1 AND CAST(batch.namespace AS BLOB) < ?2
               AND (?4 IS NULL OR batch.memory_id = ?4)
               AND (?3 = '' OR instr(lower(batch.batch_id), lower(?3)) OR instr(lower(memories.content), lower(?3)) OR instr(CAST(memories.id AS TEXT), ?3))";
@@ -1586,7 +1623,7 @@ impl Store {
         )?;
         let sql = format!(
             "SELECT {FIELDS}, (
-                  SELECT count(*) FROM astrbot_sources AS source
+                  SELECT count(*) FROM memory_sources AS source
                    WHERE source.namespace = batch.namespace AND source.batch_id = batch.batch_id), batch.batch_id
              {filter} ORDER BY memories.id DESC, batch.batch_id LIMIT ?5 OFFSET ?6"
         );
@@ -1611,7 +1648,7 @@ impl Store {
     }
 
     pub fn admin_forget_batch(&self, id: i64, batch_id: &str) -> Result<BatchRemoval> {
-        let (low, high) = self.astrbot_bounds()?;
+        let (low, high) = self.conversation_bounds()?;
         let namespace: Option<String> = self
             .db
             .query_row(
@@ -1629,18 +1666,18 @@ impl Store {
 
     pub fn batch_count(&self, id: i64) -> Result<i64> {
         Ok(self.db.query_row(
-            "SELECT count(*) FROM astrbot_batches WHERE memory_id = ?1 AND namespace = ?2",
+            "SELECT count(*) FROM memory_batches WHERE memory_id = ?1 AND namespace = ?2",
             params![id, self.namespace],
             |row| row.get(0),
         )?)
     }
 
     pub fn admin_delete_summary(&self, id: i64, expected_batches: i64) -> Result<bool> {
-        let (low, high) = self.astrbot_bounds()?;
+        let (low, high) = self.conversation_bounds()?;
         let deleted = self.db.execute(
             "DELETE FROM memories WHERE id = ?1 AND kind = 'summary'
              AND CAST(namespace AS BLOB) >= ?2 AND CAST(namespace AS BLOB) < ?3
-             AND (SELECT count(*) FROM astrbot_batches WHERE memory_id = ?1) = ?4 AND ?4 > 0",
+             AND (SELECT count(*) FROM memory_batches WHERE memory_id = ?1) = ?4 AND ?4 > 0",
             params![id, low, high, expected_batches],
         )? == 1;
         Ok(deleted)
@@ -1648,10 +1685,10 @@ impl Store {
 
     /// Retained source messages of one memory in the configured namespace.
     pub fn sources(&self, id: i64, batch_id: Option<&str>) -> Result<Vec<EvidenceMessage>> {
-        let (low, high) = self.astrbot_bounds()?;
+        let (low, high) = self.conversation_bounds()?;
         let mut statement = self.db.prepare(
             "SELECT source.batch_id, source.message_id, source.role, source.content, source.occurred_at
-             FROM astrbot_batches AS batch JOIN astrbot_sources AS source USING (namespace, batch_id)
+             FROM memory_batches AS batch JOIN memory_sources AS source USING (namespace, batch_id)
              WHERE batch.memory_id = ?1
                AND CAST(batch.namespace AS BLOB) >= ?2 AND CAST(batch.namespace AS BLOB) < ?3
                AND (?4 IS NULL OR batch.batch_id = ?4)
@@ -1694,7 +1731,7 @@ impl Store {
                     count(*) FILTER (WHERE kind = 'fact'),
                     count(*) FILTER (WHERE kind = 'summary'),
                     count(*) FILTER (WHERE kind = 'message'),
-                    (SELECT count(*) FROM astrbot_batches
+                    (SELECT count(*) FROM memory_batches
                      WHERE CAST(namespace AS BLOB) >= ?2 AND CAST(namespace AS BLOB) < ?3)
              FROM memories WHERE {filter}"
         );
@@ -1718,9 +1755,9 @@ impl Store {
         self.mem_type_totals("namespace = ?1", params![namespace])
     }
 
-    /// 本实例全部 AstrBot 作用域内按记忆类型分布的条数。
+    /// 本实例全部 会话作用域内按记忆类型分布的条数。
     pub fn mem_type_counts_all(&self) -> Result<Vec<(MemType, i64)>> {
-        let (low, high) = self.astrbot_bounds()?;
+        let (low, high) = self.conversation_bounds()?;
         self.mem_type_totals(ALL_SCOPES, params![self.namespace, low, high])
     }
 
@@ -1849,7 +1886,7 @@ impl Store {
         let allow_vectors = options.mode != SearchMode::Fast
             && self.settings.vector.enabled
             && (!historical || query.history_semantic);
-        // Network calls must not pin the WAL snapshot. Read grants and candidate
+        // Network calls must not pin the WAL snapshot. Read links and candidate
         // bodies together only after the query embedding has arrived.
         let use_vector_route = allow_vectors && weights.vector > 0.0;
         if use_vector_route {
@@ -1859,10 +1896,10 @@ impl Store {
         let snapshot = (use_vector_route && self.db.is_autocommit())
             .then(|| self.db.unchecked_transaction())
             .transpose()?;
-        // Both recall routes must check the exact same memory row and grants.
+        // Both recall routes must check the same memory row and source filter.
         let eligible = format!(
             "{active}
-               AND ((namespace = :local AND (:kind IS NULL OR kind = :kind)) OR {GRANTED_HISTORY})
+               AND ((namespace = :local AND (:kind IS NULL OR kind = :kind)) OR {SELECTED_HISTORY})
                AND (:kinds IS NULL OR kind IN (SELECT value FROM json_each(:kinds)))
                AND (:mem_type IS NULL OR memories.mem_type = :mem_type)
                    AND (:required IS NULL OR NOT EXISTS (
@@ -1876,7 +1913,7 @@ impl Store {
             .filter(|names| !names.is_empty())
             .map(|names| serde_json::to_string(&names))
             .transpose()?;
-        // CROSS JOIN 固定由命中的证据驱动主键查找。否则 SQLite 可能先遍历权限条件
+        // CROSS JOIN 固定由命中的证据驱动主键查找。否则 SQLite 可能先遍历来源条件
         // 涉及的整个空间，再反查 matches，连没有匹配实体的请求也会扫完整个历史库。
         let sql = format!(
             "WITH lexical AS (
@@ -1897,7 +1934,7 @@ impl Store {
         let base = self.namespace();
         let mut rows = stmt.query(rusqlite::named_params! {
             ":terms": expression, ":local": namespace, ":kind": kind, ":cap": candidate_limit,
-            ":required": required_ids, ":day": date, ":base": base, ":grants": scope.grants()?,
+            ":required": required_ids, ":day": date, ":base": base, ":sources": scope.sources_json()?,
             ":pattern": IMPORTED_KEY_PATTERN, ":all_sources": scope.all_history_sources,
             ":linked": scope.linked_scope, ":labels": labels,
             ":kinds": query.kinds.map(serde_json::to_string).transpose()?,
@@ -2752,8 +2789,8 @@ mod tests {
     #[test]
     fn memory_updates_index_and_respects_budget() -> Result<()> {
         let store = Store::open(Path::new(":memory:"), "test".into())?;
-        let first = store.write("ＡstrBot 喜欢喝咖啡", "fact", 0.3)?;
-        let duplicate = store.write("astrbot  喜欢喝咖啡", "fact", 0.8)?;
+        let first = store.write("Ｅngram 喜欢喝咖啡", "fact", 0.3)?;
+        let duplicate = store.write("engram  喜欢喝咖啡", "fact", 0.8)?;
         assert_eq!(first.id, duplicate.id);
         assert_eq!(duplicate.content, first.content);
         assert_eq!(duplicate.reinforcement, 2);
@@ -2770,7 +2807,7 @@ mod tests {
             1
         );
         assert!(store.delete(first.id)?);
-        assert!(store.search("astrbot", None, 8, 16000)?.hits.is_empty());
+        assert!(store.search("engram", None, 8, 16000)?.hits.is_empty());
         Ok(())
     }
 
@@ -2820,8 +2857,8 @@ mod tests {
     #[test]
     fn revoke_batch_preserves_siblings_and_other_namespaces() -> Result<()> {
         let store = Store::open(Path::new(":memory:"), "base".into())?;
-        let mine = "\0astrbot:[\"base\",\"a\",\"c\",\"p\",null]";
-        let other = "\0astrbot:[\"other\",\"a\",\"c\",\"p\",null]";
+        let mine = "\0engram:[\"base\",\"a\",\"c\",\"p\",null]";
+        let other = "\0engram:[\"other\",\"a\",\"c\",\"p\",null]";
         let message = |content: &str| SourceMessage {
             occurred_at: None,
             id: "1".into(),
@@ -2893,7 +2930,6 @@ mod tests {
 
     #[test]
     fn batches_and_sources_follow_the_configured_namespace() -> Result<()> {
-        use crate::astrbot::SourceMessage;
         let store = Store::open(Path::new(":memory:"), "base".into())?;
         let messages = [
             SourceMessage {
@@ -2926,12 +2962,11 @@ mod tests {
 
     #[test]
     fn search_settings_change_the_ranking_and_evidence_page_size() -> Result<()> {
-        use crate::{astrbot::SourceMessage, settings::Settings};
         let mut settings = Settings::default();
         settings.search.weight_importance = 1.0;
         settings.search.weight_relevance = 0.0;
         settings.search.weight_freshness = 0.0;
-        settings.astrbot.evidence_page_size = 1;
+        settings.conversation.evidence_page_size = 1;
         let store = Store::open_with(Path::new(":memory:"), "test".into(), settings)?;
         store.write("低优先级 猫", "fact", 0.1)?;
         let high = store.write("高优先级 猫", "fact", 0.9)?;
@@ -3319,7 +3354,7 @@ mod tests {
         writer.write("茶🍵", "fact", 0.5)?;
         writer.write("tea", "message", 0.5)?;
         writer.remember(
-            "\0astrbot:[\"test\",\"a\",\"c\",\"p\",null]",
+            "\0engram:[\"test\",\"a\",\"c\",\"p\",null]",
             "b",
             "note",
             &[],
@@ -3430,7 +3465,7 @@ mod tests {
     }
 
     #[test]
-    fn historical_bot_recall_uses_local_search_and_respects_source_grants() -> Result<()> {
+    fn historical_bot_recall_uses_local_search_and_selected_sources() -> Result<()> {
         let mut store = Store::open_with(
             Path::new(":memory:"),
             "test".into(),
@@ -3439,7 +3474,7 @@ mod tests {
         store.set_providers(Some(Arc::new(FakeEmbedder)), None);
         let mut ids = Vec::new();
         for (source, text) in [
-            ("AstrBot-current", "单车 需要 定期 打气"),
+            ("Archive-current", "单车 需要 定期 打气"),
             ("新导入[*]", "单车 的 轮胎 需要 打气"),
             ("新导入*", "单车 很久 没有 打气"),
         ] {
@@ -3452,7 +3487,7 @@ mod tests {
         }
         assert_eq!(
             store.history_sources()?,
-            ["AstrBot-current", "新导入*", "新导入[*]"]
+            ["Archive-current", "新导入*", "新导入[*]"]
         );
         let recall = |history_sources: &[String]| {
             store.search_in_scope(
@@ -3469,11 +3504,11 @@ mod tests {
             )
         };
         assert!(recall(&[])?.hits.is_empty());
-        let only_current = recall(&["AstrBot-current".into()])?;
+        let only_current = recall(&["Archive-current".into()])?;
         assert!(!only_current.vector_used);
         assert!(!only_current.reranked);
         assert_eq!(result_ids(&only_current), [ids[0]]);
-        let both = recall(&["AstrBot-current".into(), "新导入[*]".into()])?;
+        let both = recall(&["Archive-current".into(), "新导入[*]".into()])?;
         assert_eq!(
             result_ids(&both).into_iter().collect::<HashSet<_>>(),
             HashSet::from([ids[0], ids[1]])

@@ -135,13 +135,13 @@ impl Store {
         let mut statement = self.db.prepare_cached(&format!(
             "WITH coverage AS (
                  SELECT batch.memory_id, source.seq, count(*) AS matches
-                 FROM json_each(?1) term CROSS JOIN astrbot_source_fts
-                 CROSS JOIN astrbot_sources source ON source.seq = astrbot_source_fts.rowid
-                  CROSS JOIN astrbot_batches batch USING (namespace,batch_id)
+                 FROM json_each(?1) term CROSS JOIN memory_source_fts
+                 CROSS JOIN memory_sources source ON source.seq = memory_source_fts.rowid
+                  CROSS JOIN memory_batches batch USING (namespace,batch_id)
                   JOIN memories ON memories.id = batch.memory_id AND memories.namespace = batch.namespace
-                 WHERE astrbot_source_fts MATCH ('\"' || term.key || '\"' || ?5) AND source.namespace = ?2
+                 WHERE memory_source_fts MATCH ('\"' || term.key || '\"' || ?5) AND source.namespace = ?2
                     AND (?7 IS NULL OR memories.mem_type = ?7)
-                    AND {active} AND (NOT term.value OR instr(' ' || astrbot_source_fts.terms || ' ', ' ' || term.key || ' ') > 0)
+                    AND {active} AND (NOT term.value OR instr(' ' || memory_source_fts.terms || ' ', ' ' || term.key || ' ') > 0)
                  GROUP BY source.seq, batch.memory_id
                  HAVING sum(term.value) = ?4
              ), best AS (
@@ -152,7 +152,7 @@ impl Store {
              SELECT best.memory_id, source.seq, source.batch_id, source.message_id,
                     source.role, source.content, source.occurred_at, best.matches,
                     m.kind,m.mem_type,m.revision,length(m.content)
-             FROM best JOIN astrbot_sources source USING (seq)
+             FROM best JOIN memory_sources source USING (seq)
              JOIN memories m ON m.id=best.memory_id
              WHERE position = 1 ORDER BY matches DESC, seq DESC LIMIT ?3",
         ))?;
@@ -214,8 +214,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::astrbot::SourceMessage;
-    use crate::store::SearchOptions;
+    use crate::store::{SearchOptions, SourceMessage};
     use std::path::Path;
 
     #[test]

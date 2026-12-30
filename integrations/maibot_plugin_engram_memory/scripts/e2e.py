@@ -69,9 +69,6 @@ def write_config(root: Path, port: int, login: Dict[str, str]) -> Path:
         "db": str(root / "engram.sqlite3"),
         "namespace": "default",
         "transport": "http",
-        "settings": {"profiles": {"scene_rules": [
-            {"adapter": "maibot", "conversation": "group:g-2", "learn": True, "inject": True},
-        ]}},
         "http": {
             "bind": f"127.0.0.1:{port}",
             "allowed_hosts": [],
@@ -85,7 +82,7 @@ def write_config(root: Path, port: int, login: Dict[str, str]) -> Path:
     return path
 
 
-def authorize_profile(url: str, login: Dict[str, str]) -> None:
+def edit_profile(url: str, login: Dict[str, str]) -> None:
     import urllib.request
 
     admin = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor())
@@ -96,8 +93,7 @@ def authorize_profile(url: str, login: Dict[str, str]) -> None:
     with admin.open(url + "/api/people", timeout=5) as response:
         person, = json.load(response)["people"]
     target, = person["profile_targets"]
-    edit = dict(person_id=person["id"], target_id=target["id"], personality="偏爱短句",
-                tone="轻松调侃", mcp=False, clients=["mai"])
+    edit = dict(person_id=person["id"], target_id=target["id"], personality="偏爱短句", tone="轻松调侃")
     request = urllib.request.Request(url + "/api/people/profile", json.dumps(edit).encode(), headers, method="PUT")
     with admin.open(request, timeout=5) as response:
         assert json.load(response)["ok"]
@@ -182,6 +178,9 @@ async def run(binary: Path, *, keep: bool) -> None:
         config["connection"].update({"base_url": url, "token": TOKEN, "timeout_seconds": 5.0})
         config["write"].update({"window_messages": 2, "window_seconds": 60.0, "max_chars": 2000})
         config["recall"].update({"limit": 4, "query_messages": 3})
+        config["profiles"].update({"learn_private": True, "inject_private": True, "scene_rules": [
+            {"adapter": "maibot", "conversation": "group:g-2", "learn": True, "inject": True},
+        ]})
         plugin.set_plugin_config(config)
         context = CapturingContext(root / "plugin-data")
         context.paths.data_dir.mkdir(parents=True, exist_ok=True)
@@ -232,7 +231,7 @@ async def run(binary: Path, *, keep: bool) -> None:
 
         await plugin.collect_incoming(message=message("周日去画展", role_user="20000", session="private"))
         await plugin.collect_outgoing(message=message("好呀", role_user="10000", session="private"))
-        await asyncio.to_thread(authorize_profile, url, login)
+        await asyncio.to_thread(edit_profile, url, login)
         await plugin.collect_incoming(message=message("你好", role_user="20000", session="new-private"))
         result = await plugin.inject_recall(session_id="new-private", items=[])
         item, = result["modified_kwargs"]["items"]
@@ -258,18 +257,20 @@ async def run(binary: Path, *, keep: bool) -> None:
         assert group is not None, "已授权群的回复器未收到画像"
         item, = group["modified_kwargs"]["items"]
         assert "轻松调侃" in item["parts"][0]["text"] and "画展" not in str(group)
-        checks.append("群场景按回复目标注入画像，未授权用户及过期目标跳过")
+        checks.append("群场景按回复目标注入画像，无画像用户及过期目标跳过")
 
         with closing(sqlite3.connect((root / "engram.sqlite3").as_uri() + "?mode=ro", uri=True)) as db:
             rows = db.execute(
-                "SELECT s.message_id,p.provider,p.account,p.scene,s.actor_node_id "
-                "FROM profile_authors p JOIN astrbot_sources s USING(seq) ORDER BY p.seq"
+                "SELECT s.message_id,p.provider,p.account,p.scene,s.actor_node_id,b.profile_sample "
+                "FROM profile_authors p JOIN memory_sources s USING(seq) "
+                "JOIN memory_batches b USING(namespace,batch_id) ORDER BY p.seq"
             ).fetchall()
-        assert rows == [
-            (other["message_id"], "qq", "30000", "group:g-2", None),
-            (target["message_id"], "qq", "20000", "group:g-2", None),
+        assert [row[1:] for row in rows[:2]] == [("qq", "20000", "group:g-1", None, 0)] * 2, rows
+        assert rows[2:] == [
+            (other["message_id"], "qq", "30000", "group:g-2", None, 1),
+            (target["message_id"], "qq", "20000", "group:g-2", None, 1),
         ], rows
-        checks.append("仅允许学习的群按原文记录各自作者，不关联整批人物")
+        checks.append("两个群均按原文记录作者，只有插件允许的群进入学习样本")
 
         await plugin.on_unload()
     finally:

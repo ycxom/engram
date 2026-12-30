@@ -1,4 +1,4 @@
-"""Exercise automatic profile creation, learning and live grants with a local model."""
+"""Exercise explicit sampling, automatic profile creation and retrieval with a local model."""
 import argparse
 import json
 import secrets
@@ -63,13 +63,13 @@ def check(binary):
             bind = f'127.0.0.1:{sock.getsockname()[1]}'
         login = dict(username='tester', password=secrets.token_urlsafe(30))
         admin = {'Origin': 'http://' + bind}
-        allowed, denied, mcp = (secrets.token_urlsafe(32) for _ in range(3))
+        primary, secondary, mcp = (secrets.token_urlsafe(32) for _ in range(3))
         http = dict(bind=bind, admin_login=login, mcp_token=mcp, adapter_tokens=[
-            dict(name='testbot', token=allowed), dict(name='otherbot', token=denied)])
+            dict(name='testbot', token=primary), dict(name='otherbot', token=secondary)])
         rerank = dict(enabled=False, model='profile-test', api_key=model.key,
                       base_url=f'http://127.0.0.1:{model.server_port}/v1')
-        profiles = dict(auto_create=False, model_enabled=True, interval_seconds=5,
-                        auto_clients=['testbot'], auto_mcp=True, inject_clients=True, inject_mcp=True)
+        profiles = dict(auto_create=False, model_enabled=True, learning_enabled=True,
+                        min_messages=3, interval_seconds=5, refresh_minutes=60)
         config = Path(folder) / 'test.json'
         config.write_text(json.dumps(dict(db='test.db', namespace='demo', transport='http',
                                           http=http, settings=dict(rerank=rerank, profiles=profiles))))
@@ -106,11 +106,11 @@ def check(binary):
             name = '甲' if account == 'existing' else '乙'
             return dict(scope=scope, actor=dict(provider='demo', account=account, display_name=name))
 
-        def remember(account, batch, texts):
+        def remember(account, batch, texts, **options):
             messages = [dict(id=f'{batch}-{i}', role='user', content=s) for i, s in enumerate(texts)]
             messages.append(dict(id=batch + '-reply', role='assistant', content='助手回复不能参与学习'))
             request('/engram/remember', dict(who(account), batch_id=batch, summary='个人发言 ' + batch,
-                                             messages=messages), token=allowed)
+                                             messages=messages, **options), token=primary)
 
         def current(account):
             person, = [p for p in request('/api/people')['people']
@@ -133,15 +133,26 @@ def check(binary):
             assert all(text in saved['prompt'] for text in DRAFTS[account]), saved
             return saved, target
 
-        def grants(account, target, client_prompt, mcp_prompt):
-            query = dict(who(account), query='unmatched')
-            for token, expected in [(allowed, client_prompt), (denied, None)]:
-                result = request('/engram/recall', query, token=token)
-                assert result.get('profile_prompt') == expected, result
+        def check_prompt(query, expected, token=primary):
+            for route in ['/engram/search', '/engram/recall']:
+                result = request(route, dict(query, query='unmatched'), token=token)
+                if expected is None:
+                    assert 'profile_prompt' not in result, (route, result)
+                else:
+                    assert result.get('profile_prompt') == expected, (route, result)
+
+        def check_profile(account, target, prompt):
+            identity = who(account)
+            check_prompt(identity, None)
+            check_prompt(dict(identity, include_profile=False), None)
+            check_prompt(dict(scope=identity['scope'], include_profile=True), None)
+            for token in (primary, secondary):
+                check_prompt(dict(identity, include_profile=True), prompt, token)
             # The REST search endpoint calls the MCP memory_search tool with the MCP token.
-            args = dict(query='unmatched', profile_id=target['target_id'])
-            result = request('/api/v1/memories/search', args, token=mcp)
-            assert result.get('profile_prompt') == mcp_prompt, result
+            path = '/api/v1/memories/search'
+            assert 'profile_prompt' not in request(path, dict(query='unmatched'), token=mcp)
+            result = request(path, dict(query='unmatched', profile_id=target['target_id']), token=mcp)
+            assert result.get('profile_prompt') == prompt, result
 
         def wait_ready():
             for _ in range(100):
@@ -153,11 +164,16 @@ def check(binary):
                     time.sleep(.05)
             raise TimeoutError('Engram did not become ready')
 
-        def scene_checks():
+        def group_checks():
             from concurrent.futures import ThreadPoolExecutor
 
             request('/login', login)
             path = '/api/people/profile/learning'
+            document = request('/api/config')
+            assert set(document['settings']['profiles']) == set(profiles)
+            assert 'accounts' not in document['settings']
+            document['settings']['profiles']['scene_rules'] = [dict(conversation='group:42', learn=True)]
+            request('/api/config', document, method='PUT', expected=400)
             room = dict(adapter='demo', bot='demo:bot', conversation='opaque-room',
                         persona='demo', sender='existing', sender_account='demo:existing')
             messages, authors = [], {}
@@ -172,85 +188,99 @@ def check(binary):
             messages.extend([dict(id='unknown', role='user', content='没有身份'),
                              dict(id='reply', role='assistant', content='助手的回答')])
             body = dict(scope=room, channel=True, batch_id='mixed', summary='群里讨论了回答方式',
-                        profile_group='42', profile_authors=authors, messages=messages)
+                        profile_group='42', profile_authors=authors, messages=messages, profile_sample=True)
             for invalid in [dict(profile_authors={'reply': authors['new0']}),
                             dict(profile_authors={'missing': authors['new0']}),
                             dict(profile_authors={'new0': dict(provider='demo', account='bot')}),
                             dict(profile_group=None), dict(actor=authors['new0']),
                             dict(scope=dict(room, conversation='group:777'))]:
-                request('/engram/remember', {**body, **invalid}, token=allowed, expected=400)
-            # Disabled group learning preserves ordinary memories and cannot be bypassed by retries.
-            before = dict(body, batch_id='before', messages=[dict(m, content='旧的未授权消息') for m in messages])
-            request('/engram/remember', before, token=allowed)
-            assert not request('/api/people')['people']
-            rules = [dict(conversation='group:42', learn=True, inject=True),
-                     dict(conversation='group:42', adapter='demo', inject=False),
-                     dict(conversation='group:43', adapter='demo', learn=True)]
-            configure(learn_private=False, scene_rules=rules)
-            request('/engram/remember', before, token=allowed)
-            assert not request('/api/people')['people']
-            # A bot account replaces the adapter in storage, but not in policy matching.
+                request('/engram/remember', {**body, **invalid}, token=primary, expected=400)
+            # Retrying a saved batch with a different flag cannot add evidence retroactively.
+            before = dict(body, batch_id='before', summary='普通群聊记录',
+                          messages=[dict(m, content='未采样的发言 ' + m['id']) for m in messages])
+            before.pop('profile_sample')
+            original = request('/engram/remember', before, token=primary)
+            # Attribution survives without sampling. Neither speaker has evidence for a draft.
+            for account in SAMPLES:
+                profile, target = current(account)
+                assert profile is None
+                request('/api/people/profile/draft', target, expected=400)
+            retry = request('/engram/remember', dict(before, profile_sample=True), token=primary)
+            assert original['created'] and not retry['created'] and retry['id'] == original['id']
+            assert request(path)['progress']['pending'] == 0
+            # The same person can contribute explicit samples in both individual and shared windows.
             request('/engram/remember', dict(scope=dict(room, conversation='group:43'),
-                    actor=who('existing')['actor'], batch_id='one', summary='单人群窗口',
-                    messages=[dict(id='one', role='user', content=SAMPLES['existing'][0])]), token=allowed)
-            remember('existing', 'private', ['禁用私聊采样'])
-            request('/engram/remember', body, token=allowed)
+                    actor=who('existing')['actor'], batch_id='one', summary='单人群窗口', profile_sample=True,
+                    messages=[dict(id='one', role='user', content=SAMPLES['existing'][0])]), token=primary)
+            remember('existing', 'private', ['只记忆，不采样'], profile_sample=False)
+            request('/engram/remember', body, token=primary)
             assert request(path)['progress']['pending'] == 2
-            for account in ('existing', 'new'):
+            for count in (1, 2):
                 request(path, method='POST', expected=202)
-                learned(account)
-            assert model.calls == ['existing', 'new']
-            assert request(path)['progress']['learned'] == 2
-            print('PASS mixed speaker attribution, group-only automatic profiles, disabled history and bot alias')
+                deadline = time.monotonic() + 8
+                while (status := request(path))['current']:
+                    assert not model.error and time.monotonic() < deadline, (model.error, status)
+                    time.sleep(.05)
+                assert status['progress']['learned'] == count, (status, model.error)
+            assert sorted(model.calls) == ['existing', 'new'], model.calls
+            first, target = learned('existing')
+            second, other = learned('new')
+            print('PASS explicit samples, immutable batch retries and mixed speaker attribution')
 
-            def check_room(account, expected, *, adapter='demo', token=allowed, speaker=None, group='42'):
-                scope = dict(room, adapter=adapter, sender=account, sender_account='demo:' + account)
-                query = dict(scope=scope, channel=True, profile_group=group, query='unmatched',
-                             profile_actor=who(speaker or account)['actor'])
-                for route in ['search', 'recall']:
-                    response = request('/engram/' + route, query, token=token)
-                    assert response.get('profile_prompt') == expected, (route, response)
+            def speaker(account):
+                scope = dict(room, sender=account, sender_account='demo:' + account)
+                return dict(scope=scope, channel=True, profile_group='42', profile_actor=who(account)['actor'])
 
-            first, target = current('existing')
-            second = current('new')[0]
-            check_room('existing', None)
-            check_room('existing', first['prompt'], adapter='second')
-            check_room('new', second['prompt'], adapter='second')
-            check_room('new', None, adapter='second', speaker='existing')
-            check_room('new', None, adapter='second', token=denied)
-            check_room('new', None, group='44')
-            grants('existing', target, first['prompt'], first['prompt'])
-            configure(inject_private=False, inject_group=True)
-            grants('existing', target, None, first['prompt'])
-            check_room('new', None)
-            check_room('new', second['prompt'], group='44')
-            configure(inject_clients=False)
-            check_room('new', None, group='44')
-            configure(inject_clients=True, inject_private=True, scene_rules=rules[:1])
-            grants('existing', target, None, None)
-            check_room('new', second['prompt'])
-            print('PASS global and per-adapter overrides, per-sender search and recall, token and MCP boundaries')
+            check_prompt(speaker('existing'), None)
+            check_prompt(dict(speaker('existing'), include_profile=True), first['prompt'])
+            query = dict(speaker('new'), include_profile=True)
+            check_prompt(query, second['prompt'])
+            check_prompt(query, second['prompt'], secondary)
+            check_prompt(dict(query, profile_actor=who('existing')['actor']), None)
+            check_prompt(dict(query, profile_actor=None), None)
+            check_prompt(dict(query, profile_group=None), None)
+            check_prompt(dict(query, scope=dict(query['scope'], bot='g:shared')), None)
+            check_profile('existing', target, first['prompt'])
+            print('PASS explicit per-sender profile retrieval on search, recall and MCP')
 
             model.release.clear()
             with ThreadPoolExecutor(max_workers=1) as pool:
-                draft = pool.submit(request, '/api/people/profile/draft', current('new')[1], expected=400)
+                draft = pool.submit(request, '/api/people/profile/draft', other, expected=400)
                 try:
                     deadline = time.monotonic() + 4
                     while len(model.calls) < 3:
                         assert not model.error and time.monotonic() < deadline, model.error
                         time.sleep(.025)
-                    configure(scene_rules=[])
+                    configure(model_enabled=False)
                 finally:
                     model.release.set()
                 draft.result()
-            check_room('new', None)
-            configure(learn_group=True)
-            check_room('new', second['prompt'])
-            request('/engram/forget_batch', dict(scope=room, channel=True, batch_id='mixed'), token=allowed)
-            check_room('new', None)
-            grants('existing', target, None, None)
+            check_prompt(query, second['prompt'])
+            request('/engram/forget_batch', dict(scope=room, channel=True, batch_id='mixed'), token=primary)
+            check_prompt(query, None)
+            check_profile('existing', target, None)
             assert request(path)['progress']['learned'] == 0
-            print('PASS in-flight draft revocation, live evidence checks and withdrawal of shared sources')
+            print('PASS draft invalidated by configuration change and profiles invalidated by source withdrawal')
+
+        def binding_checks():
+            scope = dict(adapter='demo', conversation='private:bound', persona='demo', sender='bound')
+            document = request('/api/config')
+            document['settings']['social']['bindings'] = [dict(scope, id='bound', label='丙', client='testbot')]
+            request('/api/config', document, method='PUT')
+            person, = [p for p in request('/api/people')['people'] if 'bound' in p['bindings']]
+            target, = person['profile_targets']
+            edit = dict(person_id=person['id'], target_id=target['id'], personality='精确绑定画像',
+                        tone='', learning=False)
+            request('/api/people/profile', edit, method='PUT')
+            result = request('/api/v1/memories/search', dict(query='unmatched', profile_id=target['id']), token=mcp)
+            assert '精确绑定画像' in result['profile_prompt'], result
+            check_prompt(dict(scope=scope), None)
+            check_prompt(dict(scope=scope, include_profile=True), result['profile_prompt'])
+            check_prompt(dict(scope=scope, include_profile=True), None, secondary)
+            for field in ('sender', 'conversation', 'persona', 'adapter'):
+                other = {**scope, field: 'other'}
+                check_prompt(dict(scope=other, include_profile=True), None)
+            print('PASS explicit profile lookup by exact binding without an actor')
 
         def dashboard_checks():
             path = '/api/people/profile/learning'
@@ -278,7 +308,7 @@ def check(binary):
             run()
             idle = wait_for('idle')
             assert idle['last']['manual'] and idle['next_at'] > idle['server_time'] + 3500
-            remember('existing', 'first', SAMPLES['existing'])
+            remember('existing', 'first', SAMPLES['existing'], profile_sample=True)
             assert request(path)['progress']['pending'] == 1
             model.release.clear()
             run()
@@ -287,7 +317,7 @@ def check(binary):
             assert active['progress']['running'] == active['progress']['total'] == 1
             request(path, method='POST', expected=409)
             request('/api/people/profile/draft', current('existing')[1], expected=429)
-            remember('new', 'second', SAMPLES['new'])
+            remember('new', 'second', SAMPLES['new'], profile_sample=True)
             summary = request('/api/dashboard?offset_minutes=480')
             assert summary['stats']['memories'] == summary['stats']['batches'] == 2
             assert summary['base_memories'] == 0 and len(summary['trend']) == 14
@@ -317,37 +347,32 @@ def check(binary):
         try:
             wait_ready()
             request('/login', login)
-            remember('existing', 'before', SAMPLES['existing'])
+            remember('existing', 'ordinary', ['普通记忆一', '普通记忆二', '普通记忆三'])
+            request('/api/people/profile/draft', current('existing')[1], expected=400)
+            remember('existing', 'before', SAMPLES['existing'], profile_sample=True)
+            assert request('/api/people/profile/learning')['progress']['pending'] == 0
             assert current('existing')[0] is None
             configure(auto_create=True)
             saved, target = learned('existing')
             prompt = saved['prompt']
-            grants('existing', target, prompt, prompt)
-            configure(inject_mcp=False)
-            grants('existing', target, prompt, None)
-            configure(inject_mcp=True, inject_clients=False)
-            grants('existing', target, None, prompt)
-            configure(inject_clients=True)
-            grants('existing', target, prompt, prompt)
+            check_profile('existing', target, prompt)
             configure(auto_create=False)
-            grants('existing', target, None, None)
-            configure(auto_create=True, learning_enabled=False, auto_clients=[], auto_mcp=False)
-            grants('existing', target, None, None)
-            configure(auto_clients=['testbot'], auto_mcp=True)
-            grants('existing', target, prompt, prompt)
-            configure(learning_enabled=True)
-            print('PASS existing actor, isolated model input, grants and live injection switches')
+            check_profile('existing', target, prompt)
+            configure(learning_enabled=False)
+            check_profile('existing', target, prompt)
+            configure(auto_create=True, learning_enabled=True)
+            print('PASS isolated model input and saved profiles remain readable while scheduling is off')
 
             revision = current('existing')[0]['revision']
             request('/api/people/profile', dict(target, revision=revision), method='DELETE')
             assert current('existing')[0] is None
-            remember('existing', 'after', ['请用短句', '我想看重点', '省略背景即可'])
+            remember('existing', 'after', ['请用短句', '我想看重点', '省略背景即可'], profile_sample=True)
             # A successful second draft proves the worker ran again after deletion.
-            remember('new', 'later', SAMPLES['new'])
+            remember('new', 'later', SAMPLES['new'], profile_sample=True)
             new, other = learned('new')
-            grants('new', other, new['prompt'], new['prompt'])
+            check_profile('new', other, new['prompt'])
             assert current('existing')[0] is None
-            grants('existing', target, None, None)
+            check_profile('existing', target, None)
             assert not model.error and model.calls == ['existing', 'new'], (model.error, model.calls)
             print('PASS new actor learns while the deleted profile stays absent after new messages')
 
@@ -360,10 +385,11 @@ def check(binary):
                                               http=http, settings=dict(rerank=rerank, profiles=profiles))))
             process = subprocess.Popen([binary, '--config', config], cwd=folder)
             wait_ready()
-            remember('new', 'headless', SAMPLES['new'])
+            remember('new', 'headless', SAMPLES['new'], profile_sample=True)
             deadline = time.monotonic() + 20
             while True:
-                reply = request('/engram/search', dict(who('new'), query='unmatched'), token=allowed)
+                reply = request('/engram/search', dict(who('new'), query='unmatched', include_profile=True),
+                                token=primary)
                 if reply.get('profile_prompt') == new['prompt']:
                     break
                 assert not model.error and time.monotonic() < deadline, (model.error, model.calls)
@@ -388,11 +414,12 @@ def check(binary):
             admin.pop('Cookie')
             model.calls.clear()
             model.fail = False
-            config.write_text(json.dumps(dict(db='scenes.db', namespace='demo', transport='http',
+            config.write_text(json.dumps(dict(db='groups.db', namespace='demo', transport='http',
                                               http=http, settings=dict(rerank=rerank, profiles=profiles))))
             process = subprocess.Popen([binary, '--config', config], cwd=folder)
             wait_ready()
-            scene_checks()
+            group_checks()
+            binding_checks()
         finally:
             model.release.set()
             process.terminate()

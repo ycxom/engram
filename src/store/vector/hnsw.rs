@@ -1,4 +1,4 @@
-//! 确定性 HNSW。图只持有向量序号，向量、权限和最终精排由调用者负责。
+//! 确定性 HNSW。图只持有向量序号，向量、来源选择和最终精排由调用者负责。
 
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashSet};

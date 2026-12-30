@@ -1,4 +1,4 @@
-//! A directory link is not a read grant. Only an exact endpoint can receive its own guidance.
+//! Profiles and their evidence stay attached to the exact endpoint across directory merges.
 use super::{Account, Directory, Person, PersonConflict, Store, account_id, binding_id};
 use anyhow::{Result, ensure};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
@@ -38,16 +38,19 @@ pub(crate) struct Edit {
     pub revision: Option<String>,
     pub personality: String,
     pub tone: String,
-    pub clients: Vec<String>,
-    pub mcp: bool,
     #[serde(default)]
     pub learning: bool,
 }
 
 impl Edit {
     pub(crate) fn valid(&self) -> bool {
-        valid_text(&self.personality, &self.tone)
-            || (self.learning && self.personality.is_empty() && self.tone.is_empty())
+        let id = &self.target.target_id;
+        let stable = id.starts_with("a_") || id.starts_with("b_");
+        if self.personality.is_empty() && self.tone.is_empty() {
+            // A learned-only profile can be paused without inventing a manual field.
+            return stable && (self.learning || self.revision.is_some());
+        }
+        (!self.learning || stable) && valid_text(&self.personality, &self.tone)
     }
 }
 
@@ -62,7 +65,7 @@ pub(crate) fn valid_text(personality: &str, tone: &str) -> bool {
 }
 
 fn prompt(personality: &str, tone: &str, learned: &LearningView<'_>) -> String {
-    // Keep the two roles explicit. Never include account IDs, authorization, or raw evidence.
+    // Keep the two roles explicit. Never include account IDs or raw evidence.
     let clean = |s: &str| {
         s.split_whitespace()
             .collect::<Vec<_>>()
@@ -119,27 +122,14 @@ impl Store {
             .find(|b| binding_id(self.namespace(), b) == id)
     }
 
-    fn allowed_clients<'a>(&self, id: &str, clients: &'a [String]) -> &'a [String] {
-        if id.starts_with("a_") {
-            return clients;
-        }
-        if id.starts_with("b_")
-            && let Some(binding) = self.profile_binding(id)
-            && let Some(i) = clients.iter().position(|c| *c == binding.client)
-        {
-            return &clients[i..=i];
-        }
-        &[]
-    }
-
-    pub(super) fn populate_profiles(&self, dir: &mut Directory, clients: &[String]) -> Result<()> {
+    pub(super) fn populate_profiles(&self, dir: &mut Directory) -> Result<()> {
         let exclusions = self
             .db
             .prepare_cached("SELECT target_id FROM person_profile_exclusions WHERE base=?1")?
             .query_map([self.namespace()], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
         let mut stmt = self.db.prepare(&format!(
-            "SELECT p.target_id,p.label,p.revision,p.personality,p.tone,p.clients,p.mcp,p.automatic,{LEARNING_COLUMNS}
+            "SELECT p.target_id,p.label,p.revision,p.personality,p.tone,p.automatic,{LEARNING_COLUMNS}
              FROM person_profiles p LEFT JOIN person_profile_learning l USING(base,target_id)
              WHERE p.base=?1 ORDER BY p.target_id"
         ))?;
@@ -151,20 +141,8 @@ impl Store {
             let tone = row.get_ref(4)?.as_str()?;
             let learned = self.visible_learning(&id, row)?;
             let automatic = row.get::<_, bool>("automatic")?;
-            let policy = &self.settings.profiles;
-            let (grants, mcp) = if automatic {
-                (
-                    self.allowed_clients(&id, &policy.auto_clients).to_vec(),
-                    policy.auto_mcp,
-                )
-            } else {
-                (
-                    serde_json::from_str::<Vec<String>>(row.get_ref(5)?.as_str()?)?,
-                    row.get::<_, bool>(6)?,
-                )
-            };
             saved.insert(id.clone(), json!({"revision":row.get_ref(2)?.as_str()?,"personality":personality,"tone":tone,
-                "automatic":automatic,"clients":grants,"mcp":mcp,
+                "automatic":automatic,
                 "learning":learned.enabled, "learned_personality":learned.personality, "learned_tone":learned.tone,
                 "learned_at":learned.at, "learned_count":learned.count, "learning_status":learned.status,
                 "prompt":prompt(personality,tone,&learned)}));
@@ -187,7 +165,7 @@ impl Store {
         ids.sort_unstable();
         for id in ids {
             let p = dir.people.get_mut(&dir.roots[id]).unwrap();
-            p.profile_targets.push(json!({"id":id,"label":dir.labels[id],"profile":saved.remove(id),"clients":self.allowed_clients(id,clients),"excluded":exclusions.contains(id)}));
+            p.profile_targets.push(json!({"id":id,"label":dir.labels[id],"profile":saved.remove(id),"excluded":exclusions.contains(id)}));
         }
         Ok(())
     }
@@ -220,49 +198,36 @@ impl Store {
             .ok_or_else(|| PersonConflict.into())
     }
 
-    pub(crate) fn save_profile(&self, edit: Edit, clients: &[String]) -> Result<bool> {
+    pub(crate) fn save_profile(&self, edit: Edit) -> Result<bool> {
         let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         let (label, account) = self.profile_target(&edit.target)?;
         let id = &edit.target.target_id;
-        let allowed = self.allowed_clients(id, clients);
-        ensure!(
-            edit.valid()
-                && edit.clients.iter().all(|c| allowed.contains(c))
-                && (!edit.learning || id.starts_with("a_") || id.starts_with("b_")),
-            PersonConflict
-        );
-        let grants = serde_json::to_string(&edit.clients)?;
-        let reset = !edit.learning || tx.prepare_cached(
-            "SELECT 1 FROM person_profiles WHERE base=?1 AND target_id=?2 AND (automatic OR clients<>?3 OR mcp<>?4)"
-        )?.exists(params![self.namespace(), id, grants, edit.mcp])?;
+        ensure!(edit.valid(), PersonConflict);
         let values = params![
             self.namespace(),
             id,
             label,
             edit.personality.trim(),
             edit.tone.trim(),
-            grants,
-            edit.mcp,
             edit.revision
         ];
         let changed = tx.execute(if edit.revision.is_some() {
-            "UPDATE person_profiles SET label=?3,personality=?4,tone=?5,clients=?6,mcp=?7,automatic=0,revision=lower(hex(randomblob(16))) WHERE base=?1 AND target_id=?2 AND revision=?8"
+            "UPDATE person_profiles SET label=?3,personality=?4,tone=?5,automatic=0,revision=lower(hex(randomblob(16))) WHERE base=?1 AND target_id=?2 AND revision=?6"
         } else {
-            "INSERT INTO person_profiles(base,target_id,label,personality,tone,clients,mcp) SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE ?8 IS NULL ON CONFLICT(base,target_id) DO NOTHING"
+            "INSERT INTO person_profiles(base,target_id,label,personality,tone) SELECT ?1,?2,?3,?4,?5 WHERE ?6 IS NULL ON CONFLICT(base,target_id) DO NOTHING"
         },values)?;
         if changed == 1 {
             tx.execute(
                 "DELETE FROM person_profile_exclusions WHERE base=?1 AND target_id=?2",
                 params![self.namespace(), id],
             )?;
-            if reset {
-                tx.execute(
-                    "DELETE FROM person_profile_learning WHERE base=?1 AND target_id=?2",
-                    params![self.namespace(), id],
-                )?;
-            }
             if edit.learning {
                 self.configure_learning(id, account)?;
+            } else {
+                tx.execute(
+                    "UPDATE person_profile_learning SET enabled=0,lease=NULL,next_at=0,failures=0 WHERE base=?1 AND target_id=?2",
+                    params![self.namespace(), id],
+                )?;
             }
         }
         tx.commit()?;
@@ -304,28 +269,14 @@ impl Store {
         Ok(changed == 1)
     }
 
-    fn authorized_profile(&self, id: &str, client: Option<&str>) -> Result<Option<String>> {
-        let policy = &self.settings.profiles;
-        if (client.is_some() && !policy.inject_clients) || (client.is_none() && !policy.inject_mcp)
-        {
-            return Ok(None);
-        }
-        let automatic_grant = policy.auto_create
-            && match client {
-                Some(name) => self
-                    .allowed_clients(id, &policy.auto_clients)
-                    .iter()
-                    .any(|s| s == name),
-                None => policy.auto_mcp,
-            };
-        // Keep the read cursor open so authorization and evidence see the same snapshot.
+    pub(crate) fn profile_prompt(&self, id: &str) -> Result<Option<String>> {
+        // Keep the read cursor open so the profile and evidence see the same snapshot.
         let mut stmt = self.db.prepare_cached(&format!(
             "SELECT p.personality,p.tone,p.automatic,{LEARNING_COLUMNS} FROM person_profiles p
              LEFT JOIN person_profile_learning l USING(base,target_id)
-             WHERE p.base=?1 AND p.target_id=?2 AND CASE WHEN p.automatic THEN ?4 WHEN ?3 IS NULL THEN p.mcp
-             ELSE EXISTS(SELECT 1 FROM json_each(p.clients) WHERE value=?3) END"
+             WHERE p.base=?1 AND p.target_id=?2"
         ))?;
-        let mut rows = stmt.query(params![self.namespace(), id, client, automatic_grant])?;
+        let mut rows = stmt.query(params![self.namespace(), id])?;
         let Some(row) = rows.next()? else {
             return Ok(None);
         };
@@ -338,18 +289,13 @@ impl Store {
         Ok((!text.is_empty()).then_some(text))
     }
 
-    pub(crate) fn mcp_profile_prompt(&self, id: &str) -> Result<Option<String>> {
-        self.authorized_profile(id, None)
-    }
-
     pub(crate) fn actor_profile(
         &self,
-        client: &str,
         actor: &crate::store::actors::Actor,
         namespace: &str,
     ) -> Result<Option<String>> {
         let id = account_id(self.namespace(), &actor.provider, &actor.account);
-        let value = self.authorized_profile(&id, Some(client))?;
+        let value = self.profile_prompt(&id)?;
         if value.is_some()
             && self
                 .db
@@ -364,7 +310,7 @@ impl Store {
     }
 
     pub(crate) fn binding_profile(&self, b: &crate::social::Binding) -> Result<Option<String>> {
-        self.authorized_profile(&binding_id(self.namespace(), b), Some(&b.client))
+        self.profile_prompt(&binding_id(self.namespace(), b))
     }
 
     /// Read original user messages from this endpoint only, never mentions or linked accounts.
@@ -380,10 +326,10 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{MemType, SourceMessage, Validity, actors::Actor};
+    use crate::store::{MemType, ProfileArchive, SourceMessage, Validity, actors::Actor};
 
     #[test]
-    fn drafts_and_grants_stay_on_the_original_endpoint() -> Result<()> {
+    fn drafts_and_prompts_stay_on_the_original_endpoint() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("test.db");
         let s = Store::open(&path, "main".into())?;
@@ -399,9 +345,9 @@ mod tests {
             alias: String::new(),
         };
         for (account, role) in [("x", "user"), ("x", "assistant"), ("y", "user")] {
-            let ns = format!("\0astrbot:[\"main\",\"bot\",\"dm\",\"persona\",\"{account}\"]");
+            let ns = format!("\0engram:[\"main\",\"bot\",\"dm\",\"persona\",\"{account}\"]");
             let text = format!("{account}-{role}");
-            s.remember_with_context(
+            s.archive_batch(
                 &ns,
                 role,
                 &text,
@@ -415,6 +361,11 @@ mod tests {
                 Validity::default(),
                 MemType::Factual,
                 Some(&actor(account)),
+                None,
+                ProfileArchive {
+                    sample: true,
+                    ..Default::default()
+                },
             )?;
         }
         assert_eq!(s.profile_samples(target())?, ["x-user"]);
@@ -432,8 +383,8 @@ mod tests {
             role: "user".into(),
             content: "LINE 14".into(),
         });
-        s.remember_with_context(
-            "\0astrbot:[\"main\",\"bot\",\"dm\",\"persona\",\"x\"]",
+        s.archive_batch(
+            "\0engram:[\"main\",\"bot\",\"dm\",\"persona\",\"x\"]",
             "burst",
             "连发消息",
             &burst,
@@ -441,6 +392,11 @@ mod tests {
             Validity::default(),
             MemType::Factual,
             Some(&actor("x")),
+            None,
+            ProfileArchive {
+                sample: true,
+                ..Default::default()
+            },
         )?;
         let samples = s.profile_samples(target())?;
         assert_eq!(samples.len(), 12);
@@ -451,27 +407,36 @@ mod tests {
             revision: None,
             personality: "安静".into(),
             tone: "轻声".into(),
-            clients: vec!["bot".into()],
-            mcp: true,
             learning: false,
         };
-        let clients = ["bot".into()];
-        assert!(s.save_profile(edit(), &clients)?);
-        assert!(!s.save_profile(edit(), &clients)?);
-        assert!(s.actor_profile("other", &actor("x"), "unused")?.is_none());
-        assert!(s.actor_profile("bot", &actor("y"), "unused")?.is_none());
+        assert!(s.save_profile(edit())?);
+        assert!(!s.save_profile(edit())?);
+        assert!(s.actor_profile(&actor("x"), "unused")?.is_some());
+        assert!(s.actor_profile(&actor("y"), "unused")?.is_none());
+        assert!(
+            s.actor_profile(
+                &actor("x"),
+                "\0engram:[\"main\",\"bot\",\"dm\",\"persona\",\"y\"]"
+            )?
+            .is_none()
+        );
         let other = Store::open(&path, "other".into())?;
-        assert!(other.mcp_profile_prompt(&target_id)?.is_none());
+        assert!(other.profile_prompt(&target_id)?.is_none());
         drop(s);
         let s = Store::open(&path, "main".into())?;
-        assert!(s.mcp_profile_prompt(&target_id)?.unwrap().contains("轻声"));
+        assert!(s.profile_prompt(&target_id)?.unwrap().contains("轻声"));
         s.db.execute("DELETE FROM memories", [])?;
-        let list = s.people_list()?;
+        let list = s.people_with_profiles()?;
+        assert!(list.get("profile_clients").is_none());
+        let endpoint = &list["people"][0]["profile_targets"][0];
+        assert!(endpoint.get("clients").is_none());
+        assert!(endpoint["profile"].get("clients").is_none());
+        assert!(endpoint["profile"].get("mcp").is_none());
         let revision = list["people"][0]["profile_targets"][0]["profile"]["revision"]
             .as_str()
             .unwrap();
         assert!(s.delete_profile(target(), revision)?);
-        assert!(s.mcp_profile_prompt(&target_id)?.is_none());
+        assert!(s.profile_prompt(&target_id)?.is_none());
         Ok(())
     }
 }

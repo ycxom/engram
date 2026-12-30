@@ -12,7 +12,7 @@
   try {
     var t = localStorage.getItem('engram.theme');
     if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
-  } catch (e) {}
+  } catch {}
 })();
 </script>
 <style>
@@ -1396,57 +1396,23 @@
     box-shadow: 0 0 0 3px var(--accent-ring);
   }
 
-  /* ---- 账号共享组 ---- */
-  .acct-groups { display: flex; flex-direction: column; gap: 10px; }
-  .acct-group {
+  /* ---- 接入令牌 ---- */
+  #adapter-tokens { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .adapter-token {
     border: 1px solid var(--border);
     border-radius: 9px;
     padding: 12px;
-    display: flex;
-    flex-direction: column;
+    display: grid;
+    grid-template-columns: minmax(130px, 1fr) minmax(180px, 2fr) auto;
+    align-items: end;
     gap: 10px;
     background: var(--surface-2);
   }
-  .acct-group-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-  .acct-group-head .cfg-input { flex: 1 1 160px; }
-  .acct-share {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 12.5px;
-    color: var(--muted);
-    white-space: nowrap;
-  }
-  .acct-members { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-  .acct-empty { font-size: 12.5px; color: var(--muted); margin: 0; }
-  .acct-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 6px 4px 9px;
-    border-radius: 999px;
-    background: var(--accent-soft);
-    border: 1px solid var(--accent-border);
-    color: var(--accent);
-    font: 12px/1 var(--font-mono);
-  }
-  .acct-chip button {
-    border: none;
-    background: transparent;
-    color: inherit;
-    cursor: pointer;
-    font-size: 13px;
-    line-height: 1;
-    padding: 0 2px;
-    border-radius: 999px;
-  }
-  .acct-chip button:hover { background: var(--accent-border); }
-  .acct-add { display: flex; gap: 8px; }
-  .acct-add .cfg-input { flex: 1; }
-  .acct-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .acct-hint { font-size: 12.5px; color: var(--muted); margin: 0; line-height: 1.55; }
+  .adapter-token label { display: grid; gap: 5px; font-size: 13px; font-weight: 560; }
+  .adapter-token .btn { min-height: 38px; }
+  @media(max-width:960px) { .adapter-token { grid-template-columns:minmax(0,1fr); } }
 
-  /* ---- 社交共享 ---- */
+  /* ---- 人物画像与记忆反思 ---- */
   #people { display:grid; grid-template-columns:minmax(238px,29%) minmax(0,1fr); gap:16px; align-items:start; overflow-wrap:anywhere; }
   #people .people-directory { position:sticky; top:16px; padding:12px; min-width:0; gap:8px; }
   #people .search-box { min-width:0; flex:none; }
@@ -1485,10 +1451,9 @@
   #profile-card dd, .profile-text { white-space:pre-wrap; }
   .profile-text { margin:6px 0 0; background:var(--surface-2); border-radius:var(--radius-sm); padding:12px; font:inherit; }
   #profile-id { user-select:all; font:12px/1.6 var(--font-mono); }
-  #profile-access { margin:0; padding:0; min-width:0; border:0; }
   #profile-learning-option { border-top:1px solid var(--border); padding-top:4px; }
   #profile-learning-status { display:grid; gap:8px; background:var(--surface-2); border-radius:var(--radius-sm); padding:12px; }
-  #profile-learning-status .social-row { font-size:13px; }
+  #profile-learning-status .inline-row { font-size:13px; }
   #profile-dialog .char-count { font-size:12px; color:var(--ink-2); }
   #profile-dialog .char-count.over { color:var(--danger); }
   #profile-dialog .modal-body > * { flex:none; }
@@ -1535,62 +1500,31 @@
     #person-profile [data-role] { padding-inline:0; gap:6px; }
   }
   @media(pointer:coarse) { #view-people button, #people .cfg-input, #people-search, #profile-card summary { min-height:44px; } }
-  .social, .social-dialog, #confirm-message { overflow-wrap:anywhere; }
-  .social-note { margin:0; color:var(--ink-2); line-height:1.65; font-size:13px; }
-  .social-note:empty { display:none; }
-  .social-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
-  .social-entry { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; padding:12px 0; }
-  .social-entry + .social-entry { border-top:1px solid var(--border); }
-  .social-entry:last-child { padding-bottom:0; }
-  .social-identity { flex:1 1 308px; min-width:0; display:grid; gap:4px; }
-  .social-entry .social-note { font-size:12.5px; }
-  .social .tag { font-size:12px; }
-  .social-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
-  .social-preview { display:grid; grid-template-columns:minmax(0,1.1fr) minmax(130px,.6fr) minmax(0,1.4fr) auto; align-items:end; gap:10px; margin-top:6px; }
-  .social-preview .btn { height:38px; }
-  #social-result { margin:6px 0 0; padding:14px; background:var(--surface-2); border-radius:var(--radius-sm); font:inherit; max-height:24rem; overflow:auto; white-space:pre-wrap; }
-  #social-result:empty { display:none; }
-  .social-dialog .cfg-input { height:38px; font-size:14px; }
-  .social-dialog textarea.cfg-input { height:auto; resize:vertical; padding-block:8px; }
-  .social-dialog form { display:flex; flex-direction:column; max-height:calc(100dvh - 44px); }
-  .social-dialog .modal-body { gap:12px; overflow:auto; overscroll-behavior:contain; }
-  .social-dialog .modal-head, .social-dialog .modal-foot { flex:none; }
-  .social-dialog .modal-foot { flex-wrap:wrap; }
-  .social-dialog .modal-foot .social-note { margin-right:auto; }
-  .social-dialog .cfg-input:disabled, .social-dialog .cfg-input[readonly] { background:var(--surface-2); color:var(--ink-2); }
-  .social-dialog [aria-invalid=true] { border-color:var(--danger); }
-  .social-dialog .social-row select { flex:1 1 0; }
-  .social-dialog summary { cursor:pointer; font-weight:600; padding:6px 0; }
-  .social-dialog details { border-top:1px solid var(--border); padding-top:6px; }
-  .social-ref { display:grid; grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) auto; gap:8px; align-items:end; margin:8px 0; }
-  .social-ref button { height:38px; }
-  .social-check { display:flex; gap:10px; align-items:center; min-height:40px; cursor:pointer; }
-  .social-check input { flex:none; width:17px; height:17px; margin:0; accent-color:var(--accent); cursor:inherit; }
-  .social-check:has(:disabled) { cursor:default; color:var(--ink-2); }
-  .social-check .social-note { display:block; }
-  #social-permissions { margin:0; min-width:0; padding:0; border:none; }
-  #social-permissions .social-check { padding:8px 0; border-bottom:1px solid var(--border); }
-  #social-permissions .social-check:last-child { padding-bottom:0; border:0; }
-  @media(max-width:1024px) {
-    .social-preview { grid-template-columns:minmax(0,1fr) minmax(140px,.5fr); }
-  }
+  .detail-dialog, #confirm-message { overflow-wrap:anywhere; }
+  .form-note { margin:0; color:var(--ink-2); line-height:1.65; font-size:13px; }
+  .form-note:empty { display:none; }
+  .inline-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .detail-dialog .cfg-input { height:38px; font-size:14px; }
+  .detail-dialog textarea.cfg-input { height:auto; resize:vertical; padding-block:8px; }
+  .detail-dialog form { display:flex; flex-direction:column; max-height:calc(100dvh - 44px); }
+  .detail-dialog .modal-body { gap:12px; overflow:auto; overscroll-behavior:contain; }
+  .detail-dialog .modal-head, .detail-dialog .modal-foot { flex:none; }
+  .detail-dialog .modal-foot { flex-wrap:wrap; }
+  .detail-dialog [aria-invalid=true] { border-color:var(--danger); }
+  .profile-check { display:flex; gap:10px; align-items:center; min-height:40px; cursor:pointer; }
+  .profile-check input { flex:none; width:17px; height:17px; margin:0; accent-color:var(--accent); cursor:inherit; }
   @media(max-width:620px) {
-    .social-preview, .social-grid { grid-template-columns:minmax(0,1fr); }
-    .social-dialog .modal-head, .social-dialog .modal-body, .social-dialog .modal-foot { padding:14px; }
-    .social-dialog .modal-foot .social-note { width:100%; }
-    .social-entry .btn { padding:0 9px; }
+    .detail-dialog .modal-head, .detail-dialog .modal-body, .detail-dialog .modal-foot { padding:14px; }
   }
   @media(pointer:coarse), (max-width:860px) {
-    .social-dialog .cfg-input, .social .btn, .social-dialog .btn, .social-check, .social-dialog summary,
-    #view-config .social .cfg-input { min-height:44px; }
-    .social-dialog .cfg-input { font-size:16px; }
+    .detail-dialog .cfg-input, .detail-dialog .btn, .profile-check, .detail-dialog summary { min-height:44px; }
+    .detail-dialog .cfg-input { font-size:16px; }
   }
   @media(max-height:500px) {
-    .social-dialog .modal-head, .social-dialog .modal-foot { padding:8px 14px; }
-    .social-dialog .modal-foot .social-note { display:none; }
+    .detail-dialog .modal-head, .detail-dialog .modal-foot { padding:8px 14px; }
   }
   @media(prefers-reduced-motion:reduce) {
-    .social .btn, .social-dialog .btn { transition:none; }
+    .detail-dialog .btn { transition:none; }
   }
 
   .weight-viz {
@@ -1856,7 +1790,7 @@
   .kpi-grid { grid-template-columns:1fr 1.8fr 1.18fr 1fr; gap:10px; }
   .kpi-card { padding:13px 16px; justify-content:center; }
   .mem-card-head, .sub-item-head, .search-banner { flex-wrap:wrap; }
-  .mem-card, .mem-card > *, .inline-form input, .cfg-input, .cfg-label, .config-card, .audit-pane, .acct-chip { min-width:0; overflow-wrap:anywhere; }
+  .mem-card, .mem-card > *, .inline-form input, .cfg-input, .cfg-label, .config-card, .audit-pane { min-width:0; overflow-wrap:anywhere; }
   .mem-card .mem-content { font-size:14px; line-height:1.7; }
   .mem-card { scroll-margin-top:16px; }
   .mem-card:focus-visible, button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
@@ -1872,41 +1806,27 @@
   .config-tabs button:hover { background:var(--surface-2); }
   .config-tabs button[aria-pressed=true] { background:var(--accent-soft); color:var(--accent); font-weight:650; }
   #advanced-settings { grid-template-columns:minmax(0,1fr); }
-  #advanced-settings .cfg-label span, #adapter-tokens .cfg-label span { color:var(--ink-2); font-size:12.5px; line-height:1.55; }
+  #advanced-settings .cfg-label span { color:var(--ink-2); font-size:12.5px; line-height:1.55; }
   #advanced-settings .config-card-head { flex-wrap:wrap; }
   #advanced-settings .cfg-label { cursor:pointer; }
   #advanced-settings h3 { margin:12px 0 0; font-size:14px; color:var(--accent); }
-  #profile-policy, #feature-overview { background:var(--surface-2); border-radius:var(--radius-sm); padding:12px; margin:6px 0; }
-  #profile-policy { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
-  #profile-policy p { flex:1 1 240px; }
-  #profile-policy strong { display:block; color:var(--ink); }
-  #profile-policy strong.warn { color:var(--danger); }
+  #profile-summary, #feature-overview { background:var(--surface-2); border-radius:var(--radius-sm); padding:12px; margin:6px 0; }
+  #profile-summary { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+  #profile-summary p { flex:1 1 240px; }
+  #profile-summary strong { display:block; color:var(--ink); }
+  #profile-summary strong.warn { color:var(--danger); }
   #feature-overview { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(215px,100%),1fr)); gap:6px; }
   #feature-overview button { display:flex; justify-content:space-between; align-items:center; min-height:44px; white-space:normal; text-align:left; }
   #feature-overview span { font-size:12px; color:var(--ink-2); }
   #feature-overview span.on { color:var(--accent); }
-  #cfg-auto-clients { font-size:13px; overflow-wrap:anywhere; }
-  #profile-scenes { display:grid; gap:10px; margin:6px 0 12px; }
-  #profile-scenes .scene-actions { display:flex; gap:8px; flex-wrap:wrap; }
-  #profile-scenes .scene-rule { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; border:1px solid var(--border); border-radius:var(--radius-sm); padding:12px; }
-  #profile-scenes .scene-rule label { min-width:0; display:grid; gap:4px; color:var(--ink-2); font-size:13px; }
-  #profile-scenes .scene-rule header { grid-column:1/-1; display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:13px; }
-  #profile-scenes .btn { min-height:38px; }
-  @media(max-width:520px) {
-    #profile-scenes .scene-rule label:has(input) { grid-column:1/-1; }
-    #profile-scenes .btn { min-height:44px; }
-  }
   #view-people .page-head { flex-wrap:wrap; }
-  @media (pointer:coarse) { #view-config #advanced-settings .cfg-input, .config-tabs button, #cfg-auto-clients label { min-height:44px; } }
+  @media (pointer:coarse) { #view-config .cfg-input, .config-tabs button, #view-config [data-section="general"] .btn { min-height:44px; } }
   #view-config { max-width:1160px; }
   #view-config .cfg-field { grid-template-columns:minmax(0,1fr) minmax(160px,42%); padding:10px 0; }
   #view-config .cfg-field + .cfg-field { border-top:1px solid var(--border); }
   #view-config .form-row { grid-template-columns:1fr; gap:0; }
   #view-config .config-card { gap:6px; padding:20px 24px; }
   #view-config .cfg-input { width:100%; height:38px; text-align:left; font-size:14px; }
-  #adapter-tokens .history-semantic { display:flex; align-items:flex-start; gap:8px; cursor:pointer; }
-  #adapter-tokens .history-semantic input { flex:none; margin-top:4px; }
-  #adapter-tokens .history-semantic span, #view-config [data-section="vector"] .cfg-label span { color:var(--ink-2); }
   #advanced-settings input[max]:user-invalid { border-color:var(--danger); }
   #vector-stats { padding:0 16px; background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); }
   #vector-stats summary { cursor:pointer; font-size:14px; font-weight:600; line-height:1.5; padding:12px 0; }
@@ -1919,7 +1839,7 @@
   #vector-stats dl > :last-child { grid-column:span 2; }
   @media(max-width:1160px) { #vector-stats dl { grid-template-columns:repeat(4,minmax(0,1fr)); } }
   @media(max-width:620px) { #vector-stats dl { grid-template-columns:repeat(2,minmax(0,1fr)); } }
-  @media(pointer:coarse) { #vector-stats button, #view-config [data-section="vector"] .cfg-input, #adapter-tokens .history-semantic { min-height:44px; } }
+  @media(pointer:coarse) { #vector-stats button { min-height:44px; } }
   #view-diagnostics { max-width:1160px; }
   .diagnostic-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
   .diagnostic-actions input { flex:1 1 180px; min-width:0; }
@@ -1929,7 +1849,6 @@
   .config-card-head { flex-wrap:wrap; }
   .notice-banner { line-height:1.55; }
   .config-card-head code { overflow-wrap:anywhere; }
-  .acct-chip { max-width:100%; }
   @media(min-width:1161px) {
     .split-pane:not(:has(.drawer-open)) { grid-template-columns:minmax(0,1fr); }
     .inspector:not(.drawer-open) { display:none; }
@@ -1990,8 +1909,6 @@
     .config-tabs button { font-size:12px; }
     .config-card-head code { font-size:11px; }
     .notice-banner { font-size:12px; padding:10px; }
-    .acct-add { flex-wrap:wrap; }
-    .acct-add .cfg-input { flex-basis:130px; }
     .json-editor { min-height:45dvh; }
   }
 
@@ -2036,7 +1953,7 @@
   .learn-stats { margin:0; display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; }
   .learn-stats dt { color:var(--ink-2); font-size:13px; }
   .learn-stats dd { margin:1px 0 0; font-size:18px; font-weight:600; overflow-wrap:anywhere; }
-  #learn-policy { margin-top:8px; }
+  #learn-criteria { margin-top:8px; }
   .learn-schedule { display:grid; gap:7px; align-content:center; padding:14px 16px; background:var(--sidebar); border:1px solid var(--border); border-radius:var(--radius-sm); font-size:13px; overflow-wrap:anywhere; }
   .learn-schedule b { font-weight:600; }
   #learn-last[data-error=true] { color:var(--danger); }
@@ -2215,7 +2132,7 @@
             <div class="head-actions">
               <button type="button" class="btn learn-home" data-dest="people">查看人物</button>
               <button type="button" class="btn learn-home" data-dest="config" data-profiles>画像设置</button>
-              <button type="button" id="learn-start" class="btn primary" disabled aria-describedby="learn-policy">
+              <button type="button" id="learn-start" class="btn primary" disabled aria-describedby="learn-criteria">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round" aria-hidden="true"><path d="M6 4v16l14-8z"/></svg><span>立即运行一轮</span>
               </button>
             </div>
@@ -2229,9 +2146,9 @@
                 <div><dt>待学习</dt><dd id="learn-pending">—</dd></div>
                 <div><dt>学习中</dt><dd id="learn-running">—</dd></div>
                 <div><dt>等待重试</dt><dd id="learn-retry">—</dd></div>
-                <div><dt>发言不足</dt><dd id="learn-waiting">—</dd></div>
+                <div><dt>样本不足</dt><dd id="learn-waiting">—</dd></div>
               </dl>
-              <div id="learn-policy" class="dash-note">每轮最多生成一份画像。</div>
+              <div id="learn-criteria" class="dash-note">每轮最多生成一份画像。</div>
             </div>
             <div class="learn-schedule">
               <div class="dash-pair"><span>下次检查</span><b id="learn-next">—</b></div>
@@ -2244,8 +2161,8 @@
             <span id="learn-saved">按账号和绑定分别计算</span>
             <details id="learn-help">
               <summary>进度说明</summary>
-              <p>进度按账号和社交绑定分别计算。分母包括已有有效学习结果的身份，以及发言达标后待学习、首次生成中或等待重试的身份。已排除和仅手写的画像不参与计算。</p>
-              <p>更新期间，仍有效的画像继续计入已学习。手动运行会提前检查一轮，每轮最多生成一份画像。后台轮流检查，发言未变、尚未到更新时间或仍在等待重试时会跳过。</p>
+              <p>只有接入模块标为样本的本人原话才参与学习。进度按账号和绑定身份分别计算，包含已有有效学习结果、样本达标待学习、首次生成中或等待重试的身份。已排除的身份和单独关闭学习的画像不参与计算。关闭自动建档后，自动创建的画像也不再计入进度。</p>
+              <p>更新期间，仍有效的画像继续计入已学习。手动运行会提前检查一轮，每轮最多生成一份画像。后台轮流检查，样本未变、尚未到更新时间或仍在等待重试时会跳过。</p>
             </details>
             <label><input type="checkbox" id="dashboard-live" checked>自动刷新</label>
           </div>
@@ -2633,7 +2550,7 @@
       <div class="page-head"><div><h1>运行诊断</h1></div></div>
       <div class="config-card">
         <div class="config-card-head"><h2>功能测试</h2></div>
-        <p class="acct-hint">使用当前生效的配置。模型测试发送固定样例，测试过程不会写入记忆。</p>
+        <p class="form-note">使用当前生效的配置。模型测试发送固定样例，测试过程不会写入记忆。</p>
         <div class="diagnostic-actions">
           <button type="button" class="btn" data-check="database">数据库读取</button>
           <button type="button" class="btn" data-check="embedding">向量模型</button>
@@ -2648,7 +2565,7 @@
       </div>
       <div class="config-card">
         <div class="config-card-head"><h2>运行日志</h2></div>
-        <p class="acct-hint">显示本次启动后最近 300 条，最新记录在前。</p>
+        <p class="form-note">显示本次启动后最近 300 条，最新记录在前。</p>
         <div class="diagnostic-actions">
           <select class="cfg-input" id="diagnostic-level" aria-label="日志级别">
             <option value="">全部级别</option><option>INFO</option><option>WARN</option><option>ERROR</option>
@@ -2663,7 +2580,7 @@
       <div class="page-head">
         <div>
           <h1>服务配置</h1>
-          <p>管理全局功能、人物画像、检索与接入权限。</p>
+          <p>管理接入令牌、全局功能、画像学习和检索参数。</p>
         </div>
         <div class="head-actions">
           <span class="dirty-pill" id="config-dirty" hidden>有未保存更改</span>
@@ -2688,22 +2605,22 @@
           </div>
           <div class="form-row">
             <div class="cfg-field wide">
-              <div class="cfg-label"><strong>命名空间</strong><span>namespace</span></div>
+              <label class="cfg-label" for="cfg-namespace"><strong>命名空间</strong><span>namespace</span></label>
               <input class="cfg-input" id="cfg-namespace" type="text" maxlength="128">
             </div>
             <div class="cfg-field wide">
-              <div class="cfg-label"><strong>传输模式</strong><span>transport</span></div>
+              <label class="cfg-label" for="cfg-transport"><strong>传输模式</strong><span>transport</span></label>
               <select class="cfg-input" id="cfg-transport">
                 <option value="http">http（HTTP / SSE / Web 管理页）</option>
                 <option value="stdio">stdio（标准输入输出）</option>
               </select>
             </div>
             <div class="cfg-field wide">
-              <div class="cfg-label"><strong>SQLite 数据库路径</strong><span>db（相对配置文件目录）</span></div>
+              <label class="cfg-label" for="cfg-db"><strong>SQLite 数据库路径</strong><span>db（相对配置文件目录）</span></label>
               <input class="cfg-input" id="cfg-db" type="text">
             </div>
             <div class="cfg-field wide">
-              <div class="cfg-label"><strong>HTTP 监听地址</strong><span>http.bind</span></div>
+              <label class="cfg-label" for="cfg-bind"><strong>HTTP 监听地址</strong><span>http.bind</span></label>
               <input class="cfg-input" id="cfg-bind" type="text" placeholder="127.0.0.1:8765">
             </div>
             <div class="cfg-field">
@@ -2714,7 +2631,7 @@
         </div>
         <div class="config-card full">
           <div class="config-card-head"><h2>接入令牌</h2><code>http</code></div>
-          <p class="acct-hint">更换令牌后立即生效，请同步更新使用它的客户端。</p>
+          <p class="form-note">新令牌保存后立即生效，请同步更新使用它的客户端。</p>
           <div class="form-row">
             <div class="cfg-field wide">
               <label class="cfg-label" for="cfg-mcp_token"><strong>MCP / REST 令牌</strong><span>http.mcp_token</span></label>
@@ -2722,108 +2639,19 @@
               <button class="btn sm" type="button" data-generate-token="mcp_token">生成 MCP 令牌</button>
             </div>
           </div>
-          <div class="config-card-head"><h2>机器人接入令牌</h2><code>http.adapter_tokens</code></div>
-          <p class="acct-hint">每个令牌可独立授予历史来源的只读召回权限。权限适用于持有该令牌的所有会话。</p>
-          <div class="diagnostic-actions">
-            <button class="btn sm" type="button" id="refresh-history-sources">刷新历史来源</button>
-            <span id="history-sources-status" role="status"></span>
-          </div>
-          <div class="acct-groups" id="adapter-tokens"></div>
+          <div class="config-card-head"><h2>接入模块令牌</h2><code>http.adapter_tokens</code></div>
+          <p class="form-note">令牌用于验证接入模块的身份。请为每个模块设置便于辨认的名称，并妥善保管令牌。</p>
+          <div id="adapter-tokens"></div>
           <div><button class="btn" type="button" id="add-adapter-token">新增令牌</button></div>
           <label><input id="cfg-show-tokens" type="checkbox"> 显示令牌</label>
           <label><input id="cfg-show-keys" type="checkbox"> 显示 API 密钥</label>
           <template id="adapter-token-template">
-            <div class="acct-group">
-              <div class="cfg-field"><label>名称 <input class="cfg-input" data-token-field="name" type="text" maxlength="128"></label></div>
-              <div class="cfg-field wide"><label>令牌 <input class="cfg-input" data-token-field="token" data-access-secret type="password" autocomplete="off" spellcheck="false"></label></div>
-              <div class="diagnostic-actions" role="group" aria-label="可召回的历史来源">
-                <strong>历史来源</strong>
-                <label><input type="checkbox" data-history-all> 访问全部历史来源（含以后导入）</label>
-                <label><input type="checkbox" data-history-linked> 仅召回已关联到当前会话和身份的历史</label>
-                <span class="diagnostic-actions" data-history-choices></span>
-              </div>
-              <label class="history-semantic">
-                <input type="checkbox" data-history-semantic>
-                <span class="cfg-label"><strong>允许历史语义检索</strong><span>仅限已授权的历史来源。只有请求明确指定 mode=semantic 或 mode=deep 时，才会把查询文本发送给嵌入模型。历史正文不会发送给重排模型。</span></span>
-              </label>
-              <label class="history-semantic"><input type="checkbox" data-identity-inference>
-                <span class="cfg-label"><strong>允许跨平台身份推断</strong><span>可查询、确认或撤销授权范围内的身份关联。需同时启用全局开关并配置身份来源。</span></span>
-              </label>
-              <label class="cfg-field"><span class="cfg-label"><strong>允许识别的身份来源</strong><span>填写客户端上报的 provider，用逗号分隔。留空不授权。</span></span>
-                <input class="cfg-input" data-token-list="recognition_providers" placeholder="qq, telegram"></label>
-              <label class="cfg-field"><span class="cfg-label"><strong>允许查询相遇记录的群适配器</strong><span>填写完整的 tyxo:qq:机器人账号，多个用逗号分隔。还需授权 qq 来源。</span></span>
-                <input class="cfg-input" data-token-list="group_recognition_adapters" placeholder="tyxo:qq:123456"></label>
-              <div class="diagnostic-actions"><button class="btn sm" type="button" data-token-generate>重新生成</button><button class="btn sm" type="button" data-token-remove>移除令牌</button></div>
+            <div class="adapter-token">
+              <label>名称 <input class="cfg-input" data-token-field="name" type="text" maxlength="128"></label>
+              <label>令牌 <input class="cfg-input" data-token-field="token" data-access-secret type="password" autocomplete="off" spellcheck="false"></label>
+              <div class="inline-row"><button class="btn sm" type="button" data-token-generate>重新生成</button><button class="btn sm danger" type="button" data-token-remove>移除令牌</button></div>
             </div>
           </template>
-        </div>
-      </div>
-
-      <div class="config-grid" data-section="accounts" hidden>
-        <div class="config-card full">
-          <div class="config-card-head">
-            <h2>账号共享组</h2>
-            <code>settings.accounts</code>
-          </div>
-          <p class="acct-hint">
-            同一组内的平台账号共享记忆；默认每个账号独立（严格隔离）。保存后立即生效，无需重启；
-            「跨群聊共享」开启后，同组账号在不同会话间也共享记忆。
-          </p>
-          <div class="cfg-field wide">
-            <div class="cfg-label"><strong>启用账号共享组</strong><span>accounts.enabled</span></div>
-            <select class="cfg-input" id="acct-enabled">
-              <option value="true">启用</option>
-              <option value="false">停用（等价每账号自成一组）</option>
-            </select>
-          </div>
-          <div class="acct-groups" id="accounts-groups"></div>
-          <div class="acct-actions">
-            <button type="button" class="btn" id="acct-add-group">新增组</button>
-            <button type="button" class="btn primary" id="acct-save">保存账号组</button>
-            <span class="tag neutral" id="acct-status" hidden></span>
-          </div>
-        </div>
-      </div>
-
-      <div class="config-grid social" data-section="social" hidden>
-        <div class="config-card full">
-          <div class="config-card-head"><h2>社交共享</h2><code>settings.social</code></div>
-          <div id="social-error" class="modal-error" role="alert"></div>
-          <div class="cfg-field" id="social-switch">
-            <label class="cfg-label" for="social-enabled"><strong>启用社交共享</strong><span class="social-note" id="social-status" role="status"></span></label>
-            <select class="cfg-input" id="social-enabled"><option value="false">停用</option><option value="true">启用</option></select>
-          </div>
-          <p class="social-note">先绑定具体会话和发言人，再指定信息可以共享给谁。点击顶部「保存配置」后生效。停用会停止共享，保留授权规则。已绑定的身份仍限指定客户端使用。</p>
-        </div>
-        <div class="config-card full" id="social-bindings-card">
-          <div class="config-card-head">
-            <div class="social-row"><h2>会话绑定</h2><span class="tag neutral" id="social-binding-count"></span></div>
-            <button class="btn" id="social-add-binding" type="button">新增绑定</button>
-          </div>
-          <p class="social-note" id="social-client-hint"></p>
-          <div id="social-bindings"></div>
-        </div>
-        <div class="config-card full" id="social-grants-card">
-          <div class="config-card-head">
-            <div class="social-row"><h2>单向授权</h2><span class="tag neutral" id="social-grant-count"></span></div>
-            <button class="btn" id="social-add-grant" type="button">新增授权</button>
-          </div>
-          <p class="social-note">每条授权只从来源传给接收方。双向共享需分别授权。群聊只允许对指定发言人授权。</p>
-          <p class="social-note">同一人的私聊获记忆授权后，可用「共享记忆：…」明确写入，最长 300 字。用「撤回共享记忆：…」按原文撤销。</p>
-          <div id="social-grants"></div>
-        </div>
-        <div class="config-card full" id="social-preview-card">
-          <div class="config-card-head"><h2>试查共享效果</h2><span class="tag neutral">已保存的配置</span></div>
-          <p class="social-note" id="social-preview-hint"></p>
-          <form id="social-preview" class="social-preview">
-            <label class="form-group">接收方<select class="cfg-input" id="social-recipient" required></select></label>
-            <label class="form-group">场景<select class="cfg-input" id="social-intent">
-              <option value="auto">自动判断</option><option value="context">日常聊天</option><option value="gossip">群聊八卦</option><option value="report">向主人告状</option>
-            </select></label>
-            <label class="form-group">查询内容<input class="cfg-input" id="social-query" placeholder="例如，其他群最近在聊什么？" autocomplete="off" required></label>
-            <button class="btn" id="social-run" type="submit">试查</button>
-          </form>
-          <pre id="social-result" tabindex="0" role="status" aria-live="polite"></pre>
         </div>
       </div>
 
@@ -2858,7 +2686,8 @@
             <button type="button" class="btn sm" id="format-json">格式化</button>
           </div>
         </div>
-        <textarea class="json-editor" id="config-editor" spellcheck="false" aria-label="完整配置 JSON"></textarea>
+        <p class="form-note" id="json-note">可在 <code>settings.social.bindings</code> 中维护身份绑定。此处包含令牌和密钥，请勿公开完整配置。</p>
+        <textarea class="json-editor" id="config-editor" spellcheck="false" aria-label="完整配置 JSON" aria-describedby="json-note"></textarea>
       </div>
     </section>
   </div>
@@ -2943,120 +2772,29 @@
   </form>
 </dialog>
 
-<!-- SOCIAL SETTINGS -->
-<dialog class="social-dialog" id="social-binding-dialog" aria-labelledby="social-binding-title">
-  <form id="social-binding-form" autocomplete="off">
-    <div class="modal-head"><h2 id="social-binding-title">新增绑定</h2><span class="tag neutral">会话绑定</span></div>
-    <div class="modal-body">
-      <div class="form-group">
-        <label for="social-scope">从已有会话填入</label>
-        <div class="social-row">
-          <select id="social-scope" class="cfg-input"></select>
-          <button type="button" id="social-refresh" class="btn">刷新</button>
-        </div>
-        <p class="social-note" id="social-scope-status" role="status"></p>
-      </div>
-      <div class="social-grid">
-        <label class="form-group">展示别名<input class="cfg-input" id="social-label" placeholder="如 游戏群·小雨" required></label>
-        <label class="form-group">绑定 ID<input class="cfg-input" id="social-id" placeholder="如 game.xiaoyu" maxlength="64" required spellcheck="false"></label>
-      </div>
-      <p class="social-note">绑定 ID 创建后固定，限 1 至 64 位英文字母、数字、点、下划线或短横线。</p>
-      <div class="form-group">
-        <label for="social-client">接入客户端</label>
-        <select id="social-client" class="cfg-input" required></select>
-        <p class="social-note">选择「基础设置」中该机器人所用的唯一令牌名称。会话记录不包含客户端信息，请单独核对。</p>
-      </div>
-      <div class="social-grid">
-        <label class="form-group">适配器<input class="cfg-input" id="social-adapter" placeholder="客户端上报的适配器标识" required spellcheck="false"></label>
-        <label class="form-group">会话<input class="cfg-input" id="social-conversation" placeholder="完整会话标识" required spellcheck="false"></label>
-        <label class="form-group">人格标识<input class="cfg-input" id="social-persona" placeholder="实际 persona" required spellcheck="false"></label>
-        <label class="form-group">发言人<input class="cfg-input" id="social-sender" placeholder="发言人的唯一标识" required spellcheck="false"></label>
-      </div>
-      <label class="form-group">会话类型<select class="cfg-input" id="social-conversation_kind" required aria-describedby="social-scope-note">
-        <option value="">请选择会话类型</option><option value="private">私聊</option><option value="group">群聊</option>
-      </select></label>
-      <p class="social-note" id="social-scope-note">群聊需精确到发言人，不能使用通配符。仅私聊可设置个人 ID 和主人身份。</p>
-      <div class="form-group">
-        <label for="social-related_adapters">关联适配器（可选）</label>
-        <textarea class="cfg-input" id="social-related_adapters" rows="2" spellcheck="false" aria-describedby="social-related-note"></textarea>
-        <p class="social-note" id="social-related-note">如客户端另存画像，请填写对应的适配器标识，每行一个，最多 32 个。同会话、人格和发言人的关联记录仅限该客户端访问，不额外授予共享权限。</p>
-      </div>
-      <div id="social-private" class="form-group" hidden>
-        <div class="social-grid">
-          <label class="form-group">个人 ID（可选）<input id="social-person" class="cfg-input" placeholder="同一个人填写相同 ID" maxlength="64" spellcheck="false"></label>
-          <label class="social-check"><input type="checkbox" id="social-owner"><span>设为主人私聊<span class="social-note">需填写个人 ID，可授权接收告状。</span></span></label>
-        </div>
-        <details id="social-approval">
-          <summary>人工核准已有记忆（可选）</summary>
-          <p class="social-note">仅添加此会话或默认库里的事实、摘要。请核对内容与版本，更新后需重新核准。留空不会共享已有记忆。</p>
-          <div id="social-refs"></div>
-          <button type="button" class="btn" id="social-add-ref">添加记忆版本</button>
-        </details>
-      </div>
-      <div class="modal-error" id="social-binding-error" role="alert" tabindex="-1"></div>
-    </div>
-    <div class="modal-foot">
-      <span class="social-note">应用后请在页面顶部保存配置。</span>
-      <button class="btn" data-close type="button">取消</button>
-      <button class="btn primary" type="submit">应用绑定</button>
-    </div>
-  </form>
-</dialog>
-<dialog class="social-dialog" id="social-grant-dialog" aria-labelledby="social-grant-title">
-  <form id="social-grant-form">
-    <div class="modal-head"><h2 id="social-grant-title">新增授权</h2><span class="tag neutral">单向授权</span></div>
-    <div class="modal-body">
-      <div class="social-grid">
-        <label class="form-group">来源<select class="cfg-input" id="social-from" required></select><span class="social-note" id="social-from-info"></span></label>
-        <label class="form-group">接收方<select class="cfg-input" id="social-to" required></select><span class="social-note" id="social-to-info"></span></label>
-      </div>
-      <fieldset id="social-permissions">
-        <legend class="form-label-row">允许从来源共享给接收方的内容</legend>
-        <label class="social-check"><input type="checkbox" name="activity"><span>桌宠活动摘要<span class="social-note">仅在本人询问时段活动时提供固定类别。桌宠和本人私聊都须勾选主人并使用相同个人 ID。群内限同一客户端、适配器和发言人触发，回复全群可见。</span></span></label>
-        <label class="social-check"><input type="checkbox" name="memories"><span>共享记忆<span class="social-note">仅限个人 ID 相同的两个私聊。共享明确写入或人工核准的记忆。</span></span></label>
-        <label class="social-check"><input type="checkbox" name="mood"><span>情绪<span class="social-note">任意两个不同绑定都可分享情绪。</span></span></label>
-        <label class="social-check"><input type="checkbox" name="gossip"><span>群聊八卦<span class="social-note">仅限从群聊分享给群外的接收方。</span></span></label>
-        <label class="social-check"><input type="checkbox" name="report"><span>向主人告状<span class="social-note">仅限从群聊分享给已指定的主人私聊。</span></span></label>
-        <label class="social-check"><input type="checkbox" name="quotes"><span>附上用户原话<span class="social-note">需开启八卦或告状。最多 3 条，每条最多 80 个字符。</span></span></label>
-      </fieldset>
-      <div class="modal-error" id="social-grant-error" role="alert" tabindex="-1"></div>
-    </div>
-    <div class="modal-foot">
-      <span class="social-note">应用后请在页面顶部保存配置。</span>
-      <button class="btn" data-close type="button">取消</button>
-      <button class="btn primary" type="submit">应用授权</button>
-    </div>
-  </form>
-</dialog>
-
-<dialog class="social-dialog" id="profile-dialog" aria-labelledby="profile-title" aria-describedby="profile-identity">
+<dialog class="detail-dialog" id="profile-dialog" aria-labelledby="profile-title" aria-describedby="profile-identity">
   <form id="profile-form" autocomplete="off">
     <div class="modal-head"><h2 id="profile-title">编辑人物画像</h2><button type="button" class="btn" id="profile-draft">AI 草拟</button></div>
     <div class="modal-body">
-      <div><strong id="profile-identity"></strong><p class="social-note" id="profile-edit-note"></p></div>
+      <div><strong id="profile-identity"></strong><p class="form-note" id="profile-edit-note"></p></div>
       <div class="modal-error" id="profile-error" role="alert" tabindex="-1"></div>
       <div id="profile-suggestion" class="form-group" hidden>
         <strong id="profile-suggestion-title" tabindex="-1"></strong>
         <div class="profile-text" id="profile-suggestion-text"></div>
-        <div class="social-row"><button type="button" class="btn sm" id="profile-apply">填入草稿</button><span class="social-note">请核对内容，保存后才生效。</span></div>
+        <div class="inline-row"><button type="button" class="btn sm" id="profile-apply">填入草稿</button><span class="form-note">请核对内容，保存后才生效。</span></div>
       </div>
       <div class="form-group">
         <div class="form-label-row"><label for="profile-personality">性格与偏好</label><span class="char-count" id="profile-personality-count"></span></div>
         <textarea class="cfg-input" id="profile-personality" rows="3" aria-describedby="profile-personality-count" placeholder="例如，喜欢先了解结论，再看具体例子。"></textarea>
       </div>
       <div class="form-group">
-        <div class="form-label-row"><label for="profile-tone">机器人对 TA 的语气</label><span class="char-count" id="profile-tone-count"></span></div>
+        <div class="form-label-row"><label for="profile-tone">回复对方时的语气</label><span class="char-count" id="profile-tone-count"></span></div>
         <textarea class="cfg-input" id="profile-tone" rows="3" aria-describedby="profile-tone-count" placeholder="例如，语气轻松直接，少用敬语。"></textarea>
       </div>
       <div id="profile-learning-option" hidden>
-        <label class="social-check"><input type="checkbox" id="profile-learning" aria-describedby="profile-learning-note"><strong>自动学习并补充画像</strong></label>
-        <p class="social-note" id="profile-learning-note"></p>
+        <label class="profile-check"><input type="checkbox" id="profile-learning" aria-describedby="profile-learning-note"><strong>自动学习并补充画像</strong></label>
+        <p class="form-note" id="profile-learning-note"></p>
       </div>
-      <fieldset id="profile-access">
-        <legend class="form-label-row">允许读取画像的客户端</legend>
-        <p class="social-note"></p>
-        <div class="social-row" id="profile-clients"></div>
-      </fieldset>
     </div>
     <div class="modal-foot">
       <button class="btn" id="profile-cancel" type="button">取消</button>
@@ -3065,7 +2803,7 @@
   </form>
 </dialog>
 
-<dialog class="social-dialog" id="reflection-dialog" aria-labelledby="reflection-title" aria-describedby="reflection-note">
+<dialog class="detail-dialog" id="reflection-dialog" aria-labelledby="reflection-title" aria-describedby="reflection-note">
   <form method="dialog">
     <div class="modal-head">
       <h2 id="reflection-title">记忆反思</h2>
@@ -3075,7 +2813,7 @@
       </div>
     </div>
     <div class="modal-body">
-      <p class="social-note" id="reflection-note">仅在本地检查当前记忆库的近期记录，不调用模型，也不会修改记忆。分组仅供核对，可展开原文查看上下文。</p>
+      <p class="form-note" id="reflection-note">仅在本地检查当前记忆库的近期记录，不调用模型，也不会修改记忆。分组仅供核对，可展开原文查看上下文。</p>
       <div class="segmented" id="reflection-filters" role="group" aria-label="按线索类别筛选" hidden></div>
       <p id="reflection-status" role="status"></p>
       <div id="reflection-groups"></div>
@@ -3397,8 +3135,8 @@
     $('#learn-running').textContent = fmtNum(p.in_flight);
     $('#learn-retry').textContent = fmtNum(p.retrying);
     $('#learn-waiting').textContent = fmtNum(p.waiting);
-    $('#learn-policy').textContent = (data.auto_create ? '自动建档已开启' : '仅学习单独开启的画像') +
-      ` · 至少 ${data.min_messages} 条不同发言 · 每轮最多生成一份`;
+    $('#learn-criteria').textContent = (data.auto_create ? '自动建档已开启' : '仅学习单独开启的画像') +
+      ` · 至少 ${data.min_messages} 条不同样本 · 每轮最多生成一份`;
     $('#learn-success').textContent = p.last_learned_at ? fmtTime(p.last_learned_at).slice(5) + ':' + clockTime(p.last_learned_at).slice(-2) : '暂无记录';
     $('#learn-last').textContent = last ? `上轮 ${clockTime(last.finished_at)} · ${last.manual ? '手动' : '定时'} · ${last.message}` : '服务启动后尚未完成检查。';
     $('#learn-last').dataset.error = last?.phase === 'error';
@@ -3473,11 +3211,9 @@
   });
 
   // ---- Stats ----
-  let currentStats = null;
   async function loadStats() {
     const stats = await api('/api/stats');
     if (currentView === 'dashboard') return;
-    currentStats = stats;
     $('#namespace').textContent = stats.namespace;
     $('#nav-count-memories').textContent = fmtNum(stats.memories);
     $('#nav-count-batches').textContent = fmtNum(stats.batches);
@@ -3701,8 +3437,8 @@
     const section = document.createElement('section');
     section.className = 'reflection-group';
     section.dataset.kind = group.kind;
-    section.innerHTML = `<header><h3 class="social-row"><span class="tag ${color}">${label}</span>${escapeHtml(group.title)}</h3>
-      <p class="social-note">${escapeHtml(group.reason)}</p></header>`;
+    section.innerHTML = `<header><h3 class="inline-row"><span class="tag ${color}">${label}</span>${escapeHtml(group.title)}</h3>
+      <p class="form-note">${escapeHtml(group.reason)}</p></header>`;
     for (const {id, at, snippet} of group.items) {
       if (!Number.isSafeInteger(id) || id <= 0) continue;
       const item = document.createElement('details');
@@ -5455,12 +5191,17 @@
   }
 
   // ---- People ----
-  let people = [], selectedPerson = '', peopleRequest = 0, profileClients = [], selectedTarget = '';
-  let profilePolicy = {}, profileModelOn = false;
+  let people = [], selectedPerson = '', peopleRequest = 0, selectedTarget = '';
+  let profileSettings = {}, profileModelOn = false;
   $('#people-settings').onclick = () => { switchView('config'); selectConfigTab('profiles'); };
-  function creationState(policy, modelOn) {
-    if (!policy.auto_create) return '自动建档已关闭';
-    if (policy.learning_enabled === false) return '自动建档暂停 · 全局学习已关闭';
+  function confirmPersonChange(title, message, confirmLabel, danger = true) {
+    const result = askConfirm({title, message, confirmLabel, danger});
+    $('#confirm-cancel').focus();
+    return result;
+  }
+  function creationState(settings, modelOn) {
+    if (!settings.auto_create) return '自动建档已关闭';
+    if (settings.learning_enabled === false) return '自动建档暂停 · 全局学习已关闭';
     if (!modelOn) return '自动建档暂停 · 画像模型未启用';
     return '自动建档已开启';
   }
@@ -5495,8 +5236,7 @@
       const data = await api('/api/people');
       if (request !== peopleRequest) return;
       people = data.people;
-      profileClients = data.profile_clients || [];
-      profilePolicy = data.profile_settings;
+      profileSettings = data.profile_settings;
       profileModelOn = data.profile_model_enabled;
       // A merge can change the representative ID. Only follow explicit links.
       if (selectedPerson && !people.some(p => p.id === selectedPerson)) {
@@ -5522,7 +5262,7 @@
     const matches = q ? filtered.filter(p => [p.label,p.id,...p.aliases,...accountNames(p),...p.bindings,...p.scopes,...p.profile_targets.map(t => t.id)]
       .some(value => value.toLowerCase().includes(q))) : filtered;
     const total = matches.filter(p => p.profile_targets?.some(t => t.profile?.prompt)).length;
-    $('#people-status').textContent = `${q || peopleFilter.value ? `匹配 ${matches.length} / ` : '共 '}${people.length} 人 · ${total} 人已有画像 · ${creationState(profilePolicy, profileModelOn)}`;
+    $('#people-status').textContent = `${q || peopleFilter.value ? `匹配 ${matches.length} / ` : '共 '}${people.length} 人 · ${total} 人已有画像 · ${creationState(profileSettings, profileModelOn)}`;
     const current = matches.find(p => p.id === selectedPerson) || matches[0];
     peopleList.innerHTML = matches.map(p => `<button class="person-row" data-person-id="${escapeHtml(p.id)}" aria-current="${p === current}">
       ${personAvatar(p)}<span class="person-summary" title="${escapeHtml(personName(p))}">
@@ -5541,7 +5281,7 @@
     selectedPerson = p.id;
     const inferred = p.links.some(l => l.id < 0);
     const fields = [['账号',accountNames(p),'fact'],['别名',p.aliases.filter(a => a !== p.label)],
-      ['群聊与会话',p.scopes],['社交绑定',p.bindings,'message']];
+      ['群聊与会话',p.scopes],['身份绑定',p.bindings,'message']];
     profile.innerHTML = `<section class="config-card">
       <header>${personAvatar(p)}<div class="person-summary"><div class="person-name"><h2>${escapeHtml(p.label)}</h2>${inferred ? inferredBadge : ''}</div>
         <small>${escapeHtml(p.id)}</small></div></header>
@@ -5550,7 +5290,7 @@
       </section>
       <section class="config-card" id="profile-card" aria-label="性格与对话语气"></section>
       <section class="config-card"><h3>身份关联<span class="tag neutral">${p.links.length}</span></h3>
-      <label for="person-target">${inferred ? '如需人工合并，请先解除 AI 推断，再选择要确认的账号。' : '仅合并确认属于同一人的记录。合并不会授予记忆访问权限。'}</label>
+      <label for="person-target">${inferred ? '如需人工合并，请先解除 AI 推断，再选择要确认的账号。' : '请确认两条记录属于同一个人。合并后，各身份仍保留独立的画像。'}</label>
       <div class="person-action"><select id="person-target" class="cfg-input" aria-label="选择要合并的人物"></select>
       <button id="person-link" class="btn primary" disabled>合并人物</button></div>
       ${p.links.map(l => `<div class="person-action"><span>${l.id < 0 ? inferredBadge : '<span class="tag message">人工确认</span>'}${escapeHtml(linkName(l))}</span>
@@ -5582,12 +5322,11 @@
 
   function profileLearningStatus(saved) {
     const status = saved.learning && !profileModelOn ? '画像模型已停用' : saved.learning_status || (saved.learning ? '已开启' : '已关闭');
-    if (!saved.learning) return `<p class="social-note" id="profile-learning-status">自动学习 · ${escapeHtml(status)}</p>`;
     const learned = [['性格补充', saved.learned_personality], ['语气补充', saved.learned_tone]].filter(([,text]) => text);
     return `<div id="profile-learning-status">
-      <div class="social-row"><strong>自动学习</strong><span class="tag fact">${escapeHtml(status)}</span></div>
+      <div class="inline-row"><strong>自动学习</strong><span class="tag ${saved.learning ? 'fact' : 'neutral'}">${escapeHtml(status)}</span></div>
       ${learned.length ? `<dl>${learned.map(([label,text]) => `<dt>${label}</dt><dd>${escapeHtml(text)}</dd>`).join('')}</dl>
-        <small>${saved.learned_at ? fmtTime(saved.learned_at) + ' 更新 · ' : ''}参考 ${fmtNum(saved.learned_count)} 条本人发言 · 人工填写的内容优先</small>` : ''}
+        <small>${saved.learned_at ? fmtTime(saved.learned_at) + ' 更新 · ' : ''}参考了 ${fmtNum(saved.learned_count)} 条原话样本 · 手写内容优先</small>` : ''}
     </div>`;
   }
 
@@ -5601,13 +5340,10 @@
     }
     selectedTarget = target.id;
     const saved = target.profile;
-    const active = saved?.prompt && (!saved.automatic || profilePolicy.auto_create);
-    const grants = active && profilePolicy.inject_clients ? saved.clients.filter(c => target.clients.includes(c)) : [];
-    if (active && profilePolicy.inject_mcp && saved.mcp) grants.push('MCP / REST');
     $('.config-card-head',card).insertAdjacentHTML('beforeend',`<button class="btn sm" id="profile-edit">${saved ? '编辑画像' : '创建画像'}</button>`);
     if (targets.length > 1) {
       card.insertAdjacentHTML('beforeend',`<label class="form-group">画像所属身份<select class="cfg-input" id="profile-target"></select>
-        <small>每个身份各有一份画像。合并人物不会共享画像或读取权限。</small></label>`);
+        <small>选择要查看或编辑的身份。每个身份都有独立的画像。</small></label>`);
       const picker = $('#profile-target');
       for (const t of targets) {
         const state = t.excluded ? '已排除' : t.profile?.automatic ? '自动建档' : t.profile ? '单独设置' : '';
@@ -5621,18 +5357,18 @@
       };
     }
     card.insertAdjacentHTML('beforeend',`<div class="person-action">
-      <div><strong>${escapeHtml(target.label)}</strong><small>memory_search 的 profile_id 为 <code id="profile-id">${escapeHtml(target.id)}</code></small></div>
+      <div><strong>${escapeHtml(target.label)}</strong><small>画像 ID <code id="profile-id">${escapeHtml(target.id)}</code></small></div>
       <button class="btn sm" id="profile-copy">复制 ID</button></div>
-      ${saved ? `<dl><dt>管理方式</dt><dd>${saved.automatic ? 'Engram 自动建档 · 跟随全局授权' : '单独设置'}</dd>
+      ${saved ? `<dl><dt>管理方式</dt><dd>${saved.automatic ? '自动建档' : '单独设置'}</dd>
         ${saved.personality ? `<dt>性格与偏好</dt><dd>${escapeHtml(saved.personality)}</dd>` : ''}
         ${saved.tone ? `<dt>回复语气</dt><dd>${escapeHtml(saved.tone)}</dd>` : ''}
-        <dt>读取授权</dt><dd>${grants.map(name => `<span class="tag fact">${escapeHtml(name)}</span>`).join('') || (saved.prompt ? '无 · 请检查授权和全局开关' : '等待生成有效画像')}${grants.length ? '<small>机器人还需满足当前场景的注入规则。</small>' : ''}</dd></dl>
+        </dl>
         ${/^[ab]_/.test(target.id) ? profileLearningStatus(saved) : ''}
-        ${saved.prompt ? `<details><summary>预览注入内容</summary><div class="profile-text">${escapeHtml(saved.prompt)}</div></details>` : ''}
-        <div class="person-action"><small>${grants.includes('MCP / REST') && saved.mcp && profilePolicy.inject_mcp ? 'MCP / REST 可按此 ID 检索画像。' : 'MCP / REST 当前不可读取。'}</small>
+        ${saved.prompt ? `<details><summary>预览画像内容</summary><div class="profile-text">${escapeHtml(saved.prompt)}</div></details>` : ''}
+        <div class="person-action"><small>${saved.prompt ? '接入模块按需请求这份画像。' : '还没有可用的画像内容。'}</small>
         <button class="btn sm danger" id="profile-delete">删除画像</button></div>` :
-        target.id.startsWith('n_') ? '<p class="social-note">未核实账号无法确认本人发言，请手动填写画像。仅可授权 MCP / REST。</p>' :
-        `<p class="social-note">${target.excluded ? '已排除此身份。恢复后，Engram 可按全局设置自动建档。' : `${creationState(profilePolicy,profileModelOn)}。开启后，后台会轮流检查已有和新增身份，至少需要 ${profilePolicy.min_messages} 条不同的本人发言。`}</p>
+        target.id.startsWith('n_') ? '<p class="form-note">这个账号尚未核实，无法确认本人原话，请手动填写画像。</p>' :
+        `<p class="form-note">${target.excluded ? '已排除此身份。恢复后，Engram 可按全局设置自动建档。' : `${creationState(profileSettings,profileModelOn)}。自动建档至少需要 ${profileSettings.min_messages} 条不同的本人原话，且须由接入模块标为样本。`}</p>
         <div><button class="btn sm" id="profile-exclude">${target.excluded ? '恢复自动建档' : '排除此身份'}</button></div>`}`);
     const exclude = $('#profile-exclude');
     if (exclude) exclude.onclick = async () => {
@@ -5646,7 +5382,7 @@
     $('#profile-copy').onclick = () => copyText(target.id,'画像 ID');
     $('#profile-edit').onclick = () => editProfile(p,target);
     if (saved) $('#profile-delete').onclick = async () => {
-      if (!await confirmSocial('删除人物画像',`删除「${target.label} · ${target.id}」的画像并撤销读取授权？此操作无法撤销，原始记忆会保留。${target.id.startsWith('n_') ? '' : '此身份将排除在自动建档之外，可手动恢复。'}`,'删除画像')) return;
+      if (!await confirmPersonChange('删除人物画像',`确定删除「${target.label} · ${target.id}」的画像吗？删除后无法找回，原始记忆会保留。${target.id.startsWith('n_') ? '' : '此身份将排除在自动建档之外，除非手动恢复，否则不会重新建档。'}`,'删除画像')) return;
       $('#view-people').inert = true;
       try { await updateProfile(p,target,'DELETE'); }
       catch (error) { fail(error); }
@@ -5666,23 +5402,16 @@
     const dialog = $('#profile-dialog'), form = $('#profile-form'), saved = target.profile;
     const personality = $('#profile-personality'), tone = $('#profile-tone'), error = $('#profile-error');
     const save = $('#profile-save'), draft = $('#profile-draft'), suggestion = $('#profile-suggestion');
-    const account = target.id.startsWith('a_'), binding = target.id.startsWith('b_');
     const learning = $('#profile-learning');
-    $('#profile-learning-option').hidden = learning.disabled = !account && !binding;
+    $('#profile-learning-option').hidden = learning.disabled = !/^[ab]_/.test(target.id);
     learning.checked = !learning.disabled && saved?.learning === true;
-    const clients = account ? target.clients ?? profileClients : binding ? target.clients ?? [] : [];
-    const unavailable = (saved?.clients || []).filter(name => !clients.includes(name));
     $('#profile-title').textContent = saved ? '编辑人物画像' : '创建人物画像';
     $('#profile-identity').textContent = `${target.label} · ${target.id}`;
-    $('#profile-edit-note').textContent = (saved?.automatic ? '保存后改为单独管理，清除现有学习结果并重新学习。请重新勾选读取授权。' : target.excluded ? '保存后将解除排除并单独管理。' : '')
-      + (learning.disabled ? '请至少填写一项。' : '开启自动学习后可留空。') + '每项最多 300 字，请勿填写敏感信息。';
-    $('#profile-learning-note').textContent = `Engram 从最近 96 条有效本人发言中去重，至少 ${profilePolicy.min_messages} 条才发送给聊天模型，每次最多 12 条，每条最多 320 字。手写内容优先。关闭个人学习或更改读取授权后保存，会清除学习结果。`
-      + (!profileModelOn || !profilePolicy.learning_enabled ? '当前全局学习或画像模型已关闭，重新开启后才会运行。' : '');
-    $('#profile-access p').textContent = (account ? '可选择任意机器人。' : binding ? '绑定身份仅可授权对应机器人和 MCP / REST。' : '未核实账号仅可授权 MCP / REST。')
-      + '默认不授权。获授权的客户端可在该身份的不同对话中读取画像。'
-      + (unavailable.length ? `以下客户端已不可选，保存时将撤销授权。${unavailable.join('、')}` : '');
-    $('#profile-clients').innerHTML = clients.map((name,i) => `<label class="social-check"><input type="checkbox" name="client" value="${i}" ${!saved?.automatic && saved?.clients.includes(name) ? 'checked' : ''}>${escapeHtml(name)}</label>`).join('')
-      + `<label class="social-check"><input type="checkbox" id="profile-mcp" ${!saved?.automatic && saved?.mcp ? 'checked' : ''}>MCP / REST</label>`;
+    const canPause = !learning.disabled && !!saved?.revision;
+    $('#profile-edit-note').textContent = (saved?.automatic ? '保存后改为单独管理。' : target.excluded ? '保存后将解除排除并单独管理。' : '')
+      + (learning.disabled ? '请至少填写一项。' : canPause ? '手写内容可留空，已有的有效学习结果会保留。' : '开启自动学习后可留空。') + '每项最多 300 字，请勿填写敏感信息。';
+    $('#profile-learning-note').textContent = `只学习接入模块标为样本的本人原话。最近 96 条有效样本去重后至少有 ${profileSettings.min_messages} 条才会自动学习，每次最多发送 12 条给聊天模型，每条最多 320 字。手写内容优先。`
+      + (!profileModelOn || !profileSettings.learning_enabled ? '当前全局学习或画像模型已关闭，重新开启后才会运行。' : '');
     personality.value = saved?.personality || '';
     tone.value = saved?.tone || '';
     suggestion.hidden = true;
@@ -5698,27 +5427,24 @@
       countInput(input);
       input.oninput = () => { countInput(input); error.textContent = ''; };
     }
-    const values = () => ({personality:personality.value,tone:tone.value,learning:!learning.disabled && learning.checked,
-      clients:$$('[name=client]:checked',form).map(el => clients[el.value]),mcp:$('#profile-mcp').checked});
+    const values = () => ({personality:personality.value.trim(),tone:tone.value.trim(),learning:!learning.disabled && learning.checked});
     const initial = JSON.stringify(values());
     let saving = false, pending;
     async function cancel() {
       if (saving) return;
-      if (initial !== JSON.stringify(values()) && !await confirmSocial('放弃修改','关闭后将丢失未保存的画像和授权修改。','放弃修改')) return;
+      if (initial !== JSON.stringify(values()) && !await confirmPersonChange('放弃修改','关闭后将丢失未保存的画像修改。','放弃修改')) return;
       pending?.abort();
       dialog.close();
     }
     $('#profile-cancel').onclick = cancel;
     dialog.oncancel = event => { event.preventDefault(); cancel(); };
-    draft.hidden = !account && !binding;
+    draft.hidden = learning.disabled;
     draft.disabled = !profileModelOn;
     save.disabled = false;
     draft.textContent = profileModelOn ? 'AI 草拟' : '画像模型已停用';
     draft.onclick = async () => {
-      const confirmed = askConfirm({title:'用本人发言草拟画像',danger:false,confirmLabel:'发送并草拟',
-        message:`确认后，Engram 将从「${target.label} · ${target.id}」最近 96 条有效本人发言中去重，优先选取不同记忆的片段，最多发送 12 条给配置的聊天模型，每条最多 320 字。草稿不会自动保存，也不会覆盖现有输入。`});
-      $('#confirm-cancel').focus();
-      if (!await confirmed) return;
+      if (!await confirmPersonChange('用原话样本草拟画像',
+        `仅使用接入模块标为样本的本人原话。Engram 会从「${target.label} · ${target.id}」最近 96 条有效样本中去重，最多发送 12 条给聊天模型，每条最多 320 字。草稿不会自动保存，也不会覆盖现有输入。`, '发送并草拟', false)) return;
       pending = new AbortController();
       draft.disabled = save.disabled = true;
       draft.textContent = '草拟中…';
@@ -5729,12 +5455,12 @@
         if (pending.signal.aborted) return;
         const fields = [[personality,result.personality],[tone,result.tone]].filter(([,text]) => text?.trim());
         if (!fields.length) throw new Error('没有可用的草稿内容，请手动填写。');
-        $('#profile-suggestion-title').textContent = `AI 草稿 · 参考了 ${result.count} 条本人发言`;
+        $('#profile-suggestion-title').textContent = `AI 草稿 · 参考了 ${result.count} 条原话样本`;
         $('#profile-suggestion-text').textContent = [result.personality && `性格与偏好　${result.personality}`,result.tone && `回复语气　${result.tone}`].filter(Boolean).join('\n');
         suggestion.hidden = false;
         $('#profile-suggestion-title').focus();
         $('#profile-apply').onclick = async () => {
-          if (fields.some(([input]) => input.value.trim()) && !await confirmSocial('填入 AI 草稿','草稿会替换对应栏内的现有文字，读取授权保持不变。','替换文字')) return;
+          if (fields.some(([input]) => input.value.trim()) && !await confirmPersonChange('填入 AI 草稿','草稿会替换对应栏内的现有文字。','替换文字')) return;
           for (const [input,text] of fields) {
             input.value = text;
             countInput(input);
@@ -5755,14 +5481,12 @@
       event.preventDefault();
       if (save.disabled) return;
       const fields = values();
-      if (!fields.learning && !fields.personality.trim() && !fields.tone.trim()) return showError('请填写性格与偏好、回复语气或开启自动学习。');
+      if (!canPause && !fields.learning && !fields.personality && !fields.tone) return showError(learning.disabled ? '请至少填写一项画像内容。' : '请填写性格与偏好、回复语气或开启自动学习。');
       const invalid = $('[aria-invalid=true]',form);
       if (invalid) { invalid.focus(); return; }
       if (fields.learning && !saved?.learning) {
-        const confirmed = askConfirm({title:'开启画像自动学习',danger:false,confirmLabel:'同意并开启',
-          message:`为「${target.label} · ${target.id}」开启自动学习并保存画像？${$('#profile-learning-note').textContent}`});
-        $('#confirm-cancel').focus();
-        if (!await confirmed) return;
+        if (!await confirmPersonChange('开启画像自动学习',
+          `为「${target.label} · ${target.id}」开启自动学习并保存画像？${$('#profile-learning-note').textContent}`, '开启并保存', false)) return;
       }
       saving = form.inert = true;
       save.textContent = '保存中…';
@@ -5786,7 +5510,7 @@
     const question = link?.id < 0 ? `解除「${linkName(link)}」的 AI 关联？系统会记住本次纠正，保留双方原始记录。`
       : link ? `解除「${linkName(link)}」这条手动关联？`
       : `确认「${personName(p)}」与「${personName(other)}」是同一个人？合并后可以解除这条关联。`;
-    if (!await confirmSocial(link ? '解除人物关联' : '合并人物',question,link ? '解除关联' : '确认合并')) return;
+    if (!await confirmPersonChange(link ? '解除人物关联' : '合并人物',question,link ? '解除关联' : '确认合并')) return;
     $('#view-people').inert = true;
     try {
       const body = link ? {id:link.id} : {left:p.id,right:other.id};
@@ -5979,47 +5703,39 @@
   const ADVANCED_SCHEMA = {
     features: {
       title: '全局功能',
-      note: '点击功能查看设置。下方的开关对所有机器人生效，开启后仍需满足原有的令牌授权和会话范围。',
+      note: '这些开关对所有接入模块生效。接入模块决定何时调用已开启的功能，以及请求哪些数据。',
       headings: {recognition:'身份识别',person_facts:'个人记录',conversation_policy:'对话与跟进',timeline:'检索与反馈'},
       fields: [
-        ['recognition', '熟人识别', '在召回和社交上下文中提示是否认识对方。关闭后仍可读取已授权的画像。', null, null, 'bool'],
-        ['identity_inference', '跨平台身份推断', '允许获授权的机器人查询候选及管理推断关联。关闭后保留现有关联。', null, null, 'bool'],
-        ['encounters', '群内相遇查询', '仅限令牌明确授权的群适配器和账号来源。', null, null, 'bool'],
-        ['person_facts', '人物事实', '允许查询、写入和更正带原话依据的个人事实。画像授权独立管理。', null, null, 'bool'],
-        ['episodes', '共同经历', '允许按发言人查询、读取和更新共同经历及历史版本。', null, null, 'bool'],
-        ['relationship', '关系状态', '允许读写熟悉度、好感度、信任度和最近互动等数值。', null, null, 'bool'],
+        ['recognition', '熟人识别', '在召回和社交上下文中提示是否认识对方。关闭后仍可按需请求画像。', null, null, 'bool'],
+        ['identity_inference', '跨平台身份推断', '查询可能属于同一人的账号，确认或撤销身份关联。关闭后保留现有关联。', null, null, 'bool'],
+        ['encounters', '群内相遇查询', '根据接入模块指定的账号和群聊范围查询相遇记录。', null, null, 'bool'],
+        ['person_facts', '人物事实', '查询、写入和更正有本人原话佐证的个人事实。', null, null, 'bool'],
+        ['episodes', '共同经历', '按发言人查询和更新共同经历，查看历史版本。', null, null, 'bool'],
+        ['relationship', '关系状态', '读写熟悉度、好感度、信任度和最近互动时间等信息。', null, null, 'bool'],
         ['relationship_trends', '情绪与关系趋势', '需启用关系状态。按 UTC 日汇总最近 90 天的关系变化。停用后暂停统计与查询。', null, null, 'bool'],
-        ['relationship_events', '互动事件', '需启用关系状态。允许机器人凭本人原话调整好感与信任，同一条原话只计一次。', null, null, 'bool'],
-        ['conversation_policy', '接话与安静偏好', '保存每个人的免打扰时间和授权。默认不允许插话和主动跟进。Engram 只提供建议。', null, null, 'bool'],
-        ['followups', '未完成话题', '需启用共同经历和接话偏好。跟进前再次核对时间、证据和授权，不会自行发消息。', null, null, 'bool'],
-        ['room_terms', '群内用语', '只允许引用同一频道公开归档的原话。个人和跨群共享记录不能作为依据。', null, null, 'bool'],
+        ['relationship_events', '互动事件', '需启用关系状态。根据本人原话调整好感与信任，同一条原话只计一次。', null, null, 'bool'],
+        ['conversation_policy', '对话偏好', '保存和查询个人对话偏好。接入模块决定何时接话、是否主动跟进以及发言频率。', null, null, 'bool'],
+        ['followups', '话题跟进', '需启用共同经历和对话偏好。保存、查询、撤销和认领跟进记录，防止多个请求重复认领。', null, null, 'bool'],
+        ['room_terms', '群内用语', '以同一频道公开归档的原话为依据，记录和查询群内用语。', null, null, 'bool'],
         ['persona_state', '角色近况', '保存当前会话里角色的心情、兴趣和话题偏好，个人与频道分开。', null, null, 'bool'],
-        ['timeline', '原话时间线', '允许按发言时间检索和翻阅当前会话原话。', null, null, 'bool'],
-        ['graph_search', '多跳图谱搜索', '允许从记忆出发沿关系查找更多证据。普通召回的直接关联和管理页星云图不受影响。', null, null, 'bool'],
-        ['history_semantic', '历史语义检索', '需开启向量召回，并向令牌授权历史来源与语义检索。关闭后历史召回仍可使用全文和图谱。', null, null, 'bool'],
-        ['feedback', '记忆反馈', '允许机器人提交和查询反馈记录。关闭后保留已有记录。', null, null, 'bool'],
+        ['timeline', '原话时间线', '按发言时间检索和翻阅当前会话的原话。', null, null, 'bool'],
+        ['graph_search', '多跳图谱搜索', '从记忆出发，沿关系查找更多证据。普通召回的直接关联和管理页星云图不受影响。', null, null, 'bool'],
+        ['history_semantic', '历史语义检索', '需启用向量召回。接入模块请求语义或深度检索时，查询文本会发送给嵌入模型。关闭后仍可使用全文和图谱检索。', null, null, 'bool'],
+        ['feedback', '记忆反馈', '提交和查询反馈记录。关闭后保留已有记录。', null, null, 'bool'],
         ['feedback_ranking', '按反馈调整排序', '需启用记忆反馈。仅调整本人当前会话中已命中的记忆，反馈影响随时间减弱。', null, null, 'bool'],
       ],
     },
     profiles: {
       title: '人物画像',
-      headings: {learn_private:'全局场景默认值', scene_rules:'指定场景', min_messages:'学习频率与依据', auto_clients:'自动创建的画像 · 默认读取授权', inject_clients:'所有画像 · 注入总开关'},
+      note: '只有接入模块标为样本的本人原话才用于草拟和学习。接入模块按需请求画像，自行决定如何使用。',
+      headings: {min_messages:'学习频率与样本数量'},
       fields: [
-        ['auto_create', '允许 Engram 自动创建画像', '检查已有和新增的稳定账号及绑定身份。保留单独设置，跳过已排除的身份。关闭后暂停自动画像的更新和读取。', null, null, 'bool'],
-        ['learning_enabled', '后台自动学习', '控制自动建档和逐人开启的学习任务。暂停后保留已有画像和读取授权。', null, null, 'bool'],
-        ['model_enabled', '允许画像使用聊天模型', '用于草拟和后台学习。可独立启用，与精排共用服务地址、模型、密钥和超时。', null, null, 'inherit'],
-        ['learn_private', '从私聊学习', '允许草拟和后台学习使用私聊中的本人发言。', null, null, 'bool'],
-        ['learn_group', '从群聊学习', '仅采集能确认作者的本人发言。群聊与私聊中同一平台账号的发言共同形成一份画像。', null, null, 'bool'],
-        ['inject_private', '私聊注入画像', '在私聊检索时向获授权的机器人提供当前发言者的画像。', null, null, 'bool'],
-        ['inject_group', '群聊注入画像', '在群聊中按当前发言者提供画像，可能包含从私聊学到的交流偏好。', null, null, 'bool'],
-        ['scene_rules', '指定场景', '', null, null, 'scenes'],
-        ['min_messages', '最少本人发言数', '从最近 96 条有效本人发言中去重，达到门槛才调用模型（3–12 条）。', '1', '3', 'number', '12'],
+        ['auto_create', '自动建档', '为样本达标的账号和绑定身份创建画像，跳过已排除或单独设置的身份。关闭后暂停自动建档和这些画像的更新，已有画像仍可读取。', null, null, 'bool'],
+        ['learning_enabled', '后台自动学习', '控制自动建档和单独开启的学习任务。暂停后保留已有画像。', null, null, 'bool'],
+        ['model_enabled', '画像使用聊天模型', '用于草拟和后台学习。可独立启用，与精排共用服务地址、模型、密钥和超时设置。', null, null, 'inherit'],
+        ['min_messages', '最少样本数', '最近 96 条有效原话样本去重后，达到此数量才开始自动学习（3–12 条）。', '1', '3', 'number', '12'],
         ['interval_seconds', '任务间隔（秒）', '每轮最多请求一次模型，完成后再等待 5–3600 秒。', '1', '5', 'number', '3600'],
-        ['refresh_minutes', '成功后复查间隔（分钟）', '每人学习成功后等待 1–10080 分钟再检查，依据未变时跳过模型调用。', '1', '1', 'number', '10080'],
-        ['auto_clients', '允许读取的机器人', '按令牌名称授权，适用于已有与未来的自动画像。绑定身份只允许对应机器人。留空时仅供管理端查看，MCP 另行授权。', null, null, 'clients'],
-        ['auto_mcp', '允许 MCP / REST 读取', '持有相应访问权限的客户端可以通过准确的画像 ID 检索。默认不授权。', null, null, 'bool'],
-        ['inject_clients', '机器人画像注入', '对所有自动和单独管理的画像生效。开启后，仅向已授权的机器人返回画像。', null, null, 'bool'],
-        ['inject_mcp', 'MCP / REST 画像注入', '控制画像工具和带画像 ID 的记忆检索。关闭后仍可使用普通记忆检索。', null, null, 'bool'],
+        ['refresh_minutes', '成功后复查间隔（分钟）', '每个身份学习成功后等待 1–10080 分钟再检查。样本未变时不调用模型。', '1', '1', 'number', '10080'],
       ],
     },
     lifecycle: {
@@ -6055,7 +5771,7 @@
         ['list_limit', '列表每页上限', '分页查询最大条数（1–500，默认 50）', '1', '1'],
       ],
     },
-    astrbot: {
+    conversation: {
       title: '会话记忆服务',
       fields: [
         ['recall_limit', '默认召回条数', '每次召回返回的摘要条数（1–100，默认 8）', '1', '1'],
@@ -6071,7 +5787,7 @@
       isBytes: true,
       fields: [
         ['mcp_bytes', 'MCP 请求体上限', '1 B – 64 MiB（默认 262144）', '1', '1'],
-        ['astrbot_bytes', '会话记忆请求体上限', '1 B – 256 MiB（默认 4194304）', '1', '1'],
+        ['conversation_bytes', '会话记忆请求体上限', '1 B – 256 MiB（默认 4194304）', '1', '1'],
       ],
     },
     vector: {
@@ -6105,7 +5821,7 @@
       title: '图片补描述（可选）',
       code: 'settings.vision',
       fields: [
-        ['enabled', '启用图片补描述', '需同时开启 MaiBot 插件的图片补描述。缺少描述时，原图会发送到以下服务。', null, null, 'bool'],
+        ['enabled', '启用图片补描述', '接入模块也需启用图片补描述。缺少描述时，原图会发送到以下服务。', null, null, 'bool'],
         ['api_format', '接口协议', 'OpenAI 兼容（/chat/completions）或 Gemini 原生（:generateContent）', null, null, 'api_format'],
         ['base_url', '视觉服务地址', 'OpenAI 含 /v1；Gemini 填根地址或 /v1beta（如 https://generativelanguage.googleapis.com）', null, null, 'text'],
         ['api_key', 'API 密钥', '仅用于服务端调用视觉模型', null, null, 'text'],
@@ -6175,14 +5891,8 @@
       el.hidden = el.dataset.section !== tab && !(tab === 'limits' && el.dataset.section === 'body');
     });
     $('#advanced-settings').hidden = !ADVANCED_SCHEMA[tab];
-    $('#view-config .notice-banner').hidden = tab === 'accounts';
-    $('#save-config').hidden = $('#reset-config').hidden = tab === 'accounts';
-    if (tab === 'social') renderSocial();
-    if (tab === 'profiles' && configEditor.value) {
-      try { renderProfileClients(JSON.parse(configEditor.value)); } catch { setJsonBadge(false); }
-    }
   }
-  for (const [tab, label] of Object.entries({general:'基础设置',features:'全局功能',profiles:'人物画像',lifecycle:'生命周期',accounts:'账号共享',social:'社交共享',astrbot:'会话记忆',search:'检索排序',vector:'向量召回',rerank:'聊天与精排',vision:'图片补描述',limits:'容量限制',json:'完整 JSON'})) {
+  for (const [tab, label] of Object.entries({general:'基础设置',features:'全局功能',profiles:'人物画像',lifecycle:'生命周期',conversation:'会话记忆',search:'检索排序',vector:'向量召回',rerank:'聊天与精排',vision:'图片补描述',limits:'容量限制',json:'完整 JSON'})) {
     const button = document.createElement('button');
     button.type = 'button';
     button.dataset.configTab = tab;
@@ -6225,24 +5935,24 @@
     $(`[data-config-tab="${section}"]`).focus();
   }
 
-  function renderPolicySummary(doc) {
+  function renderSettingsSummary(doc) {
     const s = doc.settings || {}, p = s.profiles || {}, chat = s.rerank || {};
     const modelOn = p.model_enabled ?? chat.enabled;
     const ready = modelOn && chat.base_url?.trim() && chat.model?.trim();
     const state = creationState(p, ready);
-    const status = $('#profile-policy strong');
+    const status = $('#profile-summary strong');
     if (!status) return;
     status.textContent = state;
     status.classList.toggle('warn', !!p.auto_create && (!ready || p.learning_enabled === false));
-    const allowed = (p.inject_clients !== false && p.auto_clients?.length) || (p.inject_mcp !== false && p.auto_mcp);
-    $('#profile-policy span').textContent = (modelOn && !ready ? '请先填写聊天模型的服务地址和名称。' : modelOn ? `使用 ${chat.model}，每次最多发送 12 条本人发言，每条最多 320 字。` : '请先允许画像使用聊天模型，或开启精排并选择跟随精排。')
-      + (p.auto_create && !allowed ? '当前自动画像仅供管理端查看。' : '');
+    $('#profile-summary span').textContent = modelOn && !ready ? '请先填写聊天模型的服务地址和名称。'
+      : modelOn ? `使用 ${chat.model}，每次最多发送 12 条原话样本，每条最多 320 字。`
+      : '如需草拟或自动学习，请启用「画像使用聊天模型」，或开启精排并选择「跟随精排开关」。';
     const overview = $('#feature-overview');
     for (const [key, label, on, hint] of [
       ['profiles','自动建档',p.auto_create && ready && p.learning_enabled !== false, p.auto_create ? '暂停' : '关闭'],
       ['lifecycle','分类时效',s.lifecycle?.enabled !== false], ['vector','向量召回',s.vector?.enabled],
       ['rerank','聊天精排',chat.enabled], ['vision','图片补描述',s.vision?.enabled],
-      ['accounts','账号共享',s.accounts?.enabled !== false], ['social','社交共享',s.social?.enabled], ['general','机器人授权',false,'管理']
+      ['general','接入令牌',false,'管理']
     ]) {
       let button = $(`[data-jump="${key}"]`,overview);
       if (!button) {
@@ -6256,73 +5966,6 @@
       tag.classList.toggle('on',!!on);
       tag.textContent = (on ? '开启' : hint || '关闭') + ' ›';
     }
-  }
-
-  function renderProfileClients(doc) {
-    const panel = $('#cfg-auto-clients');
-    if (!panel) return;
-    panel.replaceChildren();
-    const names = (doc.http?.adapter_tokens || []).map(t => t.name).filter(n => n?.trim());
-    const selected = new Set(doc.settings?.profiles?.auto_clients || []);
-    for (const name of new Set([...names, ...selected])) {
-      const valid = names.filter(n => n === name).length === 1;
-      const label = document.createElement('label'), check = document.createElement('input');
-      check.type = 'checkbox'; check.checked = selected.has(name);
-      check.disabled = !valid && !check.checked;
-      check.onchange = () => {
-        if (check.checked) selected.add(name); else selected.delete(name);
-        mutateTopConfig(value => { ((value.settings ??= {}).profiles ??= {}).auto_clients = [...selected]; });
-        if (!valid) check.disabled = true;
-      };
-      label.className = 'social-check';
-      label.append(check, name + (valid ? '' : '（名称缺失或重复，请取消授权）'));
-      panel.appendChild(label);
-    }
-    if (!panel.childElementCount) panel.textContent = '请先在「基础设置」中添加机器人令牌。';
-  }
-
-  function renderProfileScenes(card, initial) {
-    const rules = Array.isArray(initial) ? initial.map(rule => ({...rule})) : [];
-    const panel = document.createElement('div');
-    panel.id = 'profile-scenes';
-    panel.innerHTML = `<p class="social-note">可单独覆盖学习或注入。适配器留空时匹配所有平台的同一群号或会话 ID，填写后该规则优先。关闭学习会停用依赖该场景的学习结果，保留手写内容和原始记忆。</p>
-      <div class="scene-actions"><button type="button" id="add-profile-group" class="btn sm">添加群聊</button><button type="button" id="add-profile-chat" class="btn sm">添加会话</button></div>`;
-    const actions = $('.scene-actions',panel);
-    const save = () => mutateTopConfig(doc => { ((doc.settings ??= {}).profiles ??= {}).scene_rules = rules; });
-    function append(rule, group) {
-      const row = document.createElement('div');
-      row.className = 'scene-rule';
-      row.innerHTML = `<header><strong>${group ? '群聊' : '指定会话'}</strong><button type="button" class="btn sm danger">移除</button></header>
-        <label>${group ? '群号 / 群 ID' : '完整会话 ID'}<input class="cfg-input" data-scene="conversation" placeholder="${group ? '例如 123456' : '例如 private:123456'}"></label>
-        <label>适配器（可选）<input class="cfg-input" data-scene="adapter" placeholder="全部适配器"></label>`;
-      for (const key of ['conversation','adapter']) {
-        const field = $(`[data-scene="${key}"]`,row);
-        const prefix = group && key === 'conversation' ? 'group:' : '';
-        field.value = (rule[key] || '').slice(prefix.length);
-        field.oninput = () => { rule[key] = prefix + field.value.trim(); save(); };
-      }
-      for (const [key, name] of [['learn','学习'],['inject','注入']]) {
-        const label = document.createElement('label'), select = document.createElement('select');
-        select.className = 'cfg-input'; select.dataset.scene = key;
-        select.add(new Option('继承','')); select.add(new Option('启用','true')); select.add(new Option('停用','false'));
-        select.value = rule[key] == null ? '' : String(rule[key]);
-        select.onchange = () => { rule[key] = select.value === '' ? null : select.value === 'true'; save(); };
-        label.append(name,select); row.append(label);
-      }
-      $('button',row).onclick = () => {
-        rules.splice(rules.indexOf(rule),1); row.remove(); save(); $('button',actions).focus();
-      };
-      actions.before(row);
-      return row;
-    }
-    for (const rule of rules) append(rule, rule.conversation?.startsWith('group:'));
-    for (const group of [true,false]) {
-      $(group ? '#add-profile-group' : '#add-profile-chat',panel).onclick = () => {
-        const rule = {conversation:group ? 'group:' : '', adapter:'', learn:null, inject:null};
-        rules.push(rule); save(); $('input',append(rule,group)).focus();
-      };
-    }
-    card.append(panel);
   }
 
   function syncFormsFromConfig(value) {
@@ -6346,11 +5989,11 @@
       card.dataset.section = group;
       card.innerHTML =
         '<div class="config-card-head"><h2>' + escapeHtml(meta.title) + '</h2>' + (meta.code ? '<code>' + escapeHtml(meta.code) + '</code>' : '') + '</div>';
-      if (meta.note) card.insertAdjacentHTML('beforeend',`<p class="social-note">${escapeHtml(meta.note)}</p>`);
+      if (meta.note) card.insertAdjacentHTML('beforeend',`<p class="form-note">${escapeHtml(meta.note)}</p>`);
       if (group === 'features') card.insertAdjacentHTML('beforeend','<div id="feature-overview"></div>');
       if (group === 'profiles') {
-        card.insertAdjacentHTML('beforeend','<div id="profile-policy"><p class="social-note" role="status"><strong></strong><span></span></p><button type="button" class="btn sm">配置聊天模型</button></div>');
-        $('#profile-policy button',card).onclick = () => openConfigSection('rerank');
+        card.insertAdjacentHTML('beforeend','<div id="profile-summary"><p class="form-note" role="status"><strong></strong><span></span></p><button type="button" class="btn sm">配置聊天模型</button></div>');
+        $('#profile-summary button',card).onclick = () => openConfigSection('rerank');
       }
 
       if (meta.hasWeights) {
@@ -6368,11 +6011,9 @@
         row.className = 'cfg-field';
         const path = key.split('.'), field = path.pop();
         const val = path.reduce((v,k) => v?.[k],value?.settings?.[group])?.[field];
-        if (type === 'scenes') { renderProfileScenes(card,val); continue; }
         const id = `cfg-${group}-${key.replaceAll('.','-')}`;
         const human = meta.isBytes && val ? ' · ' + fmtBytes(val) : '';
-        const tag = type === 'clients' ? 'div' : 'label';
-        row.innerHTML = `<${tag} class="cfg-label" ${tag === 'label' ? `for="${id}"` : ''}><strong>${escapeHtml(label)}</strong><span>${escapeHtml(hint)}<em data-human>${escapeHtml(human)}</em></span></${tag}>`;
+        row.innerHTML = `<label class="cfg-label" for="${id}"><strong>${escapeHtml(label)}</strong><span>${escapeHtml(hint)}<em data-human>${escapeHtml(human)}</em></span></label>`;
         const commit = next => {
           const doc = mutateTopConfig(d => {
             const sec = path.reduce((v,k) => v[k] ??= {}, ((d.settings ??= {})[group] ??= {}));
@@ -6382,10 +6023,7 @@
           if (doc && meta.hasWeights) updateWeightViz(doc.settings.search);
         };
         let input;
-        if (type === 'clients') {
-          input = document.createElement('div');
-          input.setAttribute('role','group');
-        } else if (type === 'api_format') {
+        if (type === 'api_format') {
           input = document.createElement('select');
           input.className = 'cfg-input';
           input.innerHTML = '<option value="openai">OpenAI 兼容</option><option value="gemini">Gemini 原生</option>';
@@ -6397,7 +6035,7 @@
           input.innerHTML = '<option value="true">启用</option><option value="false">停用</option>';
           if (type === 'inherit') input.prepend(new Option('跟随精排开关',''));
           const defaultOn = group === 'features' || group === 'lifecycle' ||
-            (group === 'profiles' && ['learning_enabled','inject_clients','inject_mcp','learn_private','inject_private'].includes(key)) ||
+            (group === 'profiles' && key === 'learning_enabled') ||
             (group === 'vector' && key === 'embed_on_write');
           input.value = type === 'inherit' && val == null ? '' : String(val ?? defaultOn);
           input.onchange = () => commit(input.value === '' ? null : input.value === 'true');
@@ -6431,7 +6069,7 @@
             }
           };
         }
-        input.id = type === 'clients' ? 'cfg-auto-clients' : id;
+        input.id = id;
         row.appendChild(input);
         input.setAttribute('aria-label', label);
         const help = $('.cfg-label span', row);
@@ -6441,7 +6079,7 @@
       }
       container.appendChild(card);
     }
-    renderPolicySummary(value);
+    renderSettingsSummary(value);
     syncTokenVisibility();
     selectConfigTab(configTab);
     updateWeightViz(value?.settings?.search);
@@ -6452,7 +6090,7 @@
       const doc = JSON.parse(configEditor.value);
       mutator(doc);
       configEditor.value = JSON.stringify(doc, null, 2) + '\n';
-      renderPolicySummary(doc);
+      renderSettingsSummary(doc);
       $('#config-status').textContent = '';
       setJsonBadge(true);
       updateDirtyState();
@@ -6475,30 +6113,6 @@
     }
   }
 
-  let availableHistorySources = [];
-
-  async function loadHistorySources() {
-    const button = $('#refresh-history-sources');
-    const status = $('#history-sources-status');
-    if (button.disabled) return;
-    button.disabled = true;
-    status.textContent = '正在读取…';
-    try {
-      availableHistorySources = await api('/api/admin/history-sources');
-      status.textContent = availableHistorySources.length ? `${availableHistorySources.length} 个来源` : '当前库暂无已导入来源';
-      try {
-        renderAdapterTokens(JSON.parse(configEditor.value)?.http?.adapter_tokens);
-      } catch {
-        // The JSON editor will sync the form once the draft is valid again.
-      }
-    } catch (error) {
-      status.textContent = '读取历史来源失败：' + error.message;
-    } finally {
-      button.disabled = false;
-    }
-  }
-
-  $('#refresh-history-sources').onclick = loadHistorySources;
   const commaList = text => [...new Set(text.split(/[,，]/).map(v => v.trim()).filter(Boolean))];
   $('#cfg-hosts').oninput = e => mutateTopConfig(doc => { (doc.http ??= {}).allowed_hosts = commaList(e.target.value); });
 
@@ -6513,44 +6127,6 @@
         input.value = token?.[key] ?? '';
         input.oninput = () => edit(entry => { entry[key] = input.value; });
       }
-      const granted = new Set(Array.isArray(token?.history_sources) ? token.history_sources : []);
-      const choices = $('[data-history-choices]', row);
-      const all = $('[data-history-all]', row);
-      const linked = $('[data-history-linked]', row);
-      linked.checked = token?.linked_history_only === true;
-      linked.onchange = () => edit(entry => { entry.linked_history_only = linked.checked; });
-      const semantic = $('[data-history-semantic]', row);
-      semantic.checked = token?.history_semantic === true;
-      semantic.onchange = () => edit(entry => { entry.history_semantic = semantic.checked; });
-      const identity = $('[data-identity-inference]', row);
-      identity.checked = token?.identity_inference === true;
-      identity.onchange = () => edit(entry => { entry.identity_inference = identity.checked; });
-      for (const input of $$('[data-token-list]',row)) {
-        const key = input.dataset.tokenList;
-        input.value = token?.[key]?.join(', ') || '';
-        input.oninput = () => edit(entry => { entry[key] = commaList(input.value); });
-      }
-      all.checked = token?.all_history_sources === true;
-      all.onchange = () => {
-        edit(entry => { entry.all_history_sources = all.checked; });
-        for (const input of $$('input', choices)) input.disabled = all.checked;
-      };
-      for (const source of new Set([...availableHistorySources, ...granted])) {
-        const label = document.createElement('label');
-        const input = document.createElement('input');
-        input.type = 'checkbox';
-        input.checked = granted.has(source);
-        input.disabled = all.checked;
-        label.append(input, ' ' + source + (availableHistorySources.includes(source) ? '' : '（当前库未发现）'));
-        choices.append(label);
-        input.onchange = () => edit(entry => {
-          const sources = new Set(entry.history_sources);
-          if (input.checked) sources.add(source);
-          else sources.delete(source);
-          entry.history_sources = [...sources];
-        });
-      }
-      if (!choices.childElementCount) choices.textContent = '暂无来源';
       $('[data-token-generate]', row).onclick = () => {
         const input = $('[data-token-field="token"]', row);
         input.value = generateToken();
@@ -6569,7 +6145,7 @@
     const doc = mutateTopConfig(doc => {
       doc.http ??= {};
       doc.http.adapter_tokens ??= [];
-      doc.http.adapter_tokens.push({name: '', token: generateToken(), history_semantic: false});
+      doc.http.adapter_tokens.push({name: '', token: generateToken()});
     });
     if (doc) {
       renderAdapterTokens(doc.http.adapter_tokens);
@@ -6655,8 +6231,6 @@
     setJsonBadge(true);
     syncFormsFromConfig(value);
     updateDirtyState();
-    loadHistorySources();
-    loadAccounts().catch(fail);
   }
 
   $('#save-config').onclick = async () => {
@@ -6679,30 +6253,9 @@
       return;
     }
     const p = value?.settings?.profiles || {}, chat = value?.settings?.rerank || {};
-    const seen = new Set();
-    for (const [index,rule] of (Array.isArray(p.scene_rules) ? p.scene_rules : []).entries()) {
-      const chat = rule?.conversation, adapter = rule?.adapter ?? '';
-      const key = JSON.stringify([chat,adapter]);
-      const problem = (!chat || chat === 'group:' || chat === 'private:' || [chat,adapter].some(s => typeof s !== 'string' || s.trim() !== s || [...s].length > 512 || /[*\u0000-\u001f\u007f-\u009f]/.test(s)))
-        ? '请填写有效的群号或会话 ID，不能使用通配符。'
-        : seen.has(key) ? '同一适配器与会话只能配置一次。'
-        : rule.learn == null && rule.inject == null ? '请至少指定学习或注入中的一项。' : '';
-      if (problem) {
-        selectConfigTab('profiles');
-        $('#config-status').textContent = `第 ${index+1} 条场景规则 · ${problem}`;
-        $$('.scene-rule', $('#profile-scenes'))[index]?.querySelector(rule?.learn == null && rule?.inject == null && chat && chat !== 'group:' ? 'select' : 'input')?.focus();
-        return;
-      }
-      seen.add(key);
-    }
     if ((p.model_enabled ?? chat.enabled) && (typeof chat.model !== 'string' || !chat.model.trim() || !/^https?:\/\//.test(chat.base_url))) {
       selectConfigTab('rerank');
       $('#config-status').textContent = '请填写聊天模型名称和以 http:// 或 https:// 开头的服务地址。';
-      return;
-    }
-    if (Array.isArray(p.auto_clients) && p.auto_clients.some(name => !Array.isArray(value.http?.adapter_tokens) || value.http.adapter_tokens.filter(t => t?.name === name).length !== 1)) {
-      selectConfigTab('profiles');
-      $('#config-status').textContent = '自动画像授权中有已移除或重名的机器人，请取消对应授权。';
       return;
     }
     const weights = value?.settings?.vector?.route_weights;
@@ -6711,23 +6264,12 @@
       $('#config-status').textContent = '向量召回的三项融合权重不能同时为 0。';
       return;
     }
-    const issue = socialConfigIssue(value);
-    if (issue) {
-      $('#config-status').textContent = '社交共享配置无效。' + issue;
-      return;
-    }
     const previous = JSON.parse(initialConfigJson || '{}').settings?.profiles || {};
     if (p.auto_create && !previous.auto_create) {
       const snapshot = configEditor.value;
-      if (!await askConfirm({title:'允许自动创建人物画像',danger:false,confirmLabel:'允许并保存',
-        message:'启用后，Engram 会检查已有和新增身份。后台学习与画像模型开启时，会把每人最多 12 条有效本人发言发送给聊天模型，每条最多 320 字。自动画像按全局授权提供给客户端。已排除和单独设置的身份保持原样。'})) return;
+      if (!await askConfirm({title:'开启自动建档',danger:false,confirmLabel:'开启并保存',
+        message:'Engram 会检查已有和新增身份，跳过已排除或单独设置的身份。后台学习与画像模型开启后，只有接入模块标为样本的本人原话才会发送给聊天模型，每次最多 12 条，每条最多 320 字。接入模块按需请求画像。'})) return;
       if (configEditor.value !== snapshot) return;
-    }
-    const transfers = socialTransfers(value);
-    if (transfers.length) {
-      const snapshot = configEditor.value;
-      if (!await confirmSocial('核对身份变化', `绑定 ${transfers.join('、')} 已更换身份或接入客户端，仍沿用原有授权或核准记忆。确认允许新身份继续使用这些权限？`, '确认并保存')) return;
-      if (configEditor.value !== snapshot) { toast('配置草稿已变化，请重新核对后再保存。', 'error'); return; }
     }
     saveBtn.disabled = true;
     saveBtn.textContent = '保存中…';
@@ -6742,7 +6284,6 @@
       configEditor.value = initialConfigJson;
       syncFormsFromConfig(saved);
       updateDirtyState();
-      loadAccounts().catch(fail);
       toast(pending.length ? '配置已保存，部分设置等待重启' : '配置已保存并立即生效', 'ok');
     } catch (error) {
       $('#config-status').textContent = error.message;
@@ -6750,654 +6291,6 @@
       $('#view-config').inert = false;
       saveBtn.disabled = false;
       saveBtn.textContent = '保存配置';
-    }
-  };
-
-  // ---- 社交共享。表单和完整 JSON 共用 configEditor 这一份草稿。 ----
-  const socialScopeKeys = ['adapter', 'conversation', 'persona', 'sender'];
-  const socialPermissions = {memories:'共享记忆', activity:'桌宠活动摘要', mood:'情绪', gossip:'群聊八卦', report:'向主人告状', quotes:'附用户原话'};
-  const socialId = /^[A-Za-z0-9_.-]{1,64}$/;
-  const socialPrefix = b => /^(group|private):/.exec(b.conversation)?.[1];
-  const socialKind = b => b.conversation_kind ?? socialPrefix(b) ?? 'private';
-  const socialPrivate = b => socialKind(b) === 'private';
-  const socialGroup = b => socialKind(b) === 'group';
-  const socialAdapters = b => [b.adapter, ...(b.related_adapters || [])];
-  const sameSocialScope = (a, b) => socialScopeKeys.every(key => a[key] === b[key]);
-  const sameSocialIdentity = (a, b) => sameSocialScope(a, b) && socialKind(a) === socialKind(b) && a.client === b.client && (a.person || '') === (b.person || '') && a.id === b.id;
-  const socialName = b => `${b.label}（${b.id}）`;
-  const socialScopeName = b => `${b.conversation} · 发言人 ${b.sender} · ${b.persona} · ${b.adapter}`;
-  const socialText = (s, max) => typeof s === 'string' && s.trim() && !/\p{Cc}/u.test(s) && Array.from(s).length <= max;
-  const socialRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-  const socialField = key => $('#social-' + key);
-
-  function socialSettings(doc) {
-    return {enabled:false, bindings:[], grants:[], ...doc?.settings?.social};
-  }
-
-  function confirmSocial(title, message, confirmLabel) {
-    const result = askConfirm({title, message, confirmLabel});
-    $('#confirm-cancel').focus();
-    return result;
-  }
-
-  // 完整 JSON 可以直接替换身份，保存时检查是否继承了旧身份的权限或核准记忆。
-  function socialTransfers(doc) {
-    if (!initialConfigJson) return [];
-    const previous = socialSettings(JSON.parse(initialConfigJson));
-    const {bindings, grants} = socialSettings(doc);
-    return bindings.filter(b => {
-      const old = previous.bindings.find(x => x.id === b.id);
-      if (!old || sameSocialIdentity(old, b)) return false;
-      return b.memory_refs?.some(r => old.memory_refs?.some(other => r.id === other.id)) ||
-        grants.some(g => (g.from === b.id || g.to === b.id) && previous.grants.some(p => p.from === g.from && p.to === g.to));
-    }).map(b => b.id);
-  }
-
-  function socialClients(doc) {
-    const tokens = doc?.http?.adapter_tokens;
-    if (!Array.isArray(tokens)) return [];
-    const names = tokens.map(t => t?.name);
-    const secrets = new Set(tokens.map(t => t?.token));
-    secrets.add(doc.http.mcp_token);
-    return names.filter(name => socialText(name, 128) && !secrets.has(name) && names.indexOf(name) === names.lastIndexOf(name));
-  }
-
-  function socialShapeIssue(doc) {
-    if (!socialRecord(doc) || (doc.settings !== undefined && !socialRecord(doc.settings)) ||
-        (doc.settings?.social !== undefined && !socialRecord(doc.settings.social))) return '请在「完整 JSON」中检查 settings.social 对象。';
-    const {enabled, bindings, grants} = socialSettings(doc);
-    if (typeof enabled !== 'boolean' || !Array.isArray(bindings) || !Array.isArray(grants) ||
-        bindings.some(b => !socialRecord(b) || ['id','label','client',...socialScopeKeys].some(k => typeof b[k] !== 'string') ||
-          (b.person !== undefined && typeof b.person !== 'string') || (b.owner !== undefined && typeof b.owner !== 'boolean') ||
-          (b.conversation_kind != null && !['group','private'].includes(b.conversation_kind)) ||
-          (b.related_adapters !== undefined && (!Array.isArray(b.related_adapters) || b.related_adapters.some(a => typeof a !== 'string'))) ||
-          (b.memory_refs !== undefined && (!Array.isArray(b.memory_refs) || b.memory_refs.some(r => !socialRecord(r))))) ||
-        grants.some(g => !socialRecord(g) || typeof g.from !== 'string' || typeof g.to !== 'string' ||
-          Object.keys(socialPermissions).some(k => g[k] !== undefined && typeof g[k] !== 'boolean'))) {
-      return '请在「完整 JSON」中检查 settings.social 的开关、绑定和授权字段类型。';
-    }
-    return '';
-  }
-
-  function socialBindingIssue(b, others, clients) {
-    if (!socialText(b.label, 48) || b.label.trim() !== b.label) return ['label', '别名需为 1 至 48 个字符，不能包含控制字符或首尾空格。'];
-    if (!socialId.test(b.id)) return ['id', '绑定 ID 限 1 至 64 位英文字母、数字、下划线、点或短横线。'];
-    if (others.some(other => other.id === b.id)) return ['id', '绑定 ID 已存在，请更换。'];
-    if (!clients.includes(b.client)) return ['client', '请选择有效且唯一的客户端名称。可在「基础设置」检查机器人接入令牌。'];
-    for (const key of socialScopeKeys) {
-      if (!socialText(b[key], 512) || b[key].includes('*')) {
-        return [key, '请填写真实会话的完整标识，限 1 至 512 个字符，不允许通配符或控制字符。'];
-      }
-    }
-    if (/^(group|private):\s*$/.test(b.conversation)) return ['conversation', '请在会话前缀后填写完整标识。'];
-    if (socialPrefix(b) && socialPrefix(b) !== socialKind(b)) return ['conversation_kind', '会话类型与会话前缀不符。'];
-    const adapters = socialAdapters(b);
-    if (adapters.length > 33 || adapters.some(a => !socialText(a, 512) || a.includes('*')) || new Set(adapters).size !== adapters.length) {
-      return ['related_adapters', '最多填写 32 个关联适配器，每个限 1 至 512 字。不能重复、与主适配器相同或包含通配符和控制字符。'];
-    }
-    for (const other of others) {
-      if (other.conversation !== b.conversation || other.persona !== b.persona || other.sender !== b.sender) continue;
-      const conflict = adapters.find(a => socialAdapters(other).includes(a));
-      if (conflict) return [conflict === b.adapter ? 'adapter' : 'related_adapters', '该会话身份已由其他绑定或其关联适配器占用。'];
-    }
-    if (b.person && (!socialPrivate(b) || !socialId.test(b.person))) return ['person', '个人 ID 仅适用于私聊，限 1 至 64 位英文字母、数字、下划线、点或短横线。'];
-    const refs = b.memory_refs || [];
-    if ((b.owner || refs.length) && (!socialPrivate(b) || !b.person)) return ['person', '主人身份和核准记忆都需要填写私聊的个人 ID。'];
-    if (refs.length > 128 || refs.some(r => !Number.isSafeInteger(r.id) || r.id < 1 || !Number.isSafeInteger(r.revision) || r.revision < 1) ||
-        new Set(refs.map(r => r.id)).size !== refs.length) return ['refs', '记忆 ID 和版本需为正整数。每个 ID 仅可核准一个版本，最多 128 条。'];
-    return null;
-  }
-
-  // 编辑器和 JSON 总保存使用同一套方向与依赖检查。
-  function allowedSocialPermissions(from, to, g, bindings) {
-    const pair = !!(from && to && from.id !== to.id);
-    const outside = pair && socialGroup(from) && from.conversation !== to.conversation;
-    const owners = pair && socialGroup(to) ? bindings.filter(b => socialPrivate(b) && b.owner &&
-      b.client === to.client && b.adapter === to.adapter && b.sender === to.sender) : [];
-    return {
-      memories: pair && socialPrivate(from) && socialPrivate(to) && !!from.person && from.person === to.person,
-      activity: pair && from.adapter === 'vpetllm' && socialPrivate(from) && !!from.owner && !!from.person &&
-        (socialPrivate(to) ? !!to.owner && to.person === from.person : owners.length > 0 && owners.every(b => b.person === from.person)),
-      mood: pair,
-      gossip: outside,
-      report: outside && socialPrivate(to) && !!to.person && !!to.owner,
-      quotes: outside && (g.gossip || g.report),
-    };
-  }
-
-  function socialGrantIssue(g, bindings, others) {
-    const from = bindings.find(b => b.id === g.from), to = bindings.find(b => b.id === g.to);
-    if (!from || !to || from === to) return '请选择两个不同的有效绑定。';
-    if (others.some(other => other.from === g.from && other.to === g.to)) return '该方向已有授权，请编辑原授权。';
-    if (others.filter(other => other.to === g.to).length >= 32) return '每个接收方最多接收 32 条授权。';
-    const allowed = allowedSocialPermissions(from, to, g, bindings);
-    for (const key of Object.keys(allowed)) {
-      if (g[key] && !allowed[key]) return `当前方向不允许「${socialPermissions[key]}」。请检查双方身份和权限。`;
-    }
-    if (!Object.keys(allowed).some(k => g[k])) return '请至少勾选一项允许共享的内容。';
-    return '';
-  }
-
-  function socialConfigIssue(doc) {
-    const shape = socialShapeIssue(doc);
-    if (shape) return shape;
-    const {bindings, grants} = socialSettings(doc), clients = socialClients(doc);
-    if (bindings.length > 256 || grants.length > 1024) return '最多支持 256 个绑定和 1024 条授权。';
-    for (const [i, b] of bindings.entries()) {
-      const issue = socialBindingIssue(b, bindings.slice(0, i), clients);
-      if (issue) return `第 ${i + 1} 个绑定有误。${issue[1]}`;
-    }
-    for (const [i, g] of grants.entries()) {
-      const issue = socialGrantIssue(g, bindings, grants.slice(0, i));
-      if (issue) return `第 ${i + 1} 条授权有误。${issue}`;
-    }
-    return '';
-  }
-
-  function socialElement(tag, className, text) {
-    const el = document.createElement(tag);
-    el.className = className;
-    if (text != null) el.textContent = text;
-    return el;
-  }
-
-  function socialButton(label, action, danger = false) {
-    const button = socialElement('button', danger ? 'btn danger' : 'btn', label);
-    button.type = 'button';
-    button.onclick = action;
-    return button;
-  }
-
-  function socialEntry(list, heading, info, buttons) {
-    const entry = socialElement('div', 'social-entry');
-    const identity = socialElement('div', 'social-identity');
-    const actions = socialElement('div', 'social-row');
-    identity.append(heading, info);
-    actions.append(...buttons);
-    entry.append(identity, actions);
-    list.append(entry);
-  }
-
-  function socialOptions(select, bindings, selected) {
-    select.replaceChildren(new Option('请选择绑定', ''));
-    for (const b of bindings) select.add(new Option(socialName(b), b.id));
-    select.value = selected || '';
-  }
-
-  function renderSocial() {
-    clearSocialPreview();
-    let doc;
-    try { doc = JSON.parse(configEditor.value); } catch {}
-    const invalid = doc === undefined ? (initialConfigJson ? '草稿语法有误，请先修正「完整 JSON」或放弃更改。' : '正在读取配置…') : socialShapeIssue(doc);
-    for (const key of ['switch','bindings-card','grants-card','preview-card']) socialField(key).hidden = !!invalid;
-    $('#social-error').textContent = invalid || socialConfigIssue(doc);
-    if (invalid) return;
-
-    const snapshot = configEditor.value;
-    const {enabled, bindings, grants} = socialSettings(doc);
-    const clients = socialClients(doc);
-    const saved = snapshot === initialConfigJson;
-    const commit = mutate => {
-      if (snapshot !== configEditor.value) {
-        toast('草稿已有变化，请重新核对后编辑。', 'error');
-        renderSocial();
-        return;
-      }
-      const next = mutateTopConfig(value => {
-        const social = socialSettings(value);
-        mutate(social);
-        (value.settings ??= {}).social = social;
-      });
-      if (next) renderSocial();
-    };
-    const enabledInput = $('#social-enabled');
-    enabledInput.value = String(enabled);
-    enabledInput.onchange = () => commit(s => { s.enabled = enabledInput.value === 'true'; });
-    $('#social-status').textContent = saved ? (enabled ? '已生效，仅按下方授权共享。' : '已停用，所有方向均不共享。') : '正在编辑草稿，线上配置尚未改变。';
-    $('#social-binding-count').textContent = bindings.length + ' 个';
-    $('#social-grant-count').textContent = grants.length + ' 条';
-    $('#social-client-hint').textContent = !clients.length ? '请先在「基础设置」添加机器人接入令牌，并为每个客户端设置唯一名称。' :
-      bindings.length >= 256 ? '已达 256 个绑定上限。' : '';
-    $('#social-add-binding').disabled = !clients.length || bindings.length >= 256;
-    $('#social-add-binding').onclick = () => openSocialBinding(bindings, grants, clients, commit);
-    $('#social-add-grant').disabled = bindings.length < 2 || grants.length >= 1024;
-    $('#social-add-grant').onclick = () => openSocialGrant(bindings, grants, commit);
-
-    const bindingList = $('#social-bindings'), grantList = $('#social-grants');
-    bindingList.replaceChildren();
-    grantList.replaceChildren();
-    if (!bindings.length) bindingList.append(socialElement('p', 'social-note', '暂无绑定。可从已有会话填入身份，也可手动填写。'));
-    if (!grants.length) grantList.append(socialElement('p', 'social-note', '暂无授权。至少绑定两个会话后才能共享。'));
-    for (const [i, b] of bindings.entries()) {
-      const heading = socialElement('div', 'social-row');
-      heading.append(socialElement('strong', '', socialName(b)), socialElement('span', 'tag ' + (b.owner ? 'message' : 'neutral'), b.owner ? '主人私聊' : socialGroup(b) ? '群聊' : '私聊'));
-      const client = clients.includes(b.client) ? b.client : '客户端失效';
-      const info = socialElement('div', 'social-note', [client, socialScopeName(b), b.related_adapters?.length && `关联适配器 ${b.related_adapters.join('、')}`, b.person && '个人 ID ' + b.person, b.memory_refs?.length && `已核准 ${b.memory_refs.length} 条`].filter(Boolean).join(' · '));
-      const reset = socialButton('清除共享状态', () => resetSocial(b));
-      reset.disabled = !saved;
-      const remove = async () => {
-        const linked = grants.filter(g => g.from === b.id || g.to === b.id).length;
-        if (!await confirmSocial('删除会话绑定', `删除「${socialName(b)}」并撤销关联的 ${linked} 条授权？保存配置后生效。`, '删除绑定')) return;
-        commit(s => {
-          s.bindings.splice(i, 1);
-          s.grants = s.grants.filter(g => g.from !== b.id && g.to !== b.id);
-        });
-      };
-      socialEntry(bindingList, heading, info, [socialButton('编辑', () => openSocialBinding(bindings, grants, clients, commit, i)), reset, socialButton('删除', remove, true)]);
-    }
-    const byId = new Map(bindings.map(b => [b.id, socialName(b)]));
-    for (const [i, g] of grants.entries()) {
-      const direction = `${byId.get(g.from) || '来源失效'} → ${byId.get(g.to) || '接收方失效'}`;
-      const tags = socialElement('div', 'social-row');
-      for (const [key, label] of Object.entries(socialPermissions)) {
-        if (g[key]) tags.append(socialElement('span', 'tag ' + (key === 'quotes' ? 'summary' : 'fact'), label));
-      }
-      const buttons = [socialButton('编辑', () => openSocialGrant(bindings, grants, commit, i))];
-      if (grants.length < 1024 && !grants.some(other => other.from === g.to && other.to === g.from)) {
-        buttons.push(socialButton('添加反向', () => openSocialGrant(bindings, grants, commit, -1, g)));
-      }
-      buttons.push(socialButton('撤销', async () => {
-        if (await confirmSocial('撤销单向授权', `撤销「${direction}」的全部权限？仅此方向会在保存后停止共享。`, '撤销授权')) {
-          commit(s => s.grants.splice(i, 1));
-        }
-      }, true));
-      socialEntry(grantList, socialElement('strong', '', direction), tags, buttons);
-    }
-    const recipient = $('#social-recipient');
-    socialOptions(recipient, bindings, recipient.value);
-    const reason = !saved ? '请先保存配置或放弃更改，再试查或清除共享状态。' : !enabled ? '启用社交共享并保存后可试查。' : !bindings.length ? '请先添加并保存绑定。' : '';
-    $('#social-preview-hint').textContent = reason || '模拟接收方能看到的共享上下文，不会向会话发送消息。';
-    for (const field of $('#social-preview').elements) field.disabled = !!reason;
-  }
-
-  function addSocialRef(ref = {}) {
-    const list = $('#social-refs');
-    const row = socialElement('div', 'social-ref');
-    for (const [key, label] of [['id','记忆 ID'], ['revision','版本']]) {
-      const field = socialElement('label', 'form-group', label);
-      const input = socialElement('input', 'cfg-input');
-      input.type = 'number';
-      input.inputMode = 'numeric';
-      input.name = key;
-      input.min = '1';
-      input.value = ref[key] ?? '';
-      field.append(input);
-      row.append(field);
-    }
-    row.append(socialButton('移除', () => {
-      row.remove();
-      $('#social-add-ref').disabled = list.childElementCount >= 128;
-    }));
-    list.append(row);
-    $('#social-add-ref').disabled = list.childElementCount >= 128;
-    return row;
-  }
-
-  function openSocialBinding(bindings, grants, clients, commit, index = -1) {
-    const dialog = $('#social-binding-dialog'), form = $('#social-binding-form');
-    const existing = bindings[index], others = bindings.filter((_, i) => i !== index);
-    const error = $('#social-binding-error'), picker = $('#social-scope'), refresh = $('#social-refresh');
-    const scopeStatus = $('#social-scope-status'), client = $('#social-client'), owner = $('#social-owner');
-    const fields = ['id','label','person','conversation_kind',...socialScopeKeys];
-    const kind = socialField('conversation_kind'), related = socialField('related_adapters');
-    $('#social-binding-title').textContent = existing ? '编辑绑定' : '新增绑定';
-    error.textContent = '';
-    for (const el of $$('[aria-invalid]', form)) el.removeAttribute('aria-invalid');
-    for (const key of fields) socialField(key).value = existing?.[key] ?? '';
-    kind.disabled = false;
-    kind.value = existing ? socialKind(existing) : '';
-    related.value = (existing?.related_adapters || []).join('\n');
-    $('#social-id').readOnly = !!existing && socialId.test(existing.id) && !others.some(b => b.id === existing.id);
-    client.replaceChildren(new Option('请选择客户端名称', ''));
-    for (const name of clients) client.add(new Option(name, name));
-    client.value = clients.includes(existing?.client) ? existing.client : '';
-    owner.checked = !!existing?.owner;
-    $('#social-refs').replaceChildren();
-    $('#social-add-ref').disabled = false;
-    $('#social-approval').open = !!existing?.memory_refs?.length;
-    for (const ref of existing?.memory_refs || []) addSocialRef(ref);
-    $('#social-add-ref').onclick = () => $('input', addSocialRef()).focus();
-
-    const readFields = () => Object.fromEntries(fields.map(key => [key, socialField(key).value]));
-    const syncIdentity = () => {
-      const b = readFields(), prefix = socialPrefix(b);
-      if (prefix) kind.value = prefix;
-      else if (kind.disabled) kind.value = '';
-      kind.disabled = !!prefix;
-      const personal = kind.value === 'private';
-      $('#social-private').hidden = !personal;
-      owner.disabled = !personal || !b.person;
-      if (owner.disabled) owner.checked = false;
-      $('#social-approval').hidden = owner.disabled;
-      $('#social-scope-note').textContent = !kind.value
-        ? '带 private: 或 group: 前缀的会话会自动选择类型。其他会话请手动选择。'
-        : personal ? '仅同一个人的私聊可共用个人 ID。填写后可指定主人身份或人工核准记忆。'
-        : '群聊需精确到发言人，不能使用通配符。仅私聊可设置个人 ID 和主人身份。';
-    };
-    syncIdentity();
-    form.oninput = event => {
-      error.textContent = '';
-      event.target.removeAttribute('aria-invalid');
-      if (socialScopeKeys.some(key => socialField(key) === event.target)) {
-        picker.value = '';
-        scopeStatus.textContent = '正在手动填写，请核对会话与客户端。';
-      }
-      syncIdentity();
-    };
-
-    // 会话接口只提供四个身份字段，不能据此推断客户端、个人 ID 或主人权限。
-    refresh.onclick = async () => {
-      const current = refresh.onclick;
-      refresh.disabled = picker.disabled = true;
-      picker.replaceChildren(new Option('手动填写', ''));
-      scopeStatus.textContent = '正在读取已有会话…';
-      try {
-        const {scopes} = await api('/api/admin/social/scopes', {cache:'no-store'});
-        if (!dialog.open || refresh.onclick !== current) return;
-        const available = scopes.filter(s => socialScopeKeys.every(k => typeof s?.[k] === 'string') && !others.some(b => socialAdapters(b).some(adapter => sameSocialScope({...b, adapter}, s))));
-        for (const [i, s] of available.entries()) picker.add(new Option(socialScopeName(s), String(i)));
-        const hint = available.length ? `可选 ${available.length} 个会话，已排除其他绑定占用的身份。` : '没有可用会话，可手动填写。';
-        scopeStatus.textContent = hint;
-        picker.disabled = !available.length;
-        picker.onchange = () => {
-          const scope = available[picker.value];
-          if (!scope) { scopeStatus.textContent = hint; return; }
-          const changed = !sameSocialScope(readFields(), scope);
-          for (const k of socialScopeKeys) socialField(k).value = scope[k];
-          if (changed) {
-            client.value = kind.value = related.value = $('#social-person').value = '';
-            owner.checked = false;
-            $('#social-refs').replaceChildren();
-            $('#social-add-ref').disabled = false;
-          }
-          scopeStatus.textContent = `${fmtNum(scope.memories)} 条记忆 · ${fmtNum(scope.messages)} 条消息 · 最近活跃 ${fmtTime(scope.last_seen_at)}`;
-          syncIdentity();
-        };
-      } catch (err) {
-        if (refresh.onclick === current) scopeStatus.textContent = '读取失败，可手动填写。' + err.message;
-      } finally {
-        if (refresh.onclick === current) refresh.disabled = false;
-      }
-    };
-    form.onsubmit = async event => {
-      event.preventDefault();
-      const b = {...readFields(), client:client.value, owner:owner.checked, memory_refs:[]};
-      b.related_adapters = related.value.split('\n').filter(a => a.trim());
-      if (!socialPrivate(b)) b.person = '';
-      if (b.person) b.memory_refs = $$('.social-ref', form).map(row => ({
-        id: $('input[name=id]', row).valueAsNumber, revision: $('input[name=revision]', row).valueAsNumber,
-      }));
-      const issue = socialBindingIssue(b, others, clients);
-      if (issue) {
-        const field = socialField(issue[0]);
-        if (issue[0] === 'refs') $('#social-approval').open = true;
-        field.setAttribute('aria-invalid', 'true');
-        error.textContent = issue[1];
-        error.focus();
-        return;
-      }
-      const changed = existing && !sameSocialIdentity(existing, b);
-      const linked = existing ? grants.filter(g => g.from === existing.id || g.to === existing.id) : [];
-      const revoke = changed ? linked : linked.filter(g => g.to === b.id && g.report && !b.owner);
-      if (changed && existing.memory_refs?.length && b.memory_refs.length) {
-        error.textContent = '更换身份时请先移除原有核准记忆，应用绑定后再为新身份核准。';
-        error.focus();
-        return;
-      }
-      if (revoke.length && !await confirmSocial('确认撤销关联授权', `身份或主人权限已变化。为避免将旧权限转给其他人，应用后将一并撤销 ${revoke.length} 条关联授权。`, '应用并撤销')) return;
-      dialog.close();
-      commit(s => {
-        if (existing) s.bindings[index] = b;
-        else s.bindings.push(b);
-        s.grants = s.grants.filter((_, i) => !revoke.includes(grants[i]));
-      });
-    };
-    $('.modal-body', dialog).scrollTop = 0;
-    dialog.showModal();
-    refresh.onclick();
-  }
-
-  function openSocialGrant(bindings, grants, commit, index = -1, reverse) {
-    const dialog = $('#social-grant-dialog'), form = $('#social-grant-form'), error = $('#social-grant-error');
-    const existing = grants[index];
-    const from = $('#social-from'), to = $('#social-to');
-    const checks = $$('#social-permissions input');
-    $('#social-grant-title').textContent = existing ? '编辑授权' : reverse ? '添加反向授权' : '新增授权';
-    socialOptions(from, bindings, existing?.from ?? reverse?.to);
-    socialOptions(to, bindings, existing?.to ?? reverse?.from);
-    for (const input of checks) input.checked = !!existing?.[input.name];
-    const readGrant = () => ({from:from.value, to:to.value, ...Object.fromEntries(checks.map(el => [el.name, el.checked]))});
-    const sync = event => {
-      error.textContent = '';
-      const source = bindings.find(b => b.id === from.value), receiver = bindings.find(b => b.id === to.value);
-      const details = b => b ? [socialScopeName(b), b.person && '个人 ID ' + b.person, b.owner && '主人'].filter(Boolean).join(' · ') : '';
-      $('#social-from-info').textContent = details(source);
-      $('#social-to-info').textContent = details(receiver);
-      if (event?.target === from || event?.target === to) {
-        for (const input of checks) input.checked = false;
-      }
-      const allowed = allowedSocialPermissions(source, receiver, readGrant(), bindings);
-      for (const input of checks) {
-        input.disabled = !allowed[input.name];
-        if (input.disabled) input.checked = false;
-      }
-      if (source && source === receiver) error.textContent = '来源和接收方不能相同。';
-    };
-    form.onchange = sync;
-    sync();
-    form.onsubmit = event => {
-      event.preventDefault();
-      const g = readGrant();
-      error.textContent = socialGrantIssue(g, bindings, grants.filter((_, i) => i !== index));
-      if (error.textContent) { error.focus(); return; }
-      dialog.close();
-      commit(s => {
-        if (existing) s.grants[index] = g;
-        else s.grants.push(g);
-      });
-    };
-    $('.modal-body', dialog).scrollTop = 0;
-    dialog.showModal();
-  }
-
-  let socialPreviewRequest = 0;
-  function clearSocialPreview() {
-    ++socialPreviewRequest;
-    $('#social-result').textContent = '';
-    $('#social-run').textContent = '试查';
-    $('#social-run').disabled = $('#social-recipient').disabled;
-  }
-
-  $('#social-preview').oninput = clearSocialPreview;
-  $('#social-preview').onsubmit = async event => {
-    event.preventDefault();
-    const button = $('#social-run'), result = $('#social-result');
-    if (button.disabled || configEditor.value !== initialConfigJson) return;
-    const binding = $('#social-recipient').value, intent = $('#social-intent').value, query = $('#social-query').value.trim();
-    if (!query || Array.from(query).length > 1024) {
-      result.textContent = '请输入 1 至 1024 个字符的查询内容。';
-      $('#social-query').focus();
-      return;
-    }
-    const request = ++socialPreviewRequest;
-    button.disabled = true;
-    button.textContent = '试查中…';
-    result.textContent = '';
-    try {
-      const reply = await api('/api/admin/social/preview', {method:'POST', headers:JSON_HEADERS, body:JSON.stringify({binding, query, intent})});
-      if (request !== socialPreviewRequest) return;
-      const mode = {context:'日常聊天', gossip:'群聊八卦', report:'向主人告状'}[reply.mode] || reply.mode;
-      const permissions = Object.keys(socialPermissions).filter(k => reply.permissions?.[k]).map(k => socialPermissions[k]);
-      const digest = reply.activity_topics === 0 ? '\n该时段没有可分享的桌宠活动。' : '';
-      result.textContent = `${mode}${permissions.length ? ' · 可接收' + permissions.join('、') : ''}${digest}\n${reply.context || (digest ? '' : '没有可供本次查询使用的共享内容。')}`;
-    } catch (err) {
-      if (request === socialPreviewRequest) result.textContent = '试查失败。' + err.message;
-    } finally {
-      if (request === socialPreviewRequest) {
-        button.disabled = false;
-        button.textContent = '试查';
-      }
-    }
-  };
-
-  async function resetSocial(b) {
-    const saved = initialConfigJson;
-    if (configEditor.value !== saved) return;
-    const confirmed = confirmSocial('清除共享状态', `立即且永久清除「${socialName(b)}」通过指令写入的共享记忆及情绪？原始聊天、核准记忆与授权规则会保留。`, '立即清除');
-    if (!await confirmed || saved !== initialConfigJson || configEditor.value !== saved) return;
-    const section = $('[data-section="social"]');
-    section.inert = true;
-    $('#social-status').textContent = '正在清除共享状态…';
-    try {
-      const value = await api('/api/admin/social/reset', {method:'POST', headers:JSON_HEADERS, body:JSON.stringify({binding:b.id})});
-      toast(`已清除 ${fmtNum(value.facts)} 条共享记忆和 ${fmtNum(value.moods)} 条情绪记录`, 'ok');
-    } catch (err) {
-      fail(err);
-    } finally {
-      section.inert = false;
-      renderSocial();
-    }
-  }
-
-  // ---- 账号共享组 ----
-  let accountsDraft = { enabled: true, groups: [] };
-
-  function accountsFromApi(value) {
-    return {
-      enabled: value?.enabled !== false,
-      groups: (Array.isArray(value?.groups) ? value.groups : []).map(group => ({
-        name: typeof group?.name === 'string' ? group.name : '',
-        members: (Array.isArray(group?.members) ? group.members : []).filter(m => typeof m === 'string'),
-        share_across_chats: group?.share_across_chats === true,
-      })),
-    };
-  }
-
-  function setAccountsStatus(message, isError) {
-    const pill = $('#acct-status');
-    pill.hidden = !message;
-    pill.textContent = message;
-    pill.className = 'tag ' + (isError ? 'summary' : 'message');
-  }
-
-  function renderAccounts() {
-    $('#acct-enabled').value = String(accountsDraft.enabled);
-    const list = $('#accounts-groups');
-    list.replaceChildren();
-    if (!accountsDraft.groups.length) {
-      const empty = document.createElement('p');
-      empty.className = 'acct-empty';
-      empty.textContent = accountsDraft.enabled
-        ? '暂无分组：每个账号独立记忆。点击「新增组」开始编组。'
-        : '账号共享组当前停用：每个账号独立记忆。';
-      list.appendChild(empty);
-      return;
-    }
-    accountsDraft.groups.forEach((group, index) => {
-      const box = document.createElement('div');
-      box.className = 'acct-group';
-      box.innerHTML =
-        '<div class="acct-group-head">' +
-          '<input class="cfg-input acct-name" type="text" maxlength="64" placeholder="组名，如 main-bot" value="' + escapeHtml(group.name) + '" aria-label="组名">' +
-          '<label class="acct-share"><input type="checkbox" class="acct-cross"' + (group.share_across_chats ? ' checked' : '') + '> 跨群聊共享</label>' +
-          '<button type="button" class="btn sm danger acct-remove">删除组</button>' +
-        '</div>' +
-        '<div class="acct-members"></div>' +
-        '<div class="acct-add">' +
-          '<input class="cfg-input acct-member-input" type="text" maxlength="160" placeholder="&lt;platform&gt;:&lt;id&gt;，如 qq:123456789" aria-label="成员账号">' +
-          '<button type="button" class="btn sm acct-add-member">添加成员</button>' +
-        '</div>';
-      const members = $('.acct-members', box);
-      if (!group.members.length) {
-        const empty = document.createElement('span');
-        empty.className = 'acct-empty';
-        empty.textContent = '尚无成员';
-        members.appendChild(empty);
-      }
-      group.members.forEach((member, memberIndex) => {
-        const chip = document.createElement('span');
-        chip.className = 'acct-chip';
-        const label = document.createElement('span');
-        label.textContent = member;
-        chip.appendChild(label);
-        const remove = document.createElement('button');
-        remove.type = 'button';
-        remove.textContent = '×';
-        remove.title = '移除成员';
-        remove.setAttribute('aria-label', '移除成员 ' + member);
-        remove.onclick = () => {
-          group.members.splice(memberIndex, 1);
-          renderAccounts();
-        };
-        chip.appendChild(remove);
-        members.appendChild(chip);
-      });
-      $('.acct-name', box).oninput = event => { group.name = event.target.value; };
-      $('.acct-cross', box).onchange = event => { group.share_across_chats = event.target.checked; };
-      $('.acct-remove', box).onclick = () => {
-        accountsDraft.groups.splice(index, 1);
-        renderAccounts();
-      };
-      const memberInput = $('.acct-member-input', box);
-      const addMember = () => {
-        const member = memberInput.value.trim();
-        if (!member) return;
-        if (group.members.includes(member)) {
-          setAccountsStatus('该成员已在组内：' + member, true);
-          return;
-        }
-        group.members.push(member);
-        renderAccounts();
-      };
-      $('.acct-add-member', box).onclick = addMember;
-      memberInput.onkeydown = event => {
-        if (event.key === 'Enter') {
-          event.preventDefault();
-          addMember();
-        }
-      };
-      list.appendChild(box);
-    });
-  }
-
-  async function loadAccounts() {
-    const value = await api('/api/admin/accounts');
-    accountsDraft = accountsFromApi(value);
-    renderAccounts();
-    setAccountsStatus('');
-  }
-
-  $('#acct-enabled').onchange = event => {
-    accountsDraft.enabled = event.target.value === 'true';
-    renderAccounts();
-  };
-  $('#acct-add-group').onclick = () => {
-    accountsDraft.groups.push({ name: '', members: [], share_across_chats: false });
-    renderAccounts();
-  };
-  $('#acct-save').onclick = async () => {
-    const button = $('#acct-save');
-    button.disabled = true;
-    button.textContent = '保存中…';
-    try {
-      const saved = await api('/api/admin/accounts', {
-        method: 'PUT',
-        headers: JSON_HEADERS,
-        body: JSON.stringify(accountsDraft),
-      });
-      accountsDraft = accountsFromApi(saved);
-      const initial = JSON.parse(initialConfigJson);
-      initial.settings = {...initial.settings, accounts: saved};
-      initialConfigJson = JSON.stringify(initial, null, 2) + '\n';
-      mutateTopConfig(doc => { doc.settings = {...doc.settings, accounts: saved}; });
-      renderAccounts();
-      setAccountsStatus('已保存并立即生效');
-      toast('账号共享组已保存并立即生效', 'ok');
-    } catch (error) {
-      setAccountsStatus(error.message, true);
-    } finally {
-      button.disabled = false;
-      button.textContent = '保存账号组';
     }
   };
 

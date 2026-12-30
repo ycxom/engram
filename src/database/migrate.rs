@@ -26,6 +26,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/v19.sql"),
     include_str!("migrations/v20.sql"),
     include_str!("migrations/v21.sql"),
+    include_str!("migrations/v22.sql"),
+    include_str!("migrations/v23.sql"),
 ];
 pub(crate) const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
 
@@ -83,13 +85,174 @@ fn apply(db: &Connection, from: u32, target: u32) -> Result<()> {
                     insert.execute(params![seq, crate::store::context_index(Some(content))])?;
                 }
             }
-            5 => ensure!(
+            5 | 22 | 23 => ensure!(
                 !db.prepare("PRAGMA foreign_key_check")?.exists([])?,
-                "foreign key violation during memory migration"
+                "foreign key violation during memory migration to v{next}"
             ),
             _ => {}
         }
     }
+    Ok(())
+}
+
+#[test]
+fn v23_changes_only_internal_keys_and_preserves_evidence_until_edit() -> Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    reference_schema(&db, 22)?;
+    let ns = "\0astrbot:[\"base\",\"astrbot:9\",\"群聊\",\"p\",\"7\"]";
+    let owner = serde_json::json!(["client", ns, "astrbot:9"]).to_string();
+    db.execute(
+        "INSERT INTO memories(id,namespace,kind,content,normalized,terms,importance,logical_key,valid_from)
+         VALUES(1,?1,'summary','a','a','a',0.5,'astrbot-batch/a','2020-01-01'),
+               (2,?1,'summary','b','b','b',0.5,'astrbot-batch/b','2020-01-01'),
+               (3,?1,'fact','custom','custom','custom',0.5,'memory-batch/b',NULL),
+               (4,?1,'fact','keep','keep','keep',0.5,'astrbot-batch/c',NULL)", [ns])?;
+    db.execute(
+        "INSERT INTO astrbot_batches(namespace,batch_id,memory_id,origin,profile_sample)
+         VALUES(?1,'a',1,?2,1),(?1,'b',2,NULL,0)",
+        params![ns, owner],
+    )?;
+    db.execute(
+        "INSERT INTO astrbot_sources(seq,namespace,batch_id,message_id,role,content)
+         VALUES(91,?1,'a','1','user','astrbot-batch/a')",
+        [ns],
+    )?;
+    db.execute(
+        "INSERT INTO memory_feedback(memory_id,revision,owner,action,reason,source_seq,evidence_revision)
+         VALUES(1,1,?1,'helpful','proof',91,1)", [&owner])?;
+    db.execute(
+        "INSERT INTO personal_record_versions(id,owner,kind,record_key,version,body)
+         VALUES(1,?1,'fact','x',1,'{}')",
+        [&owner],
+    )?;
+    db.execute_batch(
+        "INSERT INTO personal_record_evidence VALUES(1,91,1,1);
+         INSERT INTO room_terms VALUES('room',x'01','term',1,'meaning',91,1,1);
+         INSERT INTO astrbot_source_fts(rowid,terms) VALUES(91,'marker');",
+    )?;
+
+    initialize(&mut db)?;
+    initialize(&mut db)?;
+    let current =
+        crate::store::conversation_namespace("base", "astrbot:9", Some("群聊"), "p", Some("7"));
+    let updated = serde_json::json!(["client", current, "astrbot:9"]).to_string();
+    let keys = db
+        .prepare("SELECT logical_key FROM memories WHERE namespace=?1 ORDER BY id")?
+        .query_map([&current], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    assert_eq!(keys[0], "memory-batch/a");
+    assert!(keys[1].starts_with("memory-batch/b/"));
+    assert_eq!(&keys[2..], ["memory-batch/b", "astrbot-batch/c"]);
+    assert!(
+        db.prepare(
+            "SELECT 1 FROM memory_sources s JOIN memory_batches b USING(namespace,batch_id)
+         JOIN memory_source_fts f ON f.rowid=s.seq JOIN memory_feedback r ON r.source_seq=s.seq
+         JOIN personal_record_versions p ON p.owner=r.owner JOIN room_terms t ON t.source_seq=s.seq
+         WHERE s.seq=91 AND s.namespace=?1 AND b.origin=?2 AND r.owner=?2 AND r.reason='proof'
+           AND p.body='{}' AND b.profile_sample=1 AND t.meaning='meaning' AND t.owner='room'
+           AND s.content='astrbot-batch/a' AND memory_source_fts MATCH 'marker'"
+        )?
+        .exists(params![current, updated])?
+    );
+    assert!(
+        !db.prepare("SELECT 1 FROM sqlite_schema WHERE lower(name) LIKE 'astrbot%'")?
+            .exists([])?
+    );
+    db.execute(
+        "UPDATE memory_sources SET content='edited' WHERE seq=91",
+        [],
+    )?;
+    assert!(
+        db.prepare(
+            "SELECT 1 FROM memory_feedback r, personal_record_versions p, room_terms t
+         WHERE r.source_seq IS NULL AND r.reason IS NULL AND p.body IS NULL
+           AND t.source_seq IS NULL AND t.meaning IS NULL"
+        )?
+        .exists([])?
+    );
+    db.execute("DELETE FROM memory_batches WHERE batch_id='a'", [])?;
+    assert!(!db.prepare("SELECT 1 FROM memory_source_fts")?.exists([])?);
+    assert!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?);
+    Ok(())
+}
+
+#[test]
+fn v21_upgrade_preserves_profiles_and_originals_without_selecting_samples() -> Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    reference_schema(&db, 21)?;
+    db.execute_batch(
+        "INSERT INTO memories(id,namespace,kind,content,normalized,terms,importance)
+            VALUES(7,'room','summary','summary','summary','summary',0.5);
+         INSERT INTO astrbot_batches(namespace,batch_id,memory_id,profile_adapter,multi_author)
+            VALUES('room','batch',7,'qq',1);
+         INSERT INTO astrbot_sources(seq,namespace,batch_id,message_id,role,content)
+            VALUES(91,'room','batch','1','user','original');
+         INSERT INTO profile_authors(seq,base,provider,account,scene,revision)
+            VALUES(91,'base','qq','x','group:42',1);
+         INSERT INTO person_profiles(base,target_id,label,revision,personality,tone,clients,mcp,automatic)
+            VALUES('base','a_x','X','rev','quiet','warm','[\"bot\"]',1,0),
+                  ('base','a_y','Y','rev2','','','[]',0,1);
+         INSERT INTO person_profile_learning(base,target_id,provider,account,next_at,personality,learned_at,evidence)
+            VALUES('base','a_y','qq','y',123,'prior',99,'[[91,7,1,\"hash\"]]');
+         INSERT INTO person_profile_exclusions(base,target_id) VALUES('base','a_z');",
+    )?;
+    initialize(&mut db)?;
+    assert_eq!(version(&db)?, SCHEMA_VERSION);
+    assert!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?);
+    assert!(
+        !db.prepare(
+            "SELECT 1 FROM pragma_table_info('person_profiles') WHERE name IN ('clients','mcp')"
+        )?
+        .exists([])?
+    );
+    assert!(
+        db.prepare(
+            "SELECT 1 FROM person_profiles WHERE target_id='a_x' AND revision='rev'
+        AND personality='quiet' AND tone='warm' AND automatic=0"
+        )?
+        .exists([])?
+    );
+    assert!(db.prepare("SELECT 1 FROM person_profiles p JOIN person_profile_learning l USING(base,target_id)
+        WHERE p.target_id='a_y' AND p.automatic=1 AND p.revision='rev2' AND l.enabled=1 AND l.next_at=123
+        AND l.personality='prior' AND l.learned_at=99 AND json_extract(l.evidence,'$[0][0]')=91")?.exists([])?);
+    assert!(
+        db.prepare("SELECT 1 FROM person_profile_exclusions WHERE target_id='a_z'")?
+            .exists([])?
+    );
+    assert!(db.prepare("SELECT 1 FROM memory_batches b JOIN memory_sources s USING(namespace,batch_id)
+        JOIN profile_authors p USING(seq) WHERE b.profile_sample=0 AND b.profile_adapter='qq' AND b.multi_author=1
+        AND p.account='x' AND s.content='original'")?.exists([])?);
+    db.execute("DELETE FROM person_profiles WHERE target_id='a_y'", [])?;
+    db.execute("DELETE FROM memory_batches", [])?;
+    assert!(
+        !db.prepare("SELECT 1 FROM person_profile_learning")?
+            .exists([])?
+    );
+    assert!(!db.prepare("SELECT 1 FROM profile_authors")?.exists([])?);
+    Ok(())
+}
+
+#[test]
+fn v22_foreign_key_failure_rolls_back_the_entire_upgrade() -> Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    reference_schema(&db, 21)?;
+    db.execute(
+        "INSERT INTO person_profile_learning(base,target_id) VALUES('base','a_missing')",
+        [],
+    )?;
+    let error = initialize(&mut db).unwrap_err();
+    assert!(error.to_string().contains("foreign key violation"));
+    assert_eq!(version(&db)?, 21);
+    assert!(
+        db.prepare("SELECT clients,mcp FROM person_profiles")
+            .is_ok()
+    );
+    assert!(
+        !db.prepare(
+            "SELECT 1 FROM pragma_table_info('astrbot_batches') WHERE name='profile_sample'"
+        )?
+        .exists([])?
+    );
     Ok(())
 }
 
@@ -117,7 +280,7 @@ fn v20_upgrade_keeps_original_adapters_without_guessing_speakers() -> Result<()>
     initialize(&mut db)?;
     let batches = db
         .prepare(
-            "SELECT batch_id,profile_adapter,multi_author FROM astrbot_batches ORDER BY batch_id",
+            "SELECT batch_id,profile_adapter,multi_author FROM memory_batches ORDER BY batch_id",
         )?
         .query_map([], |r| {
             Ok((
@@ -153,7 +316,7 @@ fn v19_upgrade_does_not_assign_authorship_or_manufacture_trends() -> Result<()> 
     )?;
     initialize(&mut db)?;
     assert!(
-        db.prepare("SELECT 1 FROM astrbot_batches WHERE memory_id=14 AND origin IS NULL")?
+        db.prepare("SELECT 1 FROM memory_batches WHERE memory_id=14 AND origin IS NULL")?
             .exists([])?
     );
     assert!(
@@ -193,9 +356,9 @@ fn v16_upgrade_keeps_profiles_and_sources_without_guessing_event_metadata() -> R
     assert_eq!(version(&db)?, SCHEMA_VERSION);
     assert!(
         db.prepare(
-            "SELECT 1 FROM astrbot_source_fts f JOIN astrbot_sources s ON s.seq=f.rowid
-         JOIN astrbot_batches b USING(namespace,batch_id) JOIN memories m ON m.id=b.memory_id
-         WHERE astrbot_source_fts MATCH 'green' AND s.seq=91 AND s.content='green tea'
+            "SELECT 1 FROM memory_source_fts f JOIN memory_sources s ON s.seq=f.rowid
+         JOIN memory_batches b USING(namespace,batch_id) JOIN memories m ON m.id=b.memory_id
+         WHERE memory_source_fts MATCH 'green' AND s.seq=91 AND s.content='green tea'
             AND s.actor_node_id IS NULL AND s.occurred_at IS NULL AND m.id=42 AND m.revision=3
             AND b.profile_adapter IS NULL AND b.multi_author=0 AND NOT EXISTS(SELECT 1 FROM profile_authors)",
         )?

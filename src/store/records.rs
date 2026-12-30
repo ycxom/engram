@@ -102,9 +102,9 @@ impl Records<'_> {
         let active = self.store.typed_active_on("m", "NULL", false);
         let mut stmt = self.store.db.prepare_cached(&format!(
             "SELECT e.memory_id,e.source_seq,e.revision,EXISTS(
-               SELECT 1 FROM astrbot_sources s
+               SELECT 1 FROM memory_sources s
                JOIN actors a ON a.node_id=s.actor_node_id AND a.namespace=s.namespace
-               JOIN astrbot_batches b ON b.namespace=s.namespace AND b.batch_id=s.batch_id
+               JOIN memory_batches b ON b.namespace=s.namespace AND b.batch_id=s.batch_id
                JOIN memories m ON m.id=b.memory_id AND m.namespace=b.namespace
                WHERE s.seq=e.source_seq AND s.namespace=?2 AND s.role='user'
                  AND a.provider=?3 AND a.account=?4 AND m.kind='summary'
@@ -232,7 +232,7 @@ impl Records<'_> {
         {
             let mut insert = tx.prepare_cached(
                 "INSERT INTO personal_record_evidence(version_id,source_seq,memory_id,revision)
-                 SELECT ?1,s.seq,m.id,m.revision FROM astrbot_sources s
+                 SELECT ?1,s.seq,m.id,m.revision FROM memory_sources s
                  JOIN memories m ON m.namespace=s.namespace AND m.id=?2
                  WHERE s.seq=?3 AND s.namespace=?4 AND (?5 IS NULL OR m.revision=?5)",
             )?;

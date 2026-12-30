@@ -68,7 +68,7 @@ def check(binary, scenario):
                     admin['Cookie'] = res.getheader('Set-Cookie').split(';')[0]
                 return json.loads(raw) if raw and path != '/health' else None
 
-        process = subprocess.Popen([binary, '--config', config])
+        process = subprocess.Popen([binary, '--config', config], cwd=folder)
         try:
             for _ in range(80):
                 try:
@@ -80,10 +80,17 @@ def check(binary, scenario):
             request('/login', login)
             scope = dict(adapter='demo', sender='u1', conversation='personal', persona='demo')
             who = dict(scope=scope, actor=dict(provider='demo', account='u1', display_name='甲'))
+            # The ordinary batch remains searchable and is excluded from the profile draft.
+            ordinary = request('/engram/remember', dict(
+                who, batch_id='ordinary', summary='ordinary',
+                messages=[dict(id='other', role='user', content='只记忆，不参与学习')]))
+            recalled = request('/engram/recall', dict(who, query='ordinary', mode='fast'))
+            assert [hit['memory']['id'] for hit in recalled['hits']] == [ordinary['id']], recalled
             statements = ['我喜欢简短回答', '请先给一句结论', '细节放在后面']
             messages = [dict(id=str(i), role='user', content=s) for i, s in enumerate(statements)]
             messages.append(dict(id='3', role='assistant', content='助手回复不能参与学习'))
-            request('/engram/remember', dict(who, batch_id='one', summary='本人发言', messages=messages))
+            request('/engram/remember', dict(who, batch_id='one', summary='本人发言', messages=messages,
+                                             profile_sample=True))
 
             def current():
                 person, = request('/api/people')['people']
@@ -91,12 +98,14 @@ def check(binary, scenario):
                 return target['profile'], dict(person_id=person['id'], target_id=target['id'])
 
             _, target = current()
-            edit = dict(target, personality='人工设定', tone='', clients=['testbot'], mcp=False, learning=True)
+            edit = dict(target, personality='人工设定', tone='', learning=True)
             request('/api/people/profile', edit, 'PUT')
             assert model.started.wait(15), 'no background draft'
             assert model.samples == [statements[::-1]]
             # The model is blocked until both retrieval and the optional edit have finished.
             query = dict(who, query='unmatched')
+            assert 'profile_prompt' not in request('/engram/recall', query)
+            query['include_profile'] = True
             before = request('/engram/recall', query)['profile_prompt']
             assert '人工设定' in before and '偏爱短句' not in before
             if model.timed_out:
@@ -112,23 +121,27 @@ def check(binary, scenario):
             cancel = scenario == 'cancel'
             if cancel:
                 request('/api/people/profile', dict(edit, revision=current()[0]['revision'],
-                                                    learning=False, clients=[]), 'PUT')
+                                                    learning=False, personality='编辑后的人工设定'), 'PUT')
             model.release.set()
             for _ in range(50):
-                if current()[0]['learned_count']:
+                if request('/api/people/profile/learning')['current'] is None:
                     break
                 time.sleep(.04)
+            else:
+                raise TimeoutError('learning worker did not finish after model release')
             saved, _ = current()
             result = request('/engram/recall', query)
             if cancel:
-                assert not saved['learning'] and not saved['learned_count'] and 'profile_prompt' not in result
+                assert not saved['learning'] and not saved['learned_count'], saved
+                assert saved['prompt'] == result['profile_prompt']
+                assert '编辑后的人工设定' in saved['prompt'] and '偏爱短句' not in saved['prompt']
             else:
                 assert saved['learning'] and saved['learned_count'] == 3
                 assert saved['prompt'] == result['profile_prompt'] and len(saved['prompt']) <= 900
                 assert all(s in saved['prompt'] for s in ['人工设定', '偏爱短句', '先给结论'])
                 request('/engram/forget_batch', dict(scope=scope, batch_id='one'))
                 assert request('/engram/recall', query)['profile_prompt'] == before
-            print('PASS', 'revoke during inference' if cancel else 'learn then withdraw evidence')
+            print('PASS', 'manual edit during inference' if cancel else 'learn then withdraw evidence')
         finally:
             model.release.set()
             process.terminate()

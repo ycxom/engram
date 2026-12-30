@@ -9,7 +9,7 @@ const CHECK_SECONDS: i64 = 600;
 // Leave headroom beyond the maximum configured model timeout (600 seconds).
 const LEASE_SECONDS: i64 = 660;
 
-pub(super) const LEARNING_COLUMNS: &str = "l.target_id AS learning_id,
+pub(super) const LEARNING_COLUMNS: &str = "l.enabled AS learning_enabled,
     l.personality AS learned_personality,l.tone AS learned_tone,l.learned_at,l.evidence,
     l.lease IS NOT NULL AND l.next_at>unixepoch() AS running,
     l.failures>0 AND l.next_at>unixepoch() AS retry,l.next_at";
@@ -26,7 +26,7 @@ pub(super) struct LearningView<'a> {
 
 pub(super) const DUE: &str = "SELECT l.target_id,l.provider,l.account,l.evidence,p.revision
     FROM person_profile_learning l CROSS JOIN person_profiles p USING(base,target_id)
-    WHERE l.base=?1 AND l.next_at<=unixepoch() AND (?2 OR NOT p.automatic) AND NOT EXISTS(
+    WHERE l.base=?1 AND l.enabled=1 AND l.next_at<=unixepoch() AND (?2 OR NOT p.automatic) AND NOT EXISTS(
         SELECT 1 FROM person_profile_learning WHERE base=?1 AND lease IS NOT NULL AND next_at>unixepoch())
     ORDER BY l.next_at LIMIT 1";
 
@@ -44,7 +44,7 @@ impl Store {
         ensure!(account.is_some() || id.starts_with("b_"), PersonConflict);
         self.db.execute(
             "INSERT INTO person_profile_learning(base,target_id,provider,account) VALUES(?1,?2,?3,?4)
-             ON CONFLICT(base,target_id) DO UPDATE SET lease=NULL,
+             ON CONFLICT(base,target_id) DO UPDATE SET enabled=1,lease=NULL,
                 next_at=CASE WHEN lease IS NULL THEN next_at ELSE 0 END",
             params![self.namespace(),id,account.as_ref().map(|a|&a.provider),account.as_ref().map(|a|&a.account)],
         )?;
@@ -56,15 +56,11 @@ impl Store {
         id: &str,
         row: &'a Row<'_>,
     ) -> Result<LearningView<'a>> {
-        if row.get_ref("learning_id")?.as_str_or_null()?.is_none() {
-            return Ok(LearningView {
-                status: "已关闭",
-                ..Default::default()
-            });
-        }
         let at = row.get::<_, Option<i64>>("learned_at")?;
         let mut view = LearningView {
-            enabled: true,
+            enabled: row
+                .get::<_, Option<bool>>("learning_enabled")?
+                .unwrap_or(false),
             ..Default::default()
         };
         if at.is_some() {
@@ -75,7 +71,9 @@ impl Store {
                 view.tone = row.get_ref("learned_tone")?.as_str()?;
             }
         }
-        view.status = if row.get::<_, bool>("automatic")? && !self.settings.profiles.auto_create {
+        view.status = if !view.enabled {
+            "已关闭"
+        } else if row.get::<_, bool>("automatic")? && !self.settings.profiles.auto_create {
             "全局自动创建已关闭"
         } else if !self.settings.profiles.learning_enabled {
             "全局学习已暂停"
@@ -170,7 +168,7 @@ impl Store {
         // keeps both predicates and the evidence stable until commit.
         let current = tx.prepare_cached(
             "SELECT 1 FROM person_profile_learning l JOIN person_profiles p USING(base,target_id)
-             WHERE l.base=?1 AND l.target_id=?2 AND p.revision=?3 AND l.lease=?4 AND l.next_at>unixepoch()
+             WHERE l.base=?1 AND l.target_id=?2 AND p.revision=?3 AND l.lease=?4 AND l.next_at>unixepoch() AND l.enabled=1
              AND (?5 OR NOT p.automatic)"
         )?.exists(params![base, job.id, job.revision, job.lease,self.settings.profiles.auto_create])?;
         if !current || !self.settings.profiles.learning_enabled {

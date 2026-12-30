@@ -1,4 +1,4 @@
-//! Chronological access to timestamped evidence in one authorized namespace.
+//! Chronological access to timestamped evidence in one namespace.
 use super::{Date, MemType, SearchQuery, SourceHit, Store, source_hit};
 use anyhow::Result;
 use rusqlite::ToSql;
@@ -81,17 +81,17 @@ impl Store {
             (expression, required) = query.text_filter()?;
             args.push(&expression);
             args.push(&required);
-            "JOIN astrbot_source_fts ON astrbot_source_fts.rowid = source.seq
-               AND astrbot_source_fts MATCH ?9 AND (?10 IS NULL OR NOT EXISTS (
+            "JOIN memory_source_fts ON memory_source_fts.rowid = source.seq
+               AND memory_source_fts MATCH ?9 AND (?10 IS NULL OR NOT EXISTS (
                    SELECT 1 FROM json_each(?10) term
-                   WHERE instr(' ' || astrbot_source_fts.terms || ' ', ' ' || term.value || ' ') = 0))"
+                   WHERE instr(' ' || memory_source_fts.terms || ' ', ' ' || term.value || ' ') = 0))"
         };
         let mut stmt = self.db.prepare_cached(&format!(
             "SELECT batch.memory_id, source.seq, source.batch_id, source.message_id,
                     source.role, source.content, source.occurred_at
-             FROM astrbot_sources AS source
+             FROM memory_sources AS source
              {text_join}
-             JOIN astrbot_batches AS batch USING (namespace, batch_id)
+             JOIN memory_batches AS batch USING (namespace, batch_id)
              JOIN memories AS m ON m.id = batch.memory_id AND m.namespace = batch.namespace
              WHERE source.namespace = ?1 AND source.occurred_at IS NOT NULL
                AND (source.occurred_at, source.seq) > (?2, ?3)
@@ -145,7 +145,7 @@ mod tests {
             "http":{"adapter_tokens":[
                 {"name":"reader", "token":"unit-a"}, {"name":"other", "token":"unit-b"}
             ]},
-            "settings":{"social":{"enabled":false,"bindings":[{
+            "settings":{"social":{"bindings":[{
                 "id":"local", "label":"Local", "client":"reader", "adapter":"qq",
                 "conversation":"private:88", "persona":"p", "sender":"88"
             }]}}
@@ -338,20 +338,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cursor_never_overrides_the_token_namespace_or_requested_range() -> Result<()> {
+    async fn cursor_never_overrides_the_requested_namespace_or_range() -> Result<()> {
         let (_, app) = app()?;
         seed(&app).await;
         let first = page(&app, json!({"limit":1})).await;
         assert_eq!(first["hits"][0]["message_id"], "d");
         let cursor = &first["next_cursor"];
+        let next = json!({"scope":scope(),"cursor":cursor});
         request(
+            &app,
+            "invalid",
+            "/engram/timeline",
+            next.clone(),
+            StatusCode::UNAUTHORIZED,
+        )
+        .await;
+        let peer = request(
             &app,
             "unit-b",
             "/engram/timeline",
-            json!({"scope":scope(),"cursor":cursor}),
-            StatusCode::FORBIDDEN,
+            next.clone(),
+            StatusCode::OK,
         )
         .await;
+        assert_eq!(peer, page(&app, next).await);
+        assert_eq!(peer["hits"].as_array().unwrap().len(), 3);
         let mut other = scope();
         other["conversation"] = json!("private:99");
         for args in [

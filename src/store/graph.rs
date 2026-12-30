@@ -217,7 +217,7 @@ pub(super) const ENTITY_MATCHES: &str = "
         FROM nodes CROSS JOIN graph_nodes n ON n.id=nodes.node
           CROSS JOIN graph_edges e ON e.source_id=n.id
           JOIN graph_nodes t ON t.id=e.target_id AND t.memory_id=e.memory_id AND t.namespace=n.namespace
-        WHERE n.memory_id IS NULL AND (n.namespace=:local OR ((:all_sources OR :grants IS NOT NULL) AND n.namespace=:base))
+        WHERE n.memory_id IS NULL AND (n.namespace=:local OR ((:all_sources OR :sources IS NOT NULL) AND n.namespace=:base))
           AND (e.expires_at IS NULL OR e.expires_at > unixepoch())
           AND e.relation IN ('mentioned_in','describes') AND e.weight>0 AND e.confidence>0
         GROUP BY e.memory_id,e.revision,n.namespace,nodes.name
@@ -303,7 +303,7 @@ mod tests {
         let a = store.write(text, "summary", 0.4)?;
         store.write(text, "summary", 0.4)?;
         let b = store.write("@nori #阅读", "fact", 0.5)?;
-        let (other, _) = store.remember("\0astrbot:other", "chat", "@Nori #阅读", &[])?;
+        let (other, _) = store.remember("\0engram:other", "chat", "@Nori #阅读", &[])?;
         let nodes = || {
             count(
                 &store.db,
@@ -333,7 +333,7 @@ mod tests {
         assert_eq!((nodes(), edges()), (2, 2));
         assert!(
             store
-                .forget_batch("\0astrbot:other", "chat")?
+                .forget_batch("\0engram:other", "chat")?
                 .summary_deleted
         );
         assert_eq!((nodes(), edges()), (0, 0));
@@ -365,7 +365,7 @@ mod tests {
     }
 
     #[test]
-    fn graph_recall_checks_grants_revision_date_and_strict_mode() -> Result<()> {
+    fn graph_recall_checks_sources_revision_date_and_strict_mode() -> Result<()> {
         let store = Store::open(Path::new(":memory:"), "main".into())?;
         let memory = store
             .write_keyed(
@@ -420,7 +420,7 @@ mod tests {
         let recall = |source: &str, link| {
             store.search_in_scope(
                 SearchScope {
-                    namespace: "\0astrbot:chat",
+                    namespace: "\0engram:chat",
                     history_sources: &[source.to_owned()],
                     all_history_sources: false,
                     linked_scope: link,
@@ -435,9 +435,9 @@ mod tests {
         assert_eq!(recall("Old", None)?.hits.len(), 1);
         assert!(recall("Old", Some("only"))?.hits.is_empty());
         let expand = |source: &str, link| {
-            store.get_granted(
+            store.get_in_scope(
                 SearchScope {
-                    namespace: "\0astrbot:chat",
+                    namespace: "\0engram:chat",
                     history_sources: &[source.to_owned()],
                     all_history_sources: false,
                     linked_scope: link,

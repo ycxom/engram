@@ -13,10 +13,8 @@ use tower::ServiceExt;
 
 fn app(service: &MemoryTools) -> Router {
     let config = crate::parse_config(&json!({"http":{"adapter_tokens":[
-        {"name":"trusted", "token":"trusted", "recognition_providers":["qq"],
-         "identity_inference":true, "group_recognition_adapters":["tyxo:qq:11"],
-         "history_sources":["shared"], "history_semantic":true},
-        {"name":"limited", "token":"limited", "history_sources":["shared"]},
+        {"name":"trusted", "token":"trusted"},
+        {"name":"second", "token":"second"},
         {"name":"local", "token":"local"}
     ]}}))
     .unwrap();
@@ -87,18 +85,15 @@ async fn remember(app: &Router) -> Value {
 }
 
 #[tokio::test]
-async fn identity_and_encounters_require_both_their_own_switch_and_token_grants() {
+async fn identity_and_encounters_are_instance_capabilities_for_all_adapters() {
     let service = MemoryTools::new(Store::open(Path::new(":memory:"), "test".into()).unwrap());
     let app = app(&service);
-    let identity =
-        json!({"scope":scope(), "actor":{"provider":"qq", "account":"123"}, "action":"list"});
-    let encounters = json!({"scope":scope(), "accounts":["456"]});
+    let identity = json!({"scope":scope(), "actor":{"provider":"qq", "account":"123"}, "action":"list", "providers":["other"]});
+    let encounters =
+        json!({"scope":scope(), "provider":"qq", "bot_account":"11", "accounts":["456"]});
     for (path, args) in [("identity", &identity), ("encounters", &encounters)] {
         assert_eq!(post(&app, "trusted", path, args).await.0, StatusCode::OK);
-        assert_eq!(
-            post(&app, "limited", path, args).await.0,
-            StatusCode::FORBIDDEN
-        );
+        assert_eq!(post(&app, "second", path, args).await.0, StatusCode::OK);
     }
     configure(&service, |f| f.identity_inference = false);
     for action in ["list", "link", "unlink", "deny"] {
@@ -217,21 +212,11 @@ async fn independent_record_and_search_switches_gate_only_their_own_endpoints() 
 
 #[tokio::test]
 async fn context_checks_groups_and_parent_switches_even_after_policy_is_saved() {
-    let mut settings = Settings::default();
-    settings.accounts = AccountsSettings {
-        enabled: true,
-        groups: vec![crate::settings::AccountGroup {
-            name: "g".into(),
-            members: vec!["qq:11".into(), "qq:22".into()],
-            share_across_chats: true,
-        }],
-    };
-    let service =
-        MemoryTools::new(Store::open_with(Path::new(":memory:"), "test".into(), settings).unwrap());
+    let service = MemoryTools::new(Store::open(Path::new(":memory:"), "test".into()).unwrap());
     let app = app(&service);
     let personal = json!({"scope":scope(),"actor":{"provider":"qq","account":"123"}});
     let mut grouped = personal.clone();
-    grouped["scope"]["bot"] = json!("qq:11");
+    grouped["scope"]["bot"] = json!("g:shared");
     assert_eq!(
         post(&app, "trusted", "persona/get", &grouped).await.0,
         StatusCode::FORBIDDEN
@@ -279,13 +264,23 @@ async fn recognition_switch_omits_both_flags_without_affecting_recall() {
     let service = MemoryTools::new(Store::open(Path::new(":memory:"), "test".into()).unwrap());
     let app = app(&service);
     let id = remember(&app).await;
-    let body =
+    let mut body =
         json!({"scope":scope(), "actor":{"provider":"qq", "account":"123"}, "query":"violet"});
-    for (enabled, token, visible) in [
+    assert!(
+        post(&app, "trusted", "recall", &body)
+            .await
+            .1
+            .get("known")
+            .is_none()
+    );
+    for (enabled, token, requested) in [
         (true, "trusted", true),
-        (false, "trusted", false),
-        (true, "limited", false),
+        (false, "trusted", true),
+        (true, "second", true),
+        (true, "second", false),
     ] {
+        body["recognition"] = json!(requested);
+        let visible = enabled && requested;
         configure(&service, |f| f.recognition = enabled);
         let (status, result) = post(&app, token, "recall", &body).await;
         assert_eq!(status, StatusCode::OK);
@@ -297,7 +292,7 @@ async fn recognition_switch_omits_both_flags_without_affecting_recall() {
 }
 
 #[tokio::test]
-async fn historical_semantics_require_both_grants_and_explicit_mode() {
+async fn historical_semantics_require_an_explicit_source_option_and_mode() {
     struct Calls(AtomicUsize);
     impl crate::embedding::EmbeddingProvider for Calls {
         fn embed(&self, _: &[String]) -> Result<Vec<Vec<f32>>, String> {
@@ -330,7 +325,7 @@ async fn historical_semantics_require_both_grants_and_explicit_mode() {
         (true, "trusted", "", false),
         (true, "trusted", "fast", false),
         (true, "trusted", "semantic", true),
-        (true, "limited", "deep", false),
+        (true, "second", "deep", false),
         (false, "trusted", "semantic", false),
         (false, "trusted", "deep", false),
         (false, "local", "semantic", true),
@@ -338,6 +333,9 @@ async fn historical_semantics_require_both_grants_and_explicit_mode() {
     ] {
         configure(&service, |f| f.history_semantic = enabled);
         let mut body = json!({"scope":scope(), "query":"violet"});
+        if token != "local" {
+            body["history"] = json!({"sources":["shared"],"semantic":token == "trusted"});
+        }
         if !mode.is_empty() {
             body["mode"] = json!(mode);
         }

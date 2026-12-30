@@ -2,7 +2,7 @@
 # requires-python = ">=3.10"
 # dependencies = ["mcp==1.26.0", "httpx>=0.27,<1"]
 # ///
-"""Compare separate and joint AstrBot HTTP lookup using a fresh local SQLite database.
+"""Compare separate and joint Engram HTTP lookups using a fresh local SQLite database.
 
 From the repository root: cargo build --locked && uv run scripts/benchmark-recall.py
 Use --mode both for the legacy separate/joint comparison or --mode all to

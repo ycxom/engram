@@ -35,6 +35,8 @@ class SpoolMessage:
     private: bool = False
     verified_group: bool = False  # 原始群号、平台与接收账号均已确认，旧缓存不补认。
     group_author: bool = False
+    private_author: bool = False
+    profile_sample: bool = False  # 收到原文时已允许学习，旧缓存不补授权。
 
     def to_dict(self) -> Dict[str, object]:
         """序列化为落盘结构。"""
@@ -52,6 +54,8 @@ class SpoolMessage:
             "private": self.private,
             "verified_group": self.verified_group,
             "group_author": self.group_author,
+            "private_author": self.private_author,
+            "profile_sample": self.profile_sample,
         }
 
     @classmethod
@@ -71,6 +75,8 @@ class SpoolMessage:
             private=raw.get("private") is True,
             verified_group=raw.get("verified_group") is True,
             group_author=raw.get("group_author") is True and raw.get("role") == "user",
+            private_author=raw.get("private_author") is True and raw.get("role") == "user",
+            profile_sample=raw.get("profile_sample") is True,
         )
 
 

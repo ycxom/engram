@@ -1,12 +1,12 @@
 mod activity;
 mod admin;
 mod admin_auth;
-mod astrbot;
 mod backup;
 mod database;
 mod diagnostics;
 mod embedding;
 mod legacy;
+mod memory_api;
 mod rerank;
 mod rest;
 mod settings;
@@ -116,22 +116,12 @@ impl Config {
     fn load(path: &Path) -> Result<Self> {
         let bytes =
             fs::read(path).with_context(|| format!("read configuration {}", path.display()))?;
-        let mut config: Self = match serde_json::from_slice(&bytes) {
-            Ok(config) => config,
-            Err(error) => {
-                let location = || {
-                    anyhow::anyhow!(
-                        "invalid configuration {} at line {}, column {}",
-                        path.display(),
-                        error.line(),
-                        error.column()
-                    )
-                };
-                let mut value = serde_json::from_slice(&bytes).map_err(|_| location())?;
-                ensure!(normalize_adapter_tokens(&mut value)?, "{}", location());
-                serde_json::from_value(value).map_err(|_| location())?
-            }
-        };
+        let mut config: Self = serde_json::from_slice(&bytes).map_err(|error| {
+            anyhow::anyhow!(
+                "invalid configuration {} at line {}, column {}. For v21 and earlier, separate adapter settings with scripts/migrate-adapters.py before upgrading.",
+                path.display(), error.line(), error.column()
+            )
+        })?;
         config.validate()?;
         if let Some(parent) = path.parent() {
             config.db = parent.join(config.db);
@@ -157,29 +147,6 @@ impl Config {
         self.settings
             .validate()
             .map_err(|error| anyhow::anyhow!("settings.{error}"))?;
-        for client in &self.settings.profiles.auto_clients {
-            ensure!(
-                self.http
-                    .adapter_tokens
-                    .iter()
-                    .filter(|entry| &entry.name == client)
-                    .count()
-                    == 1,
-                "settings.profiles.auto_clients 中的机器人名称必须存在且唯一，请检查画像读取授权"
-            );
-        }
-        for binding in &self.settings.social.bindings {
-            ensure!(
-                self.http
-                    .adapter_tokens
-                    .iter()
-                    .filter(|entry| entry.name == binding.client)
-                    .count()
-                    == 1,
-                "settings.social 绑定 {} 的接入令牌名称必须存在且唯一",
-                binding.id
-            );
-        }
         ensure!(
             self.transport != Transport::Http
                 || self.http.bind.ip().is_loopback()
@@ -197,78 +164,10 @@ pub(crate) fn validate_config(value: &serde_json::Value) -> Result<()> {
 }
 
 fn parse_config(value: &serde_json::Value) -> Result<Config> {
-    let mut value = value.clone();
-    normalize_adapter_tokens(&mut value)?;
-    let config: Config = serde_json::from_value(value)
+    let config: Config = serde_json::from_value(value.clone())
         .map_err(|error| anyhow::anyhow!("invalid configuration: {error}"))?;
     config.validate()?;
     Ok(config)
-}
-
-fn normalize_adapter_tokens(value: &mut serde_json::Value) -> Result<bool> {
-    #[derive(Default, Deserialize)]
-    #[serde(default, deny_unknown_fields)]
-    struct LegacyHistory {
-        astrbot_current: bool,
-        napcat_legacy: bool,
-    }
-    let Some(http) = value
-        .get_mut("http")
-        .and_then(serde_json::Value::as_object_mut)
-    else {
-        return Ok(false);
-    };
-    if !["astrbot_token", "tyxo_token", "tyxo_history"]
-        .into_iter()
-        .any(|key| http.contains_key(key))
-    {
-        return Ok(false);
-    }
-    let history: LegacyHistory = http
-        .remove("tyxo_history")
-        .map(serde_json::from_value)
-        .transpose()
-        .context("invalid legacy history permissions")?
-        .unwrap_or_default();
-    let tyxo: Option<String> = http
-        .remove("tyxo_token")
-        .map(serde_json::from_value)
-        .transpose()
-        .context("invalid legacy bot token")?
-        .flatten();
-    let standard: Option<String> = http
-        .remove("astrbot_token")
-        .map(serde_json::from_value)
-        .transpose()
-        .context("invalid legacy bot token")?
-        .flatten();
-    ensure!(
-        tyxo.is_some() || (!history.astrbot_current && !history.napcat_legacy),
-        "legacy history permissions require a bot token"
-    );
-    if standard.is_none() && tyxo.is_none() {
-        return Ok(true);
-    }
-    let tokens = http
-        .entry("adapter_tokens")
-        .or_insert_with(|| serde_json::json!([]));
-    let tokens = tokens
-        .as_array_mut()
-        .context("http.adapter_tokens must be an array")?;
-    if let Some(token) = standard {
-        tokens.push(serde_json::json!({"name":"机器人接入", "token":token}));
-    }
-    if let Some(token) = tyxo {
-        let history_sources: Vec<_> = [
-            history.astrbot_current.then_some("AstrBot-current"),
-            history.napcat_legacy.then_some("NapCat-legacy"),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        tokens.push(serde_json::json!({"name":"历史记忆接入", "token":token, "history_sources":history_sources}));
-    }
-    Ok(true)
 }
 
 #[derive(Clone, Copy, PartialEq, Deserialize)]
@@ -308,28 +207,17 @@ impl HttpConfig {
     fn validate(&self) -> Result<()> {
         bearer(self.mcp_token.as_deref(), "http.mcp_token")?;
         let mut tokens = std::collections::HashSet::new();
+        let mut clients = std::collections::HashSet::new();
         tokens.extend(self.mcp_token.as_deref());
         for entry in &self.adapter_tokens {
             ensure!(
-                !entry.name.trim().is_empty()
-                    && entry.name.chars().count() <= 128
-                    && !entry.name.chars().any(char::is_control),
-                "http.adapter_tokens name must contain 1–128 characters and no control characters"
+                social::valid_client_name(&entry.name),
+                "http.adapter_tokens name must contain 1–128 characters without surrounding whitespace or control characters"
             );
             bearer(Some(&entry.token), "http.adapter_tokens token")?;
             ensure!(
-                entry
-                    .history_sources
-                    .iter()
-                    .all(|source| store::valid_history_source(source)),
-                "http.adapter_tokens history_sources must contain nonempty names without slashes or control characters"
-            );
-            ensure!(
-                entry
-                    .group_recognition_adapters
-                    .iter()
-                    .all(|adapter| store::encounters::qq_bot(adapter).is_some()),
-                "http.adapter_tokens group_recognition_adapters must contain exact tyxo:qq:<bot> adapters"
+                clients.insert(&entry.name),
+                "http.adapter_tokens name must be unique"
             );
             ensure!(
                 tokens.insert(entry.token.as_str()),
@@ -351,34 +239,19 @@ impl HttpConfig {
 struct AdapterToken {
     name: String,
     token: String,
-    #[serde(default)]
-    history_sources: Vec<String>,
-    #[serde(default)]
-    all_history_sources: bool,
-    #[serde(default)]
-    linked_history_only: bool,
-    #[serde(default)]
-    history_semantic: bool,
-    #[serde(default)]
-    recognition_providers: Vec<String>,
-    #[serde(default)]
-    group_recognition_adapters: Vec<String>,
-    #[serde(default)]
-    identity_inference: bool,
 }
 
 #[derive(Clone)]
-struct HistoryGrant {
+struct AdapterIdentity {
     client: Arc<str>,
-    unique_client: bool,
-    sources: Arc<[String]>,
-    all: bool,
-    linked_only: bool,
-    history_semantic: bool,
     retired: Arc<AtomicBool>,
-    recognition_providers: Arc<[String]>,
-    group_recognition_adapters: Arc<[String]>,
-    identity_inference: bool,
+}
+
+impl AdapterIdentity {
+    fn check_active(&self) -> Result<()> {
+        ensure!(!self.retired.load(Ordering::Acquire), social::Forbidden);
+        Ok(())
+    }
 }
 
 struct StartupConfig {
@@ -433,7 +306,7 @@ async fn guard_rest(State(access): State<HttpAccess>, request: Request, next: Ne
 
 #[derive(Clone)]
 struct AdapterAccess {
-    tokens: Arc<Vec<(HeaderValue, HistoryGrant)>>,
+    tokens: Arc<Vec<(HeaderValue, AdapterIdentity)>>,
     hosts: Vec<Authority>,
     service: Arc<MemoryTools>,
 }
@@ -443,7 +316,7 @@ async fn guard_adapter(
     mut request: Request,
     next: Next,
 ) -> Response {
-    let Some((token, history)) = access
+    let Some((token, identity)) = access
         .tokens
         .iter()
         .find(|(token, _)| matches_bearer(&request, token))
@@ -455,11 +328,11 @@ async fn guard_adapter(
             .into_response();
     };
     let recall = matches!(
-        astrbot::operation(request.uri().path()),
+        memory_api::operation(request.uri().path()),
         Some("/recall" | "/search")
     );
     let settings = recall.then(|| access.service.settings());
-    request.extensions_mut().insert(history.clone());
+    request.extensions_mut().insert(identity.clone());
     let response = check_http(
         HttpAccess {
             authorization: Some(token.clone()),
@@ -470,10 +343,9 @@ async fn guard_adapter(
         false,
     )
     .await;
-    // Saving account groups swaps settings without retiring the HTTP router. Compare
-    // snapshot identity so even a revoke and regrant during model I/O is detected.
+    // A token or model can change while recall is waiting for network I/O.
     if let Some(snapshot) = settings
-        && (history.retired.load(Ordering::Acquire)
+        && (identity.retired.load(Ordering::Acquire)
             || !Arc::ptr_eq(&snapshot, &access.service.settings()))
     {
         return StatusCode::FORBIDDEN.into_response();
@@ -791,7 +663,6 @@ struct ActiveHttp {
     router: Router,
     retired: Arc<AtomicBool>,
     allowed_hosts: Arc<Vec<Authority>>,
-    profile_clients: Vec<String>,
 }
 
 struct HttpRoutes {
@@ -814,7 +685,6 @@ impl HttpRoutes {
                 router: Router::new(),
                 retired: Arc::default(),
                 allowed_hosts: Arc::default(),
-                profile_clients: Vec::new(),
             }),
             stream_sessions: Arc::new(LocalSessionManager::default()),
             legacy_sessions: legacy::Sessions::default(),
@@ -848,11 +718,6 @@ impl HttpRoutes {
             .map(|host| parse_host(host))
             .collect::<Result<Vec<_>>>()?;
         let authorization = bearer(http.mcp_token.as_deref(), "http.mcp_token")?;
-        // A client name is an ACL principal only while exactly one token owns it.
-        let mut counts = std::collections::BTreeMap::new();
-        for entry in &http.adapter_tokens {
-            *counts.entry(entry.name.clone()).or_insert(0) += 1;
-        }
         let retired = Arc::<AtomicBool>::default();
         let adapter_tokens = http
             .adapter_tokens
@@ -862,17 +727,9 @@ impl HttpRoutes {
                     .context("missing bot access token")?;
                 Ok((
                     header,
-                    HistoryGrant {
+                    AdapterIdentity {
                         client: entry.name.as_str().into(),
-                        unique_client: counts[&entry.name] == 1,
-                        sources: entry.history_sources.clone().into(),
-                        all: entry.all_history_sources,
-                        linked_only: entry.linked_history_only,
-                        history_semantic: entry.history_semantic,
                         retired: retired.clone(),
-                        recognition_providers: entry.recognition_providers.clone().into(),
-                        group_recognition_adapters: entry.group_recognition_adapters.clone().into(),
-                        identity_inference: entry.identity_inference,
                     },
                 ))
             })
@@ -932,9 +789,9 @@ impl HttpRoutes {
                 guard_rest,
             ));
         let adapter = (!adapter_tokens.is_empty()).then(|| {
-            let routes =
-                astrbot::routes(service.clone(), body.astrbot_bytes).merge(self.vision.clone());
-            astrbot::mount(routes).route_layer(middleware::from_fn_with_state(
+            let routes = memory_api::routes(service.clone(), body.conversation_bytes)
+                .merge(self.vision.clone());
+            memory_api::mount(routes).route_layer(middleware::from_fn_with_state(
                 AdapterAccess {
                     tokens: Arc::new(adapter_tokens),
                     hosts: allowed_hosts.clone(),
@@ -968,10 +825,6 @@ impl HttpRoutes {
             retired,
             router: app.layer(middleware::from_fn(diagnostics::log_request)),
             allowed_hosts: Arc::new(allowed_hosts),
-            profile_clients: counts
-                .into_iter()
-                .filter_map(|(name, n)| (n == 1).then_some(name))
-                .collect(),
         })
     }
 }

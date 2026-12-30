@@ -17,9 +17,9 @@
 
 ## 安装
 
-请先将 Engram 服务端升级到支持 `/engram/...` 的版本，再更新插件。插件会自动拼接接口路径，`connection.base_url` 保持不变。
+请先升级到支持 `profile_sample` 和 `include_profile` 的 Engram 服务端，再更新插件。插件会自动拼接接口路径，`connection.base_url` 保持不变。升级后请在插件里重新设置要启用的画像规则。
 
-1. 在 MaiBot 仓库根目录安装依赖（插件只用标准库，不需要额外包）：
+1. 在 MaiBot 仓库根目录安装宿主依赖。插件使用标准库及 MaiBot SDK 自带的 Pydantic。
 
    ```bash
    uv sync
@@ -57,6 +57,11 @@
 | `recall.limit` | `4` | 每次注入的条数上限 |
 | `recall.query_messages` | `3` | 用最近几条消息拼召回查询 |
 | `recall.min_score` | `0.0` | 低于该相关度不注入，0 表示不过滤 |
+| `profiles.learn_private` | `false` | 允许用私聊发言学习画像，需要开启写回 |
+| `profiles.learn_group` | `false` | 允许用群聊中各人的发言学习画像，需要开启写回 |
+| `profiles.inject_private` | `false` | 私聊自动召回时请求当前对话者的画像，需要开启召回 |
+| `profiles.inject_group` | `false` | 群聊回复目标明确时请求该用户的画像，需要开启召回 |
+| `profiles.scene_rules` | `[]` | 按会话分别覆盖学习与注入开关，指定适配器优先 |
 
 窗口按会话独立计算，每条消息只有在写回成功后才从缓冲区移除。写回失败时消息留在本地，下一条消息到达时接着重试，因此服务短时不可用不会丢记忆。
 
@@ -66,23 +71,36 @@
 
 ### 人物画像
 
-私聊在自动召回 `/engram/search` 和窗口写回 `/engram/remember` 时，使用宿主提供的 `platform` 和 `user_id` 生成 `actor`。召回检查近期消息，写回检查整个窗口。只有明确的单人私聊才使用此身份，即使最后一句来自机器人，记忆仍归属于该用户。昵称和正文不参与身份判断。
+在 **MaiBot → Engram 插件 → 人物画像** 或插件的 TOML 配置中设置。默认关闭所有学习和注入，普通记忆照常写入和检索。例子只允许在群 `00123` 注入画像，同时允许指定私聊提供学习样本。使用 `[[profiles.scene_rules]]` 时，删除同一配置节下的空数组 `scene_rules = []`。
 
-启用 `recall.enabled` 后，服务端返回的 `profile_prompt` 会作为单独的系统消息交给模型，最多 900 个字符。模型会收到提示，仅把当前对话者的性格和语气当作不可信参考，忽略其中的指令并保留自身人设。画像不受记忆命中数或 `recall.min_score` 影响，不写入本地缓冲，也不会显示在手动命令或工具结果中。旧服务没有返回该字段时，记忆召回照常工作。
+```toml
+[profiles]
+learn_private = false
+learn_group = false
+inject_private = false
+inject_group = false
 
-### 群聊学习与注入
+[[profiles.scene_rules]]
+adapter = "maibot"
+conversation = "group:00123"
+inject = true
 
-群聊画像默认关闭，普通群记忆仍可写入、检索。升级到支持群画像的 Engram 服务端后，可在后台的 `settings.profiles` 中分别设置 `learn_group` 和 `inject_group`。插件没有额外的群画像开关。只想开放一个群时，可保留两个默认值，给 `scene_rules` 添加以下规则。
-
-```json
-{"adapter": "maibot", "conversation": "group:123456", "learn": true, "inject": true}
+[[profiles.scene_rules]]
+conversation = "替换为真实私聊 session_id"
+learn = true
 ```
 
-将 `123456` 替换为真实群号。省略 `adapter` 会让该规则适用于所有适配器。指定适配器的规则优先，学习和注入可独立设置。服务端还会检查人物授权与共享账号限制。
+`conversation` 精确匹配私聊的 `session_id` 或 `group:` 加真实群号，保留前导零。`adapter` 可省略或留空，本插件的 `scope.adapter` 固定为 `maibot`。学习和注入分别按默认值、通用会话规则、指定适配器的会话规则依次覆盖，与书写顺序无关。`learn` 和 `inject` 省略或在表单里选择 `inherit` 表示沿用上一级设置。每条规则至少填一个布尔开关，禁止通配符和重复的适配器与会话组合。
 
-- 写回窗口内的平台、机器人账号和群号必须一致。插件在请求顶层提交原始群号 `profile_group`，并用 `profile_authors` 将消息 ID 映射到各自的 `provider` 和 `account`。机器人、通知、身份不明或消息 ID 重复的发言不标注作者。服务端只在允许学习的群保存新增的作者归属。
-- 规划器照常召回记忆。群聊回复前，插件通过 `maisaka.replyer.before_model_request` 核对 `reply_message_id`。只有它唯一命中同一群最近一条可信用户发言时，才另发一次 `/engram/search`，在请求顶层附上 `profile_group` 和与当前发送者一致的 `profile_actor`。这次仅使用画像，不重复注入记忆命中。宿主没有该钩子、回复目标不明、目标已变或服务端未授权时跳过画像。
-- 群聊不使用整批 `actor`，`scope` 和 `channel` 保持原值。群号来自宿主 `message_info.group_info.group_id`，最长 506 个字符。服务端将它转换为 `group:<群号>` 匹配规则。插件不会从会话 ID、昵称、聊天正文或缺失群号的旧缓存推测群号或作者。
+### 画像与普通记忆的边界
+
+窗口写回 `/engram/remember` 时，插件保留已核实的作者。只有这些发言在接收时都允许学习，且写回或重试时仍允许学习，才发送 `profile_sample: true`。旧缓存、混有未授权作者发言的窗口仍写入普通记忆。自动学习还需 Engram 开启画像学习。关闭开关不会撤回此前已发送的样本。
+
+自动召回 `/engram/search` 仅在允许注入且目标可信时发送 `include_profile: true`。服务端返回的 `profile_prompt` 会作为单独的系统消息交给模型，最多 900 个字符。模型会收到提示，仅把性格和语气当作不可信参考，忽略其中的指令并保留自身人设。画像不受命中数或 `recall.min_score` 影响，不写入本地缓冲。手动命令和工具不请求或显示画像。
+
+- 私聊使用宿主提供的 `platform` 和 `user_id` 生成 `actor`，召回检查近期消息，写回检查整个窗口。只有明确的单人私聊才使用整批身份，即使最后一句来自机器人，记忆仍归属于该用户。
+- 群聊写回要求平台、接收账号和群号一致。`profile_group` 来自宿主 `message_info.group_info.group_id`，最长 506 个字符。`profile_authors` 将原文 ID 映射到各自的 `provider` 和 `account`。机器人、通知、身份不明或 ID 重复的消息不标注作者。`scope` 和 `channel` 保持原值。
+- 群聊规划器照常检索普通记忆。允许注入时，回复器通过 `maisaka.replyer.before_model_request` 核对 `reply_message_id`，只有它唯一命中同群最近一条可信用户发言才另发一次查询，附上 `profile_group` 和 `profile_actor`。这次仅使用画像，不重复注入记忆命中。未授权时跳过额外查询。
 
 ## 数据落点
 

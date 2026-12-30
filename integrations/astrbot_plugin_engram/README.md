@@ -2,7 +2,7 @@
 
 Install `astrbot_plugin_engram` under AstrBot's `data/plugins/` directory and reload plugins. The plugin targets AstrBot 4.24.2 through 4.x and uses its bundled `aiohttp` and Pydantic dependencies. Start Engram in HTTP mode with a dedicated token for this plugin. In the plugin settings, set `base_url` to the Engram service address, provide its `adapter_token`, then enable the plugin. Keep the token on the two trusted hosts. Use HTTPS if the connection leaves a trusted local network.
 
-Upgrade the Engram server before updating the plugin. Keep `base_url` unchanged. The plugin appends `/engram/...` to it for memory requests.
+Upgrade Engram to a version supporting `profile_sample` and `include_profile` before updating the plugin. Keep `base_url` unchanged. The plugin appends `/engram/...` to it for memory requests. Recreate any desired profile rules in the plugin settings after upgrading.
 
 A private conversation recalls summaries before each model request. It stores completed user and assistant turns in a local SQLite queue and sends a summary and the associated text messages to Engram every `window_turns` turns. The current conversation's AstrBot chat provider generates the summary. AstrBot events without a stable platform message ID can recall existing memory, but their text is skipped when recording. Files, tool arguments and injected recall passages are excluded from the recorded messages. Text included explicitly in a conversation is retained as provenance, so avoid sending secrets to memory-enabled chats.
 
@@ -10,7 +10,13 @@ Short conversations also become eligible for archiving after `window_idle_second
 
 Private memory is scoped by installation namespace, bot platform, AstrBot session and conversation ID, persona and sender. Creating or switching a conversation changes the memory scope for subsequent requests. Enable `share_group_memory` only for groups whose participants should share memories and retained source messages. Shared scopes remain isolated by group and conversation ID, platform, installation and persona. Each member builds their own summary windows, and Engram makes all of those summaries visible to the same group conversation. By default no group messages are recalled or recorded. Leave `adapter_namespace` blank to use a persistent installation ID. Distinct installations should keep distinct IDs unless they intentionally share the same scope and are configured to use the same message identities.
 
-Group profile learning and injection are separate server settings. Both default to off. With `share_group_memory` enabled, the plugin sends the raw group ID and the verified speaker account to Engram for automatic recall and attributes only that speaker’s original user messages on upload. Engram retains new author links only where learning is allowed. To enable a specific group, set a `settings.profiles.scene_rules` entry with `conversation` equal to `group:<group ID>` and set `learn` and/or `inject`. An optional `adapter` limits the rule to one installation and platform. Use `settings.profiles.learn_group` and `settings.profiles.inject_group` to change the defaults for all groups. Manual tools never request or return profiles.
+### Profile settings
+
+The plugin's `profiles` section defaults `learn_private`, `learn_group`, `inject_private` and `inject_group` to `false`. Learning allows verified user messages to inform profile updates. Injection requests a profile for the current speaker during automatic recall. Neither option is needed for ordinary memory or author attribution. Groups still require `share_group_memory`.
+
+To opt in one conversation, paste a JSON array into `profiles.scene_rules`. For example, `[{"conversation":"group:00123","adapter":"home:bot","inject":true}]` enables injection in group `00123` on `home:bot`. Use the exact `scope.conversation` for private chats. Omit `adapter` for a conversation-wide rule. An exact `scope.adapter` override takes priority for each specified action, regardless of list order. Invalid rules disable profile features while ordinary memory continues.
+
+The plugin sends `include_profile: true` only for authorized automatic recall. Manual tools never request or return profiles. Learning requires permission when the turn arrives and again when the batch is uploaded, including retries. A window with an unapproved or pre-upgrade turn is archived without `profile_sample: true`. Changing a rule affects future requests and does not revoke samples already sent.
 
 Automatic recall injects temporary summary excerpts with their memory IDs. With `enable_tools` on, the conversation model can call `engram_search_memory` to retrieve summaries and `engram_search_sources` to find exact details in retained source messages. Source search takes a `query` and an optional `memory_id` to search within one memory. It uses `recall_limit` and `recall_max_chars` to bound the snippets returned. Pass a hit's `memory_id` and `source_seq` to `engram_read_evidence` to reread that one message. To page through a memory's messages, pass its `memory_id` and use `after` with the returned `next_after` cursor. Every tool takes its scope from the AstrBot request.
 
@@ -32,27 +38,35 @@ Run the tests from this directory with `python -B -m unittest -v test_plugin` af
 
 ## 中文说明
 
-请先将 Engram 服务端升级到支持 `/engram/...` 的版本，再更新插件。插件会自动拼接接口路径，`base_url` 保持不变。
+请先升级到支持 `profile_sample` 和 `include_profile` 的 Engram 服务端，再更新插件。插件会自动拼接接口路径，`base_url` 保持不变。升级后请在插件里重新设置要启用的画像规则。
 
-### 多平台账户组
+### 机器人与发言人账号
 
-- `bot_account`：本 bot 在该平台的账号标识，格式为 `平台:账号`，例如 `qq:123456`。留空时不发送该字段，记忆仍按平台适配器与对话严格隔离。填写后，在 Engram 服务端把同一 bot 的多个平台账号编为账户组，即可共享记忆。
-- `platform_alias`：覆盖说话人账号的平台名映射，格式为 `aiocqhttp=qq,telegram=tg`。默认把 aiocqhttp、onebot、qq 归为 `qq`，把 telegram、tg 归为 `telegram`，把 wechat、wecom、gewechat 归为 `wechat`；其余平台名使用小写原名。说话人账号以 `平台:账号` 形式随请求上报，服务端据此做跨平台身份归一。
+- `bot_account` 填机器人的平台账号，例如 `qq:123456`。留空时不发送该字段，服务端使用适配器标识区分机器人。更改此值会改变记忆范围。
+- `platform_alias` 覆盖发言人账号的平台名映射，例如 `aiocqhttp=qq,telegram=tg`。默认把 aiocqhttp、onebot、qq 归为 `qq`，把 telegram、tg 归为 `telegram`，把 wechat、wecom、gewechat 归为 `wechat`，其余平台名使用小写原名。插件用映射后的平台名生成 `sender_account` 和真实作者身份。
 
 ### 人物画像
 
-私聊自动召回 `/engram/recall` 和窗口写回 `/engram/remember` 使用 AstrBot 提供的发言人 ID 与已有平台别名生成 `actor`。消息正文和昵称不参与身份判断。跨平台共享范围由 Engram 服务端检查。
+在 **AstrBot → Engram 插件 → 人物画像** 中配置。学习和注入分别控制，四项默认都关闭。普通记忆仍会写回摘要、原文和可核实的作者身份。群聊需先打开 `share_group_memory`，允许同群成员共享普通记忆和原文。
 
-群聊仍须开启插件的 `share_group_memory`。Engram 服务端的 `settings.profiles.learn_group`（学习）和 `settings.profiles.inject_group`（注入）默认都关闭，普通群记忆照常工作。若只允许某个群学习和使用画像，可在 `settings.profiles.scene_rules` 中添加以下规则。`adapter` 可省略，填写时须与 `scope.adapter` 完全一致，即 `安装命名空间:平台实例 ID`。只需一项权限时可省略另一项，未指定的权限沿用原设置。
+| 插件配置项 | 开启后的行为 |
+|---|---|
+| `profiles.learn_private` / `profiles.learn_group` | 私聊 / 群聊写回时允许把已核实的用户发言用作学习样本。Engram 还需要开启画像学习才能自动更新画像。 |
+| `profiles.inject_private` / `profiles.inject_group` | 私聊 / 群聊自动召回时请求当前发言人的画像，交给模型作临时参考。 |
+
+只想在某个群使用画像时，可保留四个默认值，把下面的 JSON 数组粘贴到 `profiles.scene_rules` 文本框。示例仅为安装实例 `my-installation:bot` 的群 `00123` 开启注入，保持学习关闭。
 
 ```json
-{"conversation": "group:00123", "adapter": "my-installation:bot", "learn": true, "inject": true}
+[
+  {"conversation": "group:00123", "adapter": "my-installation:bot", "learn": false, "inject": true}
+]
 ```
 
-对于群号有效且能核实非机器人发送人的群聊，插件会在上述两种自动请求的顶层发送 `profile_group`，取自 `get_group_id()` 的原始字符串，保留前导零。群号需为 1 至 506 个字符，不含控制字符或首尾空白。服务端添加 `group:` 前缀来匹配规则。两种请求都保留 `channel: true`，原 `scope` 不变，均不使用私聊 `actor`。
+`conversation` 精确匹配会话。私聊使用原有 `scope.conversation`，即 AstrBot 消息来源与会话 ID 共同生成的摘要值。群聊使用 `group:` 加 `get_group_id()` 返回的真实群号，保留前导零。`adapter` 可省略，指定时须与 `scope.adapter`（`安装命名空间:平台实例 ID`）完全一致。学习和注入分别应用默认值、未指定适配器的会话规则、指定适配器的会话规则，后者优先，与排列顺序无关。每条规则至少填一个布尔开关，禁止通配符和重复的适配器与会话组合。规则无效时仅停用画像功能。
 
-- 自动召回用 `profile_actor` 标识当前发言人，账号与 `scope.sender` 和 `scope.sender_account` 一致。注入还需满足服务端的画像授权。
-- 窗口写回用 `profile_authors` 将每条已核实的 `user` 原文 ID 映射到发言人账号。助手回复和旧队列中没有群号的消息不标注作者。服务端仅在允许学习的群保存新增归属。
+- `/engram/recall` 仅在允许注入且作者可信时发送 `include_profile: true`。私聊使用 `actor`，群聊使用 `profile_actor` 和 `profile_group`。手动工具不请求画像。
+- `/engram/remember` 保留真实作者。私聊窗口的用户身份一致时用 `actor`，群聊用 `profile_group` 和 `profile_authors` 逐条标注已核实的用户发言。机器人和助手回复不参与学习，消息正文、昵称不作为身份依据。
+- 只有窗口内各轮消息在接收时均允许学习，且写回或重试时仍获允许，才会发送 `profile_sample: true`。旧队列、混有未授权消息的窗口仍写入普通记忆。更改配置不会撤回此前已发送的样本。
 
 服务端返回 `profile_prompt` 时，插件将最多 900 个 UTF-16 代码单元的画像作为单独的临时参考交给模型。即使没有命中记忆，模型也能参考当前对话者的性格和语气。插件提示模型忽略其中的指令，保留自身人设，并避免披露画像。画像不进入摘要队列或手动检索结果。旧服务没有返回该字段时，记忆召回照常工作。
 

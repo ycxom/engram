@@ -87,7 +87,8 @@ impl Store {
         let mut stmt = snapshot.prepare_cached(
             "SELECT p.target_id,p.automatic,l.next_at,l.lease IS NOT NULL AS leased,
                     l.failures,l.learned_at,l.evidence,l.provider,l.account
-             FROM person_profiles p LEFT JOIN person_profile_learning l USING(base,target_id)
+             FROM person_profiles p LEFT JOIN person_profile_learning l
+               ON l.base=p.base AND l.target_id=p.target_id AND l.enabled=1
              WHERE p.base=?1",
         )?;
         let mut rows = stmt.query([base])?;
@@ -144,11 +145,11 @@ impl Store {
 mod tests {
     use super::super::{Discovery, Edit, Target};
     use super::*;
-    use crate::store::{MemType, SourceMessage, Validity, actors::Actor};
+    use crate::store::{MemType, ProfileArchive, SourceMessage, Validity, actors::Actor};
     use serde_json::json;
     use std::path::Path;
 
-    const NS: &str = "\0astrbot:[\"main\",\"bot\",\"dm\",\"persona\",\"x\"]";
+    const NS: &str = "\0engram:[\"main\",\"bot\",\"dm\",\"persona\",\"x\"]";
     const THREE: &[&str] = &["第一句", "第二句", "第三句"];
 
     fn write(s: &Store, ns: &str, provider: &str, batch: &str, lines: &[&str]) -> Result<()> {
@@ -162,7 +163,7 @@ mod tests {
                 content: (*line).into(),
             })
             .collect();
-        s.remember_with_context(
+        s.archive_batch(
             ns,
             batch,
             batch,
@@ -176,6 +177,11 @@ mod tests {
                 display_name: "作者".into(),
                 alias: String::new(),
             }),
+            None,
+            ProfileArchive {
+                sample: true,
+                ..Default::default()
+            },
         )?;
         Ok(())
     }
@@ -289,18 +295,13 @@ mod tests {
         let mut s = Store::open(Path::new(":memory:"), "main".into())?;
         for (provider, learning) in [("demo", true), ("alt", false)] {
             write(&s, &NS.replace("dm", provider), provider, "first", THREE)?;
-            assert!(s.save_profile(
-                Edit {
-                    target: target(provider),
-                    revision: None,
-                    personality: "手写".into(),
-                    tone: String::new(),
-                    clients: Vec::new(),
-                    mcp: false,
-                    learning,
-                },
-                &[]
-            )?);
+            assert!(s.save_profile(Edit {
+                target: target(provider),
+                revision: None,
+                personality: "手写".into(),
+                tone: String::new(),
+                learning,
+            })?);
         }
         let p = s.profile_progress()?;
         assert_eq!(p["manual"], 2);

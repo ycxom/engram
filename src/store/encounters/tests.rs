@@ -17,23 +17,18 @@ const ENDPOINT: &str = "/engram/encounters";
 
 fn request() -> Value {
     json!({"scope":{"adapter":"tyxo:qq:11", "conversation":"group:777", "persona":"test", "sender":"123"},
-           "accounts":["456", "789"]})
+           "provider":"qq", "bot_account":"11", "accounts":["456", "789"]})
 }
 
-// Exercise the real HTTP access layer, including the token-to-extension mapping.
-fn app() -> Result<Router> {
+// Exercise the real HTTP identity mapping with no per-client feature settings.
+fn app_with_encounters(enabled: bool) -> Result<Router> {
     let config = crate::parse_config(&json!({
         "http":{"adapter_tokens":[
-            {"name":"client", "token":"unit-a", "recognition_providers":["qq"],
-             "identity_inference":true, "group_recognition_adapters":["tyxo:qq:11"]},
-            {"name":"other", "token":"unit-b", "recognition_providers":["qq"],
-             "group_recognition_adapters":["tyxo:qq:11"]},
-            {"name":"legacy", "token":"unit-c", "recognition_providers":["qq"], "identity_inference":true},
-            {"name":"other-provider", "token":"unit-d", "recognition_providers":["telegram"],
-             "group_recognition_adapters":["tyxo:qq:11"]}
+            {"name":"client", "token":"unit-a"},
+            {"name":"other", "token":"unit-b"}
         ]},
-        "settings":{"social":{"enabled":false, "bindings":[
-            {"id":"protected", "label":"Protected", "client":"other", "adapter":"companion",
+        "settings":{"features":{"encounters":enabled},"social":{"bindings":[
+            {"id":"companion", "label":"别名", "client":"other", "adapter":"companion",
              "related_adapters":["tyxo:qq:11"], "conversation":"group:888", "persona":"test", "sender":"321"}
         ]}}
     }))?;
@@ -44,6 +39,10 @@ fn app() -> Result<Router> {
     )?);
     let http = HttpRoutes::new(&service, &config.http, &service.settings().body)?;
     Ok(http.active.read().unwrap().router.clone())
+}
+
+fn app() -> Result<Router> {
+    app_with_encounters(true)
 }
 
 async fn post(app: &Router, token: &str, path: &str, body: &Value) -> (StatusCode, Value) {
@@ -67,47 +66,43 @@ async fn post(app: &Router, token: &str, path: &str, body: &Value) -> (StatusCod
 }
 
 #[tokio::test]
-async fn exact_adapter_and_provider_are_both_required() -> Result<()> {
+async fn authenticated_clients_share_the_operational_switch_and_validate_sender() -> Result<()> {
     let app = app()?;
     let mut args = request();
     assert_eq!(
         post(&app, "unknown", ENDPOINT, &args).await.0,
         StatusCode::UNAUTHORIZED
     );
-    for token in ["unit-c", "unit-d"] {
+    let disabled = app_with_encounters(false)?;
+    for token in ["unit-a", "unit-b"] {
         assert_eq!(
-            post(&app, token, ENDPOINT, &args).await.0,
+            post(&disabled, token, ENDPOINT, &args).await.0,
             StatusCode::FORBIDDEN
         );
+        assert_eq!(post(&app, token, ENDPOINT, &args).await.0, StatusCode::OK);
     }
     args["scope"]["adapter"] = json!("tyxo:qq:111");
     assert_eq!(
         post(&app, "unit-a", ENDPOINT, &args).await.0,
-        StatusCode::FORBIDDEN
+        StatusCode::OK
     );
-    for adapter in [
-        "*",
-        "tyxo:qq:*",
-        "tyxo:qq:0",
-        "tyxo:qq:01",
-        "tyxo:qq:+11",
-        "qq:11",
-    ] {
-        assert!(
-            crate::parse_config(&json!({"http":{"adapter_tokens":[{
-                "name":"test", "token":"unit-invalid", "group_recognition_adapters":[adapter]
-            }]}}))
-            .is_err()
+    for adapter in ["*", "adapter:*", "g:shared", "", " desk", "a\nb"] {
+        args["scope"]["adapter"] = json!(adapter);
+        assert_eq!(
+            post(&app, "unit-a", ENDPOINT, &args).await.0,
+            StatusCode::BAD_REQUEST
         );
     }
-    // The new grant never permits asking about someone else through a sender-only API.
+    // The sender of a recall or identity request must still match its actor.
     for path in ["/engram/recall", "/engram/identity"] {
         let mut args =
             json!({"scope":request()["scope"], "actor":{"provider":"qq", "account":"456"}});
         if path.ends_with("identity") {
             args["action"] = json!("list");
+            args["providers"] = json!(["qq", "other"]);
         } else {
             args["query"] = json!("hello");
+            args["recognition"] = json!(true);
         }
         assert_eq!(
             post(&app, "unit-a", path, &args).await.0,
@@ -118,20 +113,19 @@ async fn exact_adapter_and_provider_are_both_required() -> Result<()> {
 }
 
 #[tokio::test]
-async fn unaliased_qq_groups_and_distinct_real_accounts_only() -> Result<()> {
+async fn only_unaliased_groups_and_distinct_individual_accounts() -> Result<()> {
     let app = app()?;
     for accounts in [
         json!([]),
         json!(["456", "456"]),
         json!(["11"]),
         json!([456]),
-        json!(["0"]),
-        json!(["0456"]),
-        json!(["+456"]),
-        json!(["-1"]),
-        json!(["４５６"]),
+        json!([""]),
+        json!(["g:merged"]),
+        json!(["user:*"]),
+        json!(["user\0X"]),
         json!(["123 "]),
-        json!(["18446744073709551616"]),
+        json!(["a".repeat(513)]),
         json!(["1", "2", "3", "4", "5", "6", "7", "8", "9"]),
     ] {
         let mut args = request();
@@ -143,11 +137,15 @@ async fn unaliased_qq_groups_and_distinct_real_accounts_only() -> Result<()> {
         );
     }
     for (field, value) in [
-        ("adapter", json!("tyxo:qq:011")),
+        ("adapter", json!("a".repeat(513))),
         ("conversation", json!("private:777")),
-        ("conversation", json!("group:0")),
-        ("conversation", json!("group:777:1")),
-        ("sender", json!("123x")),
+        ("conversation", json!("group:")),
+        ("conversation", json!("group: ")),
+        ("conversation", json!("group: room")),
+        ("conversation", json!("group:*")),
+        ("conversation", json!("unknown:777")),
+        ("sender", json!("g:123")),
+        ("sender", json!("123\t")),
         ("sender", json!("11")),
         ("persona", json!(" \n")),
         ("bot", json!(null)),
@@ -163,7 +161,7 @@ async fn unaliased_qq_groups_and_distinct_real_accounts_only() -> Result<()> {
             "{args}"
         );
     }
-    for field in ["channel", "actor", "extra"] {
+    for field in ["channel", "actor", "extra", "shared", "sender_account"] {
         let mut args = request();
         args[field] = json!(false);
         assert_eq!(
@@ -171,9 +169,37 @@ async fn unaliased_qq_groups_and_distinct_real_accounts_only() -> Result<()> {
             StatusCode::BAD_REQUEST
         );
     }
+    for field in ["provider", "bot_account"] {
+        let mut args = request();
+        args.as_object_mut().unwrap().remove(field);
+        assert_eq!(
+            post(&app, "unit-a", ENDPOINT, &args).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        let limit = if field == "provider" { 64 } else { 512 };
+        for invalid in [
+            json!(null),
+            json!(1),
+            json!(""),
+            json!("*"),
+            json!(" a"),
+            json!("a\nb"),
+            json!("a".repeat(limit + 1)),
+        ] {
+            args[field] = invalid;
+            assert_eq!(
+                post(&app, "unit-a", ENDPOINT, &args).await.0,
+                StatusCode::BAD_REQUEST,
+                "{args}"
+            );
+        }
+    }
+    let mut positional = request();
+    positional["scope"] = json!(["tyxo:qq:11", "group:777", "test", "123"]);
     for args in [
-        json!([request()["scope"], ["123"]]),
-        json!({"scope":["tyxo:qq:11","group:777","test","123"], "accounts":["123"]}),
+        json!([request()["scope"], "qq", "11", ["123"]]),
+        positional,
+        json!({"scope":request()["scope"], "accounts":["123"]}),
     ] {
         assert_eq!(
             post(&app, "unit-a", ENDPOINT, &args).await.0,
@@ -182,7 +208,16 @@ async fn unaliased_qq_groups_and_distinct_real_accounts_only() -> Result<()> {
         );
     }
     let mut args = request();
-    args["accounts"] = json!(["1", "2", "3", "4", "5", "6", "123", "18446744073709551615"]);
+    args["accounts"] = json!([
+        "01",
+        "1",
+        "0",
+        "Alex",
+        "alex",
+        "成员:６",
+        "123",
+        "18446744073709551616"
+    ]);
     let empty = json!({"here":false,"elsewhere":false,"mentioned":false});
     assert_eq!(
         post(&app, "unit-a", ENDPOINT, &args).await,
@@ -192,7 +227,7 @@ async fn unaliased_qq_groups_and_distinct_real_accounts_only() -> Result<()> {
 }
 
 #[tokio::test]
-async fn ordered_flags_follow_accounts_across_personas_and_respect_bindings() -> Result<()> {
+async fn flags_follow_accounts_across_personas_and_ignore_unrelated_bindings() -> Result<()> {
     let app = app()?;
     for (bot, chat, persona, account, name) in [
         ("11", "group:777", "a", "456", "小蓝"),
@@ -202,8 +237,8 @@ async fn ordered_flags_follow_accounts_across_personas_and_respect_bindings() ->
         ("11", "group:999", "a", "123", "发问者"),
         ("11", "private:900", "test", "900", "小蓝"),
         ("111", "group:777", "test", "900", "小蓝"),
-        ("11", "group:0888", "test", "900", "小蓝"),
-        ("11", "group:888", "test", "321", "受保护"),
+        ("11", "group:", "test", "900", "小蓝"),
+        ("11", "group:888", "test", "321", "有绑定"),
     ] {
         let body = json!({
             "scope":{"adapter":format!("tyxo:qq:{bot}"),"conversation":chat,"persona":persona,"sender":account},
@@ -225,21 +260,60 @@ async fn ordered_flags_follow_accounts_across_personas_and_respect_bindings() ->
         post(&app, "unit-a", ENDPOINT, &args).await,
         (
             StatusCode::OK,
-            json!({"encounters":[here,there,both,none,none]})
+            json!({"encounters":[here,there,both,none,there]})
         )
     );
     args["scope"]["sender"] = json!("321");
     args["scope"]["conversation"] = json!("group:888");
+    for token in ["unit-a", "unit-b"] {
+        assert_eq!(
+            post(&app, token, ENDPOINT, &args).await,
+            (
+                StatusCode::OK,
+                json!({"encounters":[there,there,both,none,here]})
+            )
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn opaque_ids_are_exact_and_never_derived_from_adapter_or_display_name() -> Result<()> {
+    let app = app()?;
+    let mut args = json!({
+        "scope":{"adapter":"desk-α", "conversation":"group:space:音乐", "persona":"p", "sender":"user@home"},
+        "provider":"chat:app-A", "bot_account":"robot-A", "accounts":["User-01", "user-01", "01", "1"]
+    });
+    for (provider, adapter, chat, account) in [
+        ("chat:app-A", "desk-α", "group:space:音乐", "User-01"),
+        ("chat:app-A", "desk-α", "group:space:电影", "01"),
+        ("chat:app-B", "desk-α", "group:space:电影", "User-01"),
+        ("chat:app-A", "desk-β", "group:space:音乐", "user-01"),
+        ("chat:app-A", "desk-α", "private:space:音乐", "1"),
+    ] {
+        let body = json!({
+            "scope":{"adapter":adapter,"conversation":chat,"persona":"old","sender":account},
+            "actor":{"provider":provider,"account":account,"display_name":"小蓝"},
+            "batch_id":"test", "summary":"User-01 和 user-01", "messages":[{"id":"1","role":"user","content":"你好"}]
+        });
+        assert_eq!(
+            post(&app, "unit-a", "/engram/remember", &body).await.0,
+            StatusCode::OK
+        );
+    }
+    let none = json!({"here":false,"elsewhere":false,"mentioned":false});
+    let here = json!({"here":true,"elsewhere":false,"mentioned":false});
+    let there = json!({"here":false,"elsewhere":true,"mentioned":false});
+    for path in [ENDPOINT, "/astrbot/encounters"] {
+        assert_eq!(
+            post(&app, "unit-a", path, &args).await,
+            (StatusCode::OK, json!({"encounters":[here,none,there,none]}))
+        );
+    }
+    args["provider"] = json!("chat:app-B");
     assert_eq!(
-        post(&app, "unit-a", ENDPOINT, &args).await.0,
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        post(&app, "unit-b", ENDPOINT, &args).await,
-        (
-            StatusCode::OK,
-            json!({"encounters":[there,there,both,none,here]})
-        )
+        post(&app, "unit-a", ENDPOINT, &args).await,
+        (StatusCode::OK, json!({"encounters":[there,none,none,none]}))
     );
     Ok(())
 }
@@ -271,18 +345,18 @@ fn remember(store: &Store, ns: &str, provider: &str) -> Result<i64> {
 }
 
 fn flags(store: &Store, account: &str) -> Result<(bool, bool, bool)> {
-    let rows = store.group_encounters("tyxo:qq:11", "group:777", &[account.into()], "client")?;
+    let rows = store.group_encounters("tyxo:qq:11", "group:777", "qq", "11", &[account.into()])?;
     Ok((rows[0].here, rows[0].elsewhere, rows[0].mentioned))
 }
 
 const NONE: (bool, bool, bool) = (false, false, false);
 
 #[test]
-fn neither_inferred_nor_confirmed_person_links_prove_a_qq_encounter() -> Result<()> {
+fn neither_inferred_nor_confirmed_person_links_prove_an_encounter() -> Result<()> {
     let store = Store::open(Path::new(":memory:"), "base".into())?;
     for (chat, provider) in [("group:777", "qq"), ("group:888", "other")] {
         let ns = format!(
-            "\0astrbot:{}",
+            "\0engram:{}",
             json!(["base", "tyxo:qq:11", chat, "a", "456"])
         );
         remember(&store, &ns, provider)?;
@@ -312,14 +386,14 @@ fn exact_namespace_sender_provider_and_live_batch_are_required() -> Result<()> {
         json!(["base", "tyxo:qq:11", "group:777", "a", "456", "extra"]),
         json!(["base", "tyxo:qq:11", "group:777", "a", "g:merged"]),
     ] {
-        remember(&store, &format!("\0astrbot:{scope}"), "qq")?;
+        remember(&store, &format!("\0engram:{scope}"), "qq")?;
     }
     let scope = json!(["base", "tyxo:qq:11", "group:777", "a", "456"]);
     remember(&store, &scope.to_string(), "qq")?;
-    remember(&store, &format!("\0astrbot:{scope}"), "other")?;
+    remember(&store, &format!("\0engram:{scope}"), "other")?;
     assert_eq!(flags(&store, "456")?, NONE);
     let ns = format!(
-        "\0astrbot:{}",
+        "\0engram:{}",
         json!(["base", "tyxo:qq:11", "group:777", "b", "456"])
     );
     let id = remember(&store, &ns, "qq")?;
@@ -336,6 +410,17 @@ fn exact_namespace_sender_provider_and_live_batch_are_required() -> Result<()> {
     )?;
     assert_eq!(id, duplicate);
     assert_eq!(flags(&store, "456")?, (true, false, false));
+    for sql in [
+        "UPDATE memory_batches SET multi_author=1",
+        "UPDATE memory_batches SET multi_author=0,profile_adapter='tyxo:qq:12'",
+    ] {
+        store.db.execute(sql, [])?;
+        assert_eq!(flags(&store, "456")?, NONE);
+    }
+    store
+        .db
+        .execute("UPDATE memory_batches SET profile_adapter='tyxo:qq:11'", [])?;
+    assert_eq!(flags(&store, "456")?, (true, false, false));
     assert!(!store.forget_batch(&ns, "user")?.summary_deleted);
     assert_eq!(flags(&store, "456")?, NONE);
     Ok(())
@@ -345,7 +430,7 @@ fn exact_namespace_sender_provider_and_live_batch_are_required() -> Result<()> {
 fn expired_superseded_and_removed_speech_is_not_recognized() -> Result<()> {
     let store = Store::open(Path::new(":memory:"), "base".into())?;
     let ns = format!(
-        "\0astrbot:{}",
+        "\0engram:{}",
         json!(["base", "tyxo:qq:11", "group:888", "a", "456"])
     );
     let id = remember(&store, &ns, "qq")?;
@@ -406,6 +491,8 @@ fn mentions_need_verified_accounts_and_current_group_provenance() -> Result<()> 
         json!(["other", "tyxo:qq:11", "group:888", "a", "123"]),
         json!(["base", "tyxo:qq:111", "group:888", "a", "123"]),
         json!(["base", "tyxo:qq:11", "private:123", "a", "123"]),
+        json!(["base", "tyxo:qq:11", "group:888", "a", "11"]),
+        json!(["base", "tyxo:qq:11", "group:888", "a", "g:merged"]),
         json!(["base", "tyxo:qq:11", "group:888", "a", null]),
     ] {
         store
@@ -422,15 +509,34 @@ fn mentions_need_verified_accounts_and_current_group_provenance() -> Result<()> 
     )?;
     assert_eq!(flags(&store, "456")?, (false, false, true));
     assert_eq!(flags(&store, "123")?, NONE);
+    let other =
+        store.group_encounters("tyxo:qq:11", "group:777", "other", "11", &["456".into()])?;
+    assert!(!other[0].mentioned);
+    store.db.execute(
+        "UPDATE person_links SET provider='other',account='user-01'",
+        [],
+    )?;
+    let alternate = store.group_encounters(
+        "tyxo:qq:11",
+        "group:777",
+        "other",
+        "11",
+        &["user-01".into()],
+    )?;
+    assert!(alternate[0].mentioned && !alternate[0].here && !alternate[0].elsewhere);
+    assert_eq!(flags(&store, "456")?, NONE);
+    store
+        .db
+        .execute("UPDATE person_links SET provider='qq',account='456'", [])?;
     store
         .settings
         .social
         .bindings
         .push(serde_json::from_value(json!({
-            "id":"b", "client":"other", "label":"受保护", "adapter":"tyxo:qq:11",
+            "id":"b", "client":"other", "label":"已绑定", "adapter":"tyxo:qq:11",
             "conversation":"group:888", "persona":"a", "sender":"123"
         }))?);
-    assert_eq!(flags(&store, "456")?, NONE);
+    assert_eq!(flags(&store, "456")?, (false, false, true));
     store.settings.social.bindings.clear();
     store
         .db
@@ -440,7 +546,7 @@ fn mentions_need_verified_accounts_and_current_group_provenance() -> Result<()> 
         .db
         .execute("UPDATE graph_edges SET expires_at=NULL", [])?;
     let ns = format!(
-        "\0astrbot:{}",
+        "\0engram:{}",
         json!(["base", "tyxo:qq:11", "group:777", "b", "456"])
     );
     remember(&store, &ns, "qq")?;

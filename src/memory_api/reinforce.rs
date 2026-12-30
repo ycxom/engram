@@ -37,7 +37,7 @@ pub(super) fn apply(
         channel: scoped.channel,
         actor,
     };
-    // A valid ordinary search need not be authorized to read private feedback.
+    // An ordinary search may have no individual speaker for feedback.
     if personal.validate().is_err() {
         return Ok(changed);
     }
@@ -144,7 +144,7 @@ mod tests {
         let store = Store::open_with(Path::new(":memory:"), "local".into(), settings).unwrap();
         let service = MemoryTools::new(store);
         let config = crate::parse_config(&json!({"http":{"adapter_tokens":[
-            {"name":"demo", "token":"demo", "history_sources":["shared"]},
+            {"name":"demo", "token":"demo"},
             {"name":"other", "token":"other"}
         ]}}))
         .unwrap();
@@ -154,7 +154,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn facts_move_only_within_local_slots_and_never_expand_history_grants() {
+    async fn facts_move_only_within_local_slots_and_never_expand_selected_history() {
         let (service, app) = service();
         service
             .run_store(|store| {
@@ -185,7 +185,7 @@ mod tests {
             )
             .await;
         }
-        let mut query = json!({"scope":scope,"actor":actor,"query":"bronze","kinds":["fact"]});
+        let mut query = json!({"scope":scope,"actor":actor,"query":"bronze","kinds":["fact"],"history":{"sources":["shared"]}});
         let mut expected = post(&app, "demo", "recall", &query).await;
         assert_eq!(expected["hits"].as_array().unwrap().len(), 3);
         assert_eq!(expected["hits"][0]["memory"]["content"], "bronze shared");
@@ -196,6 +196,7 @@ mod tests {
         expected["hits"].as_array_mut().unwrap().swap(1, 2);
         expected["feedback_ranking"] = json!(["hits"]);
         assert_eq!(post(&app, "demo", "recall", &query).await, expected);
+        query.as_object_mut().unwrap().remove("history");
         let other = post(&app, "other", "recall", &query).await;
         assert_eq!(other["hits"].as_array().unwrap().len(), 2);
         assert_eq!(other["hits"][1]["memory"]["id"], vote["memory_id"]);

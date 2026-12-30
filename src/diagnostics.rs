@@ -11,7 +11,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{astrbot, tools::MemoryTools};
+use crate::{memory_api, tools::MemoryTools};
 
 const LIMIT: usize = 300;
 static LOG: LazyLock<Mutex<VecDeque<Event>>> = LazyLock::new(|| Mutex::new(VecDeque::new()));
@@ -55,8 +55,8 @@ pub(crate) async fn log_request(request: Request, next: Next) -> Response {
     else {
         return next.run(request).await;
     };
-    let (area, route) = if let Some(op) = astrbot::operation(route) {
-        ("机器人接入", format!("{}{op}", astrbot::PREFIX))
+    let (area, route) = if let Some(op) = memory_api::operation(route) {
+        ("机器人接入", format!("{}{op}", memory_api::PREFIX))
     } else {
         let area = match route {
             "/mcp" | "/sse" | "/messages" => "MCP",

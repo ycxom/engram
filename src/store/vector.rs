@@ -88,7 +88,7 @@ impl Store {
             params![memory_id,model], |row| row.get(0))?)
     }
 
-    /// Coalesce simultaneous requests only. Never cache user text or authorization decisions.
+    /// Coalesce simultaneous requests only. Never cache user text or results.
     pub(super) fn prepare_embedding(&self, query: &SearchQuery<'_>) {
         query.embedding.get_or_init(|| {
             let provider = self.embedder.as_ref()?;
@@ -146,7 +146,7 @@ impl Store {
         if ranked.is_empty() {
             return Ok(VectorRoute::Ranked(vec![]));
         }
-        // Keep the final hydration under the same snapshot and ACL as candidate selection.
+        // Reuse the same snapshot and source filter as candidate selection.
         let predicate = filter.predicate();
         let sql = format!(
             "SELECT {FIELDS},memories.terms,memories.context_terms,max(0,unixepoch()-last_seen_at)

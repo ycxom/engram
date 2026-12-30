@@ -36,20 +36,23 @@ impl Store {
         let mut count = 0;
         for e in entries.authors {
             ensure!(e.actor.validate().is_ok(), "invalid author for #{}", e.id);
-            let fields = serde_json::json!([
-                self.namespace,
-                e.adapter,
-                e.conversation,
-                e.persona,
-                e.actor.account
-            ]);
-            let ns = format!("\0astrbot:{fields}");
-            let memory = tx.query_row(&format!(
-                "SELECT {FIELDS} FROM memories m WHERE id=?1 AND revision=?2 AND namespace=?3
-                 AND kind='summary' AND EXISTS (SELECT 1 FROM astrbot_batches b JOIN astrbot_sources s
+            let ns = super::conversation_namespace(
+                &self.namespace,
+                &e.adapter,
+                Some(&e.conversation),
+                &e.persona,
+                Some(&e.actor.account),
+            );
+            let memory = tx.query_row(
+                &format!(
+                    "SELECT {FIELDS} FROM memories m WHERE id=?1 AND revision=?2 AND namespace=?3
+                 AND kind='summary' AND EXISTS (SELECT 1 FROM memory_batches b JOIN memory_sources s
                  ON s.namespace=b.namespace AND s.batch_id=b.batch_id WHERE b.memory_id=m.id
-                 AND b.namespace=m.namespace AND s.role='user')"),
-                 params![e.id,e.revision,ns], Memory::from_row)?;
+                 AND b.namespace=m.namespace AND s.role='user')"
+                ),
+                params![e.id, e.revision, ns],
+                Memory::from_row,
+            )?;
             actors::check_scope(&tx, &ns, &e.actor)?;
             if tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM memory_actors WHERE memory_id=?1)",

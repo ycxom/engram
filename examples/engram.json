@@ -6,7 +6,7 @@
     "bind": "127.0.0.1:8765",
     "allowed_hosts": [],
     "mcp_token": null,
-    "adapter_tokens": [{"name": "机器人接入", "token": "REPLACE_WITH_BOT_TOKEN", "history_semantic": false}],
+    "adapter_tokens": [{"name": "机器人接入", "token": "REPLACE_WITH_BOT_TOKEN"}],
     "admin_login": null
   },
   "settings": {
@@ -35,16 +35,7 @@
       "model_enabled": null,
       "min_messages": 3,
       "interval_seconds": 60,
-      "refresh_minutes": 60,
-      "auto_clients": [],
-      "auto_mcp": false,
-      "inject_clients": true,
-      "inject_mcp": true,
-      "learn_private": true,
-      "learn_group": false,
-      "inject_private": true,
-      "inject_group": false,
-      "scene_rules": []
+      "refresh_minutes": 60
     },
     "search": {
       "weight_relevance": 0.5,
@@ -60,7 +51,7 @@
       "search_max_chars": 16000,
       "list_limit": 50
     },
-    "astrbot": {
+    "conversation": {
       "recall_limit": 8,
       "recall_max_chars": 2000,
       "batch_messages": 120,
@@ -69,7 +60,7 @@
     },
     "body": {
       "mcp_bytes": 262144,
-      "astrbot_bytes": 4194304
+      "conversation_bytes": 4194304
     },
     "lifecycle": {
       "enabled": true,
@@ -124,24 +115,7 @@
       "timeout_seconds": 30
     },
     "social": {
-      "enabled": false,
-      "bindings": [],
-      "grants": []
-    },
-    "accounts": {
-      "enabled": true,
-      "groups": [
-        {
-          "name": "main-bot",
-          "members": ["qq:123456789", "telegram:engram_bot", "wechat:wxid_bot"],
-          "share_across_chats": false
-        },
-        {
-          "name": "owner",
-          "members": ["qq:10001", "telegram:owner_tg"],
-          "share_across_chats": true
-        }
-      ]
+      "bindings": []
     }
   }
 }

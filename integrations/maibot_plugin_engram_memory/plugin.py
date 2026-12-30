@@ -21,10 +21,11 @@ import json
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Literal, Mapping, Optional, Sequence, Tuple
 
 from maibot_sdk import Command, Field, HookHandler, MaiBotPlugin, PluginConfigBase, Tool
 from maibot_sdk.types import HookMode, HookOrder, ToolParameterInfo, ToolParamType
+from pydantic import field_validator
 
 # 同目录模块按文件路径显式加载：插件加载器虽然会把插件目录临时放进 sys.path，
 # 但那样依赖的是全局模块名，两个插件撞名就会互相顶掉，这里用带插件前缀的模块名隔离。
@@ -110,6 +111,68 @@ class WriteConfig(PluginConfigBase):
     mem_type: str = Field(default="episodic", description="写入的记忆类型")
 
 
+class ProfileSceneRule(PluginConfigBase, extra="forbid"):
+    """TOML 没有空值，用 inherit 表示该项沿用上一级设置。"""
+
+    adapter: str = Field(default="", description="适配器，留空表示不限")
+    conversation: str = Field(default="", description="聊天流 ID 或 group:真实群号")
+    learn: Literal["inherit", True, False] = Field(default="inherit", description="学习画像")
+    inject: Literal["inherit", True, False] = Field(default="inherit", description="注入画像")
+
+    @field_validator("learn", "inject", mode="before")
+    @classmethod
+    def explicit_switch(cls, value: object) -> object:
+        # Pydantic 的 Literal[True, False] 也匹配 1 和 0。
+        if type(value) is not bool and value != "inherit":
+            raise ValueError("画像开关只能填布尔值或 inherit")
+        return value
+
+
+class ProfilesConfig(PluginConfigBase):
+    """本插件控制哪些会话可提供学习样本和使用画像。"""
+
+    __ui_label__ = "人物画像"
+    __ui_icon__ = "user"
+    __ui_order__ = 3
+
+    learn_private: bool = Field(default=False, strict=True, description="允许用私聊发言学习画像")
+    learn_group: bool = Field(default=False, strict=True, description="允许用群聊发言学习画像")
+    inject_private: bool = Field(default=False, strict=True, description="私聊时向模型提供对方画像")
+    inject_group: bool = Field(default=False, strict=True, description="群聊时向回复模型提供目标用户画像")
+    scene_rules: List[ProfileSceneRule] = Field(default_factory=list, description="按会话覆盖，指定适配器优先")
+
+    @field_validator("scene_rules")
+    @classmethod
+    def validate_rules(cls, rules: List[ProfileSceneRule]) -> List[ProfileSceneRule]:
+        seen = set()
+        for rule in rules:
+            key = rule.adapter, rule.conversation
+            if (key in seen or rule.conversation in ("", "private:", "group:")
+                    or any(s != s.strip() or len(s) > 512 or "*" in s or not s.isprintable() for s in key)
+                    or rule.learn == rule.inject == "inherit"):
+                raise ValueError("请填写唯一的适配器与会话组合，至少指定一项画像开关，不支持通配符")
+            seen.add(key)
+        return rules
+
+    def permissions(self, scope: EngramScope, group: str) -> Tuple[bool, bool]:
+        """先应用会话规则，再逐项应用指定适配器的规则。"""
+
+        if group:
+            scene, learn, inject = f"group:{group}", self.learn_group, self.inject_group
+        elif scope.private and not scope.conversation.startswith("group:"):
+            scene, learn, inject = scope.conversation, self.learn_private, self.inject_private
+        else:
+            return False, False
+        rules = {rule.adapter: rule for rule in self.scene_rules if rule.conversation == scene}
+        for adapter in ("", scope.adapter):
+            if rule := rules.get(adapter):
+                if rule.learn != "inherit":
+                    learn = rule.learn
+                if rule.inject != "inherit":
+                    inject = rule.inject
+        return learn, inject
+
+
 class PluginSectionConfig(PluginConfigBase):
     """宿主要求的 ``[plugin]`` 配置节。"""
 
@@ -128,6 +191,7 @@ class EngramPluginConfig(PluginConfigBase):
     connection: ConnectionConfig = Field(default_factory=ConnectionConfig)
     recall: RecallConfig = Field(default_factory=RecallConfig)
     write: WriteConfig = Field(default_factory=WriteConfig)
+    profiles: ProfilesConfig = Field(default_factory=ProfilesConfig)
 
 
 class EngramMemoryPlugin(MaiBotPlugin):
@@ -164,6 +228,8 @@ class EngramMemoryPlugin(MaiBotPlugin):
         """配置热重载后重建客户端，丢弃旧的连接设置。"""
 
         del scope, config_data, version
+        if self._spool is not None:
+            self._spool.save()
         self._rebuild()
 
     def _rebuild(self) -> None:
@@ -277,18 +343,23 @@ class EngramMemoryPlugin(MaiBotPlugin):
             return
         stream_id = self._text(data.get("session_id"), "")
         text = self._text(data.get("processed_plain_text"), "")
-        if default_role == "user" and self._vision_enabled():
-            text = await self._supplement_images(data, text)
-        if not stream_id or not text:
+        if not stream_id:
             return
         info = self._as_mapping(data.get("message_info"))
         group = self._as_mapping(info.get("group_info"))
         user = self._as_mapping(info.get("user_info"))
         # 普通记忆仍沿用原作用域的字符串转换。画像仅使用未被改写的宿主标识。
-        verified_group = (
-            valid_profile_id(group.get("group_id"), _engram_client.PROFILE_GROUP_MAX_CHARS)
-            and valid_profile_id(data.get("platform"), 64)
+        private = "group_info" in info and info["group_info"] is None
+        verified_stream = (
+            valid_profile_id(data.get("session_id"), 512)
+            and valid_profile_id(data.get("platform"), 64) and ":" not in data["platform"]
             and valid_profile_id(data.get("account_id"), 512)
+        )
+        verified_group = verified_stream and valid_profile_id(group.get("group_id"), _engram_client.PROFILE_GROUP_MAX_CHARS)
+        author = (
+            verified_stream and default_role == "user" and not data.get("is_notify") and not data.get("is_bot")
+            and not user.get("is_bot") and user.get("user_id") != data.get("account_id")
+            and valid_profile_id(user.get("user_id"), 512) and valid_profile_id(data.get("message_id"), 256)
         )
         message = SpoolMessage(
             role=default_role,
@@ -300,15 +371,18 @@ class EngramMemoryPlugin(MaiBotPlugin):
             account_id=self._text(data.get("account_id"), ""),
             user_id=self._sender_id(data),
             group_id=self._group_id(data),
-            private="group_info" in info and info["group_info"] is None,
+            private=private,
             verified_group=verified_group,
-            group_author=(
-                verified_group and default_role == "user" and not data.get("is_notify") and not data.get("is_bot")
-                and not user.get("is_bot") and user.get("user_id") != data.get("account_id")
-                and valid_profile_id(user.get("user_id"), 512)
-                and valid_profile_id(data.get("message_id"), 256)
-            ),
+            group_author=verified_group and author,
+            private_author=private and author,
         )
+        if self._write_enabled() and (message.group_author or message.private_author):
+            scope = self._scope_for_stream(stream_id, [message])
+            message.profile_sample, _ = self.config.profiles.permissions(scope, message.group_id)
+        if default_role == "user" and self._vision_enabled():
+            message.text = await self._supplement_images(data, text)
+        if not message.text:
+            return
         self._spool.append(stream_id, message)
         if not self._write_enabled():
             self._spool.save()
@@ -371,11 +445,11 @@ class EngramMemoryPlugin(MaiBotPlugin):
         if not recent:
             return []
         scope = self._scope_for_stream(stream_id, recent)
-        group = ""
+        group = self._profile_group(recent) if reply_id is not None else ""
+        _, inject = self.config.profiles.permissions(scope, group)
         if reply_id is not None:
-            group = self._profile_group(recent)
             latest = recent[-1]
-            if (not group or not scope.group_actor(group) or not latest.group_author
+            if (not inject or not group or not scope.group_actor(group) or not latest.group_author
                     or latest.role != "user" or latest.message_id != reply_id
                     or sum(item.message_id == reply_id for item in recent) != 1):
                 return []
@@ -394,7 +468,7 @@ class EngramMemoryPlugin(MaiBotPlugin):
                 scope,
                 query,
                 limit=limit,
-                include_profile=scope.private or bool(group),
+                include_profile=inject,
                 profile_group=group,
             )
         except EngramError as exc:
@@ -405,7 +479,7 @@ class EngramMemoryPlugin(MaiBotPlugin):
         if group and self._spool.latest(stream_id) is not recent[-1]:
             return []  # 即使同一个人再次发言，等待期间的目标消息也已改变。
         blocks = []
-        if result.profile_prompt and (scope.private or group):
+        if result.profile_prompt and inject and self.config.profiles.permissions(scope, group)[1]:
             blocks.append(f"{PROFILE_HEADER}\n{json.dumps(result.profile_prompt, ensure_ascii=False)}")
         if group:
             return blocks
@@ -445,6 +519,9 @@ class EngramMemoryPlugin(MaiBotPlugin):
             return
         scope = self._scope_for_stream(stream_id, window)
         group = self._profile_group(window)
+        learn, _ = self.config.profiles.permissions(scope, group)
+        # 一批只能传一个学习标记。混有未授权的作者原文时，整批仅作普通记忆。
+        sample = learn and all(item.profile_sample for item in window if item.group_author or item.private_author)
         batch_id = self._batch_id(stream_id, window)
         try:
             result = await self._client.remember(
@@ -453,6 +530,7 @@ class EngramMemoryPlugin(MaiBotPlugin):
                 summary=summary,
                 messages=[{"id": item.message_id, "role": item.role, "content": item.text} for item in window],
                 mem_type=self._text(self.config.write.mem_type, "episodic"),
+                profile_sample=sample,
                 profile_group=group,
                 author_accounts={item.message_id: item.user_id for item in window if item.group_author} if group else None,
             )
@@ -606,7 +684,8 @@ class EngramMemoryPlugin(MaiBotPlugin):
             and (item.role == "assistant" or (item.role == "user" and item.user_id == user.user_id))
             for item in window
         ):
-            sender, private = user, True
+            sender = user
+            private = all(item.private_author for item in window if item.role == "user")
         else:
             sender, private = window[-1], False
         platform = sender.platform

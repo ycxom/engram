@@ -1,4 +1,4 @@
-"""Exercise vector concurrency and archive permissions against a disposable HTTP server."""
+"""Exercise vector concurrency and request-scoped history against a disposable HTTP server."""
 import argparse
 import json
 import secrets
@@ -122,6 +122,15 @@ class Fixture:
         assert record['vector_embedded'] is True and not record.get('vector_error'), record
         return record['id']
 
+    def rotate_adapter(self):
+        config = self.request('/api/config')
+        adapter, = config['http']['adapter_tokens']
+        assert set(adapter) == {'name', 'token'}
+        adapter['token'] = secrets.token_urlsafe(32)
+        self.request('/api/config', config, method='PUT')
+        self.request(RECALL, dict(scope=SCOPE, query='old token', mode='fast'), expected=401)
+        self.adapter = adapter['token']
+
 
 def ids(result):
     return {hit['memory']['id'] for hit in result['hits']}
@@ -191,82 +200,88 @@ def check_history(api):
     fact = archive('fact', kind='fact', mem_type='preference')
     message = archive('message', kind='message')
     past = archive('past', kind='summary', valid_from='2010-01-01', valid_until='2011-01-01')
-    hidden = api.write('archiveprobe hidden', key='livingmemory/Archive*/other', expected_revision=0)
+    other = api.write('archiveprobe other', key='livingmemory/Archive*/other', expected_revision=0)
     api.write('archiveprobe private', key='ordinary/private', expected_revision=0)
-    allowed = {fact, message}
-    config = api.request('/api/config')
-    grant, = config['http']['adapter_tokens']
-
-    def configure(**changes):
-        grant.update(changes)
-        api.request('/api/config', config, method='PUT')
+    selected = {fact, message}
+    history = dict(sources=['Archive[*]'], all=False, linked_only=False, semantic=False)
+    semantic = dict(history, semantic=True)
+    alternate = dict(semantic, sources=['Archive*'])
 
     def recall(query, **options):
         return api.request(RECALL, dict(scope=SCOPE, query=query, **options))
 
+    def vector(query, **filters):
+        return ids(recall(query, mode='semantic', history=semantic, **filters))
+
+    assert not ids(recall('archiveprobe', mode='fast'))
+    api.request('/engram/get', dict(scope=SCOPE, id=fact), expected=404)
+    assert api.request('/engram/get', dict(scope=SCOPE, id=fact, history=history))['id'] == fact
+    api.request('/engram/get', dict(scope=SCOPE, id=other, history=history), expected=404)
+    api.request('/engram/get', dict(scope=SCOPE, id=fact, history=dict(history, linked_only=True)), expected=404)
+    api.request(RECALL, dict(scope=SCOPE, query='archiveprobe', history=dict(history, all=True)), expected=400)
+    api.request(RECALL, dict(scope=SCOPE, query='archiveprobe', history=dict(history, sources=['bad/name'])),
+                expected=400)
     calls = api.model.calls
     start = len(calls)
-    assert ids(recall('archiveprobe', mode='deep')) == allowed
-    assert not ids(recall('nebula denied', mode='semantic'))
-    configure(history_semantic=True)
-    assert not ids(recall('nebula implicit'))
-    assert not ids(recall('nebula fast', mode='fast'))
+    assert ids(recall('archiveprobe', mode='deep', history=history)) == selected
+    assert ids(recall('archiveprobe', mode='fast', history=alternate)) == {other}
+    everything = dict(history, all=True, sources=[])
+    assert ids(recall('archiveprobe', mode='fast', history=everything)) == selected | {other}
+    assert not ids(recall('nebula disabled', mode='semantic', history=history))
+    assert not ids(recall('nebula implicit', history=semantic))
+    assert not ids(recall('nebula fast', mode='fast', history=semantic))
     assert not calls[start:], calls[start:]
     for mode in ('semantic', 'deep'):
         query = 'nebula ' + mode
-        result = recall(query, mode=mode)
-        assert ids(result) == allowed and result['vector_used'] and not result['reranked'], result
+        result = recall(query, mode=mode, history=semantic)
+        assert ids(result) == selected and result['vector_used'] and not result['reranked'], result
         assert calls[start:] == [('embed', query)], calls[start:]
         start = len(calls)
-    assert ids(recall('nebula kind', mode='semantic', kinds=['message'])) == {message}
-    assert ids(recall('nebula type', mode='semantic', mem_type='preference')) == {fact}
-    assert ids(recall('nebula date', mode='semantic', kinds=['summary'], as_of='2010-05-01')) == {past}
-    assert not ids(recall('nebula strict', mode='semantic', strict=True))
-    api.request('/engram/get', dict(scope=SCOPE, id=hidden), expected=404)
-    configure(linked_history_only=True)
-    assert not ids(recall('nebula unlinked', mode='semantic'))
-    configure(linked_history_only=False)
+    assert vector('nebula kind', kinds=['message']) == {message}
+    assert vector('nebula type', mem_type='preference') == {fact}
+    assert vector('nebula date', kinds=['summary'], as_of='2010-05-01') == {past}
+    assert not vector('nebula strict', strict=True)
+    assert not ids(recall('nebula unlinked', mode='semantic', history=dict(semantic, linked_only=True)))
 
-    query = 'nebula revoked'
-    with api.blocked(query, RECALL, dict(scope=SCOPE, query=query, mode='deep'), expected=403) as (job,):
-        configure(history_sources=['Archive*'])
+    query = 'nebula rotated'
+    data = dict(scope=SCOPE, query=query, mode='deep', history=semantic)
+    with api.blocked(query, RECALL, data, expected=403) as (job,):
+        api.rotate_adapter()
         assert not job.done(), 'request completed before the blocked embedding returned'
-    assert ids(recall(query, mode='semantic')) == {hidden}
-    api.request('/engram/get', dict(scope=SCOPE, id=fact), expected=404)
+    assert ids(recall(query, mode='semantic', history=alternate)) == {other}
+    assert vector(query) == selected
+    assert not ids(recall(query, mode='semantic'))
+    api.request('/engram/get', dict(scope=SCOPE, id=fact, history=alternate), expected=404)
     assert all(model == 'embed' and text.startswith('nebula ') for model, text in calls[start:]), calls[start:]
-    configure(history_semantic=False)
     start = len(calls)
-    assert not ids(recall('nebula disabled', mode='deep'))
+    assert not ids(recall('nebula disabled again', mode='deep', history=history))
     assert not calls[start:], calls[start:]
-    configure(history_sources=[])
-    assert not ids(recall('archiveprobe', mode='semantic'))
-    api.request('/engram/get', dict(scope=SCOPE, id=hidden), expected=404)
-    print('PASS explicit archive opt-in, query-only disclosure, filters and in-flight revocation')
+    assert not ids(recall('archiveprobe', mode='fast'))
+    api.request('/engram/get', dict(scope=SCOPE, id=other), expected=404)
+    print('PASS request-scoped history, literal sources, filters, query-only embedding and token rotation')
 
 
-def check_account_revocation(api):
-    path = '/api/admin/accounts'
-    original = api.request(path)
-    bots = ['demo:one', 'demo:two']
-    shared = dict(enabled=True, groups=[dict(name='shared', members=bots, share_across_chats=False)])
-    source, peer = (dict(SCOPE, bot=bot) for bot in bots)
-    api.request(path, shared, method='PUT')
+def check_bot_alias(api):
+    source = dict(SCOPE, bot='g:shared')
+    peer = dict(source, adapter='second')
     saved = api.request('/engram/memorize', dict(scope=source, content='compass shared'))
-    for endpoint in [RECALL, '/engram/search', '/astrbot/recall', '/astrbot/search']:
-        api.request(path, shared, method='PUT')
-        query = dict(scope=peer, query='magnet shared', mode='semantic')
+    for index, endpoint in enumerate([RECALL, '/engram/search', '/astrbot/recall', '/astrbot/search']):
+        query = dict(scope=peer, query=f'magnet shared {index}', mode='semantic')
         if endpoint.endswith('/recall'):
             query['kinds'] = ['fact']
 
-        def results():
-            reply = api.request(endpoint, query)
+        def results(scope):
+            reply = api.request(endpoint, dict(query, scope=scope))
             return ids(reply) if endpoint.endswith('/recall') else {hit['memory_id'] for hit in reply['ranked']}
 
-        assert results() == {saved['id']}
+        assert not results(dict(peer, bot='g:other'))
+        assert not results(dict(peer, conversation='private:two'))
+        assert results(peer) == {saved['id']}
+        query['query'] = f'magnet rotation {index}'
         with api.blocked(query['query'], endpoint, query, expected=403):
-            api.request(path, original, method='PUT')
-        assert not results()
-    print('PASS account sharing revocation during recall and joint search')
+            api.rotate_adapter()
+        assert results(peer) == {saved['id']}
+    print('PASS explicit bot alias isolation and in-flight token rotation during recall and joint search')
 
 
 def check(binary):
@@ -278,7 +293,7 @@ def check(binary):
             bind = f'127.0.0.1:{sock.getsockname()[1]}'
         api = Fixture(bind, model)
         login = dict(username='tester', password=secrets.token_urlsafe(32))
-        adapter = dict(name='testbot', token=api.adapter, history_sources=['Archive[*]'])
+        adapter = dict(name='testbot', token=api.adapter)
         http = dict(bind=bind, mcp_token=api.token, admin_login=login, adapter_tokens=[adapter])
         vector = dict(enabled=True, model='embed', dimensions=len(GROUPS) + 1, base_url=url)
         rerank = dict(enabled=True, model='rerank', base_url=url)
@@ -300,7 +315,7 @@ def check(binary):
             api.request('/login', login, expected=204)
             check_queries(api)
             check_history(api)
-            check_account_revocation(api)
+            check_bot_alias(api)
             check_writes(api, config.parent / 'test.db')
         finally:
             process.terminate()

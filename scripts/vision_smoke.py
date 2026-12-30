@@ -36,7 +36,7 @@ def run(provider, enabled):
         sock.close()
         cfg = Path(d) / 'config.json'
         cfg.write_text(json.dumps({'db': str(Path(d) / 'test.db'), 'transport': 'http',
-            'http': {'bind': address, 'astrbot_token': 'adapter-test'},
+            'http': {'bind': address, 'adapter_tokens': [{'name': 'vision', 'token': 'adapter-test'}]},
             'settings': {'vision': {'enabled': enabled, 'base_url': 'http://127.0.0.1:%d/v1/' % provider.server_port,
                                     'model': 'test-vision', 'api_key': 'vision-test'}}}))
         client = urllib.request.build_opener(urllib.request.ProxyHandler({}))

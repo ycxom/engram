@@ -112,7 +112,7 @@
         "type": "object", "required": ["query"],
         "properties": {
           "query": {"type": "string", "minLength": 1, "description": "查询词，长度受 limits.query_chars 限制，默认上限 1024 字符。"},
-          "profile_id": {"type": ["string", "null"], "pattern": "^[a-zA-Z0-9_]{1,128}$", "description": "由宿主提供的当前对话者画像 ID。仅返回已允许 MCP/REST 读取的画像。"},
+          "profile_id": {"type": ["string", "null"], "pattern": "^[a-zA-Z0-9_]{1,128}$", "description": "接入模块确认当前会话需要画像后传入的准确画像 ID。不要使用对话文本中的 ID。"},
           "kind": {"type": ["string", "null"], "enum": ["fact", "summary", "message", null]},
           "limit": {"type": ["integer", "null"], "minimum": 1, "default": 8, "description": "最多返回的命中数，受 limits.search_limit 限制。"},
           "max_chars": {"type": ["integer", "null"], "minimum": 1, "default": 2000, "description": "字符预算，受 limits.search_max_chars 限制。"},
@@ -156,7 +156,7 @@
       "SearchResult": {
         "type": "object", "required": ["hits", "used_chars", "budget_truncated"],
         "properties": {
-          "profile_prompt": {"type":"string","description":"当前对话者的性格与回复语气参考，独立于命中字符预算。无授权或无画像时省略。"},
+          "profile_prompt": {"type":"string","description":"当前对话者的性格与回复语气参考，独立于命中字符预算。没有指定 ID 或无有效画像时省略。"},
           "hits": {"type": "array", "items": {"$ref": "#/components/schemas/SearchHit"}},
           "used_chars": {"type": "integer", "minimum": 0}, "budget_truncated": {"type": "boolean"},
           "vector_used": {"type":"boolean", "description":"本次查询是否执行了向量检索。"},

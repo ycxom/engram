@@ -3,9 +3,25 @@
   "base_url": {"description": "Engram service base URL", "type": "string", "default": "http://127.0.0.1:8765"},
   "adapter_token": {"description": "Dedicated Engram adapter token for this plugin", "type": "string", "default": "", "obvious_hint": true},
   "adapter_namespace": {"description": "Stable installation namespace", "type": "string", "default": "", "hint": "Leave blank to generate and persist an installation ID. Changing it isolates future memories from prior ones."},
-  "bot_account": {"description": "This bot's account on this platform", "type": "string", "default": "", "hint": "本 bot 在该平台的账号，如 qq:123456；与 Engram 服务端账户组配置配合，实现同一 bot 多平台共享记忆；留空则记忆按平台适配器与对话严格隔离"},
+  "bot_account": {"description": "This bot's account on this platform", "type": "string", "default": "", "hint": "本机器人的平台账号，例如 qq:123456。留空时按适配器标识隔离记忆。更改此值会改变记忆范围。"},
   "platform_alias": {"description": "Platform name aliases for sender accounts", "type": "string", "default": "", "hint": "覆盖发送者账号的平台名映射，格式如 aiocqhttp=qq,telegram=tg；默认将 aiocqhttp/onebot/qq 归为 qq，telegram/tg 归为 telegram，wechat/wecom/gewechat 归为 wechat。"},
   "share_group_memory": {"description": "Enable shared group memory", "type": "bool", "default": false, "hint": "When enabled, group members can recall summaries and retained evidence written in the same group, adapter and persona."},
+  "profiles": {
+    "description": "人物画像",
+    "type": "object",
+    "items": {
+      "learn_private": {"description": "允许用私聊发言学习画像", "type": "bool", "default": false},
+      "learn_group": {"description": "允许用群聊发言学习画像", "type": "bool", "default": false},
+      "inject_private": {"description": "私聊时向模型提供对方画像", "type": "bool", "default": false},
+      "inject_group": {"description": "群聊时向模型提供当前发言人画像", "type": "bool", "default": false},
+      "scene_rules": {
+        "description": "按会话覆盖画像设置（JSON 数组）",
+        "type": "text",
+        "default": "[]",
+        "hint": "示例 [{\"conversation\":\"group:00123\",\"learn\":true,\"inject\":false}]。私聊填 scope.conversation，可选 adapter 填 scope.adapter。指定适配器的规则优先。群聊仍需开启共享群记忆。规则有误时停用画像。"
+      }
+    }
+  },
   "enable_tools": {"description": "Expose Engram search and evidence tools to the model", "type": "bool", "default": false},
   "window_turns": {"description": "Completed turns per summary", "type": "int", "default": 6},
   "window_idle_seconds": {"description": "Archive a partial window after this many idle seconds", "type": "int", "default": 1800, "hint": "Measured since the last queued turn in the same scope. Range 0–604800. Set 0 to archive full windows only."},

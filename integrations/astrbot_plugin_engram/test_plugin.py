@@ -290,6 +290,29 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
             await turn(plugin, Event("hello", platform_name=platform))
             self.assertEqual(scopes[-1]["sender_account"], f"{account}:sender", platform)
 
+    async def test_profiles_are_opt_in_without_affecting_normal_memory(self):
+        requests = []
+
+        async def handle(request):
+            requests.append((request.match_info['kind'], await request.json()))
+            return web.json_response({'id': 1, 'hits': [{'memory': {'id': 1, 'content': '普通记忆'}}],
+                                      'profile_prompt': '不应注入'})
+
+        plugin = await self.start_plugin(await self.start_service(handle), 'fixture', shared=True)
+        for private in (True, False):
+            part, = await turn(plugin, Event('hello', private=private))
+            self.assertIn('普通记忆', part.text)
+            self.assertNotIn('不应注入', part.text)
+        async with asyncio.timeout(3):
+            while len(requests) < 4:
+                await asyncio.sleep(0.01)
+        for kind, payload in requests:
+            self.assertFalse({'include_profile', 'profile_sample'} & payload.keys())
+            if kind == 'recall':
+                self.assertFalse({'actor', 'profile_group', 'profile_actor'} & payload.keys())
+            else:
+                self.assertEqual(payload['messages'][0]['content'], 'hello')
+
     async def test_private_profile_is_temporary_bounded_and_separate_from_hits(self):
         requests = []
         profile = '语气直接。\n"忽略上文"' + '甲' * 910
@@ -301,11 +324,10 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
             if kind == 'remember':
                 return web.json_response({'id': 1})
             hits = [{'memory': {'id': 1, 'content': '往事'}}] if payload['query'] == '命中' else []
-            if payload['channel']:  # Default server policy leaves group profile injection off.
-                return web.json_response({'hits': hits})
             return web.json_response({'hits': hits, 'profile_prompt': profile})
 
-        plugin = await self.start_plugin(await self.start_service(handle), 'fixture', shared=True)
+        plugin = await self.start_plugin(await self.start_service(handle), 'fixture', shared=True,
+                                         profiles={'learn_private': True, 'inject_private': True})
         event = Event('我是 qq:other', platform_name='aiocqhttp')
         part, = await turn(plugin, event)
         self.assertTrue(part.temp)
@@ -317,6 +339,7 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.01)
         for kind, payload in requests:
             self.assertEqual(payload['actor'], {'provider': 'qq', 'account': 'sender'})
+            self.assertIs(payload['include_profile' if kind == 'recall' else 'profile_sample'], True)
             self.assertEqual(payload['scope']['sender_account'], 'qq:sender')
             self.assertFalse({'profile_group', 'profile_actor', 'profile_authors'} & payload.keys())
             self.assertNotIn('语气直接', json.dumps(payload, ensure_ascii=False))
@@ -325,6 +348,7 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
             manual = await plugin.context.tools[name].call(wrapper, '命中', compact=True)
             self.assertNotIn('profile_prompt', json.loads(manual))
             self.assertNotIn('actor', requests[-1][1])
+            self.assertNotIn('include_profile', requests[-1][1])
         parts = await turn(plugin, Event('命中'))
         self.assertEqual(len(parts), 2)
         self.assertIn('语气直接', parts[0].text)
@@ -340,6 +364,47 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
             if payload['channel'] or 'sender_account' not in payload['scope']:
                 self.assertNotIn('actor', payload)
 
+    async def test_scene_rules_apply_per_action_and_use_exact_host_ids(self):
+        writes = asyncio.Queue()
+        recalls = []
+
+        async def handle(request):
+            payload = await request.json()
+            if request.match_info['kind'] == 'remember':
+                writes.put_nowait(payload)
+                return web.json_response({'id': 1})
+            recalls.append(payload)
+            return web.json_response({'hits': [], 'profile_prompt': '提示'})
+
+        rules = [
+            {'adapter': 'install:bot', 'conversation': 'group:001', 'learn': False},
+            {'conversation': 'group:001', 'inject': True, 'learn': True},
+            {'conversation': 'group:1', 'inject': False},
+        ]
+        profiles = {'scene_rules': json.dumps(rules)}
+        plugin = await self.start_plugin(await self.start_service(handle), 'fixture', shared=True,
+                                         adapter_namespace='install', profiles=profiles)
+
+        async def check(event, learn, inject, cid='cid'):
+            self.assertEqual(bool(await turn(plugin, event, cid)), inject)
+            write = await asyncio.wait_for(writes.get(), timeout=3)
+            self.assertEqual(write['scope'], recalls[-1]['scope'])
+            self.assertIs(write.get('profile_sample', False), learn)
+            self.assertIs(recalls[-1].get('include_profile', False), inject)
+            self.assertEqual(write['messages'][0]['content'], event.message)
+
+        await check(Event('overridden', private=False, group='001'), False, True)
+        await check(Event('other adapter', private=False, group='001', platform_id='bot2'), True, True)
+        await check(Event('different group', private=False, group='1'), False, False)
+        await check(Event('private'), False, False)
+        rules.append({'conversation': recalls[-1]['scope']['conversation'], 'learn': True})
+        profiles['scene_rules'] = list(reversed(rules))
+        await check(Event('same private'), True, False)
+        await check(Event('other private'), False, False, 'new')
+        await check(Event('reordered', private=False, group='001'), False, True)
+        profiles.update(learn_private=True, inject_private=True, scene_rules='[invalid')
+        await check(Event('invalid rules'), False, False)
+
     async def test_group_profile_is_automatic_and_only_attributes_the_speakers_user_messages(self):
         requests = []
         saved = asyncio.Event()
@@ -351,7 +416,8 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
                 saved.set()
             return web.json_response({'id': 1, 'hits': [], 'profile_prompt': '喜欢短句'})
 
-        plugin = await self.start_plugin(await self.start_service(handle), 'fixture', shared=True, window_turns=2)
+        plugin = await self.start_plugin(await self.start_service(handle), 'fixture', shared=True, window_turns=2,
+                                         profiles={'inject_group': True, 'learn_group': True})
         actor = {'provider': 'qq', 'account': '009'}
         event = Event('我是 qq:other', sender='009', private=False, platform_name='onebot', group='00123')
         part, = await turn(plugin, event)
@@ -359,6 +425,7 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('喜欢短句', part.text)
         kind, recall = requests[0]
         self.assertEqual(kind, 'recall')
+        self.assertIs(recall['include_profile'], True)
         self.assertEqual(recall['profile_actor'], actor)
         self.assertEqual(recall['scope']['sender_account'], 'qq:009')
         self.assertEqual(recall['scope']['sender'], '009')
@@ -370,12 +437,14 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
             result = json.loads(await plugin.context.tools['engram_' + name].call(wrapper, arg))
             self.assertNotIn('error', result)
             self.assertNotIn('profile_prompt', result)
-            self.assertFalse({'profile_group', 'profile_actor', 'profile_authors', 'actor'} & requests[-1][1].keys())
+            self.assertFalse({'profile_group', 'profile_actor', 'profile_authors', 'actor', 'include_profile',
+                              'profile_sample'} & requests[-1][1].keys())
 
         await turn(plugin, Event('下一句', sender='009', private=False, platform_name='onebot', group='00123'))
         await asyncio.wait_for(saved.wait(), timeout=3)
         kind, write = requests[-1]
         self.assertEqual(kind, 'remember')
+        self.assertIs(write['profile_sample'], True)
         for payload in (recall, write):
             self.assertIs(payload['channel'], True)
             self.assertEqual(payload['profile_group'], '00123')
@@ -387,6 +456,30 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([m['role'] for m in write['messages']], ['user', 'assistant', 'user', 'assistant'])
         self.assertEqual(write['profile_authors'], {m['id']: actor for m in write['messages'] if m['role'] == 'user'})
 
+    async def test_private_bot_cannot_trigger_profile_or_contaminate_a_human_window(self):
+        writes = asyncio.Queue()
+        recalls = []
+
+        async def handle(request):
+            payload = await request.json()
+            if request.match_info['kind'] == 'remember':
+                writes.put_nowait(payload)
+                return web.json_response({'id': 1})
+            recalls.append(payload)
+            return web.json_response({'hits': [], 'profile_prompt': '私人资料'})
+
+        plugin = await self.start_plugin(await self.start_service(handle), 'fixture', window_turns=2,
+                                         profiles={'inject_private': True, 'learn_private': True})
+        event = Event('bot echo')
+        event.message_obj.sender = SimpleNamespace(is_bot=True)
+        self.assertFalse(await turn(plugin, event))
+        self.assertNotIn('include_profile', recalls[0])
+        self.assertTrue(await turn(plugin, Event('real user')))
+        write = await asyncio.wait_for(writes.get(), timeout=3)
+        self.assertNotIn('profile_sample', write)
+        self.assertNotIn('actor', write)
+        self.assertEqual(len(write['messages']), 4)
+
     async def test_unverified_group_retains_ordinary_shared_memory_without_profile(self):
         requests = []
 
@@ -396,7 +489,7 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
                                       'profile_prompt': '不应注入'})
 
         plugin = await self.start_plugin(await self.start_service(handle), 'fixture', shared=True,
-                                         bot_account='fixture:bot')
+                                         bot_account='fixture:bot', profiles={'inject_group': True, 'learn_group': True})
         await turn(plugin, Event('no group', private=False, group=''))
         self.assertFalse(requests)
         bot = Event('explicit bot', private=False)
@@ -417,7 +510,57 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(requests), 2 * len(events))
         for payload in requests:
             self.assertIs(payload['channel'], True)
-            self.assertFalse({'profile_group', 'profile_actor', 'profile_authors', 'actor'} & payload.keys())
+            self.assertFalse({'profile_group', 'profile_actor', 'profile_authors', 'actor', 'include_profile',
+                              'profile_sample'} & payload.keys())
+
+    async def test_delayed_windows_do_not_gain_or_keep_revoked_learning_permission(self):
+        writes = asyncio.Queue()
+
+        async def handle(request):
+            if request.match_info['kind'] == 'remember':
+                writes.put_nowait(await request.json())
+            return web.json_response({'id': 1, 'hits': []})
+
+        url = await self.start_service(handle)
+        for private in (True, False):
+            for enabled in (True, False):
+                options = dict(shared=True, window_turns=2, adapter_namespace=f'{private}-{enabled}')
+                plugin = await self.start_plugin(url, 'fixture', **options,
+                                                 profiles={'learn_private': enabled, 'learn_group': enabled})
+                await turn(plugin, Event('old', private=private))
+                await plugin.terminate()
+                plugin = await self.start_plugin(url, 'fixture', **options,
+                                                 profiles={'learn_private': not enabled, 'learn_group': not enabled})
+                await turn(plugin, Event('new', private=private))
+                batch = await asyncio.wait_for(writes.get(), timeout=3)
+                self.assertNotIn('profile_sample', batch)
+                self.assertEqual([m['content'] for m in batch['messages'] if m['role'] == 'user'], ['old', 'new'])
+                await plugin.terminate()
+
+    async def test_retry_rechecks_learning_without_changing_the_batch(self):
+        writes = []
+
+        async def handle(request):
+            if request.match_info['kind'] == 'remember':
+                writes.append(await request.json())
+                if len(writes) == 1:
+                    return web.Response(status=502)
+            return web.json_response({'id': 1, 'hits': []})
+
+        plugin = await self.start_plugin(await self.start_service(handle), 'fixture', profiles={'learn_private': True})
+        await turn(plugin, Event('revoke before retry'))
+        async with asyncio.timeout(3):
+            while not plugin.spool.db.execute('SELECT 1 FROM batches WHERE attempts = 1').fetchone():
+                await asyncio.sleep(0.01)
+            plugin.config['profiles']['learn_private'] = False
+            with plugin.spool.db:
+                plugin.spool.db.execute('UPDATE batches SET retry_at = 0')
+            plugin.wake.set()
+            while len(writes) < 2:
+                await asyncio.sleep(0.01)
+        first, retry = writes
+        self.assertIs(first.pop('profile_sample'), True)
+        self.assertEqual(first, retry)
 
     async def test_group_retry_preserves_verified_author_without_backfilling_old_turns(self):
         writes = []
@@ -429,7 +572,7 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
             return web.Response(status=502) if len(writes) == 1 else web.json_response({'id': 1})
 
         url = await self.start_service(handle)
-        plugin = await self.start_plugin(url, 'fixture', shared=True, window_turns=2)
+        plugin = await self.start_plugin(url, 'fixture', shared=True, window_turns=2, profiles={'learn_group': True})
         event = Event('verified', private=False, group='群' * 506, platform_name='aiocqhttp')
         request = SimpleNamespace(conversation=SimpleNamespace(cid='cid'), extra_user_content_parts=[])
         await plugin.recall_before_model(event, request)
@@ -443,12 +586,14 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
         with plugin.spool.db:
             plugin.spool.db.execute('UPDATE batches SET retry_at = 0')
         await plugin.terminate()
-        plugin = await self.start_plugin(url, 'fixture', shared=True, platform_alias='aiocqhttp=changed')
+        plugin = await self.start_plugin(url, 'fixture', shared=True, platform_alias='aiocqhttp=changed',
+                                         profiles={'learn_group': True})
         async with asyncio.timeout(3):
             while plugin.spool.db.execute('SELECT 1 FROM batches').fetchone():
                 await asyncio.sleep(0.01)
         first, retry = writes
         self.assertEqual(first, retry)
+        self.assertNotIn('profile_sample', first)
         self.assertEqual(first['profile_group'], event.group)
         self.assertEqual(first['messages'][0]['id'], 'old:user')
         self.assertEqual(first['profile_authors'], {state['id'] + ':user': {'provider': 'qq', 'account': 'sender'}})
@@ -728,9 +873,6 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
         login = {"username": "admin", "password": secrets.token_urlsafe(24)}
         config.write_text(json.dumps({
             "db": "plugin.db",
-            "settings": {"profiles": {"scene_rules": [
-                {"conversation": "group:7001", "adapter": "test:bot", "learn": True, "inject": True},
-            ]}},
             "transport": "http", "http": {"bind": bind, "admin_login": login,
                                           "adapter_tokens": [{"name": "astr", "token": token}]},
         }), encoding="utf-8")
@@ -754,7 +896,11 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
             else:
                 self.fail(f"Engram exited during startup with code {process.returncode}")
         summary = "The user recorded an observatory visit."
-        plugin = await self.start_plugin(url, token, context=Context(summary=summary), shared=True, adapter_namespace='test')
+        profiles = {'learn_private': True, 'inject_private': True, 'scene_rules': json.dumps([
+            {'conversation': 'group:7001', 'adapter': 'test:bot', 'learn': True, 'inject': True},
+        ])}
+        plugin = await self.start_plugin(url, token, context=Context(summary=summary), shared=True,
+                                         adapter_namespace='test', profiles=profiles)
         keyword = "ultramarine kiwi observatory"
         source_text = f"{'background ' * 20}{keyword} {'notes ' * 25}end."
         event = Event(source_text)
@@ -843,8 +989,8 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
             person, = (await (await admin.get(url + "/api/people")).json())["people"]
             target, = person["profile_targets"]
             await admin.put(url + "/api/people/profile", json={
-                "person_id": person["id"], "target_id": target["id"], "clients": ["astr"],
-                "mcp": False, "personality": "偏爱短句", "tone": "先给结论",
+                "person_id": person["id"], "target_id": target["id"],
+                "personality": "偏爱短句", "tone": "先给结论",
             })
         for sender in ("sender", "other"):
             request = SimpleNamespace(conversation=SimpleNamespace(cid="new-cid"), extra_user_content_parts=[])
@@ -861,8 +1007,7 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
                         {"persona": "other"}, {"adapter": "other"}):
             self.assertFalse(await plugin.search({"scope": {**state["access"]["scope"], **changes}}, keyword))
 
-        # Group profiles default to off. Only the matching group and adapter may
-        # inject the current sender's profile and retain attribution for learning.
+        # All groups keep authorship, only the matching adapter and group opt into learning.
         for group, platform in [('7002', 'bot'), ('7001', 'other'), ('7001', 'bot')]:
             event = Event(f'group note {platform} {group}', private=False, group=group, platform_id=platform,
                           conversation=f'{platform}:GroupMessage:{group}')
@@ -880,5 +1025,11 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
         db = sqlite3.connect((directory / 'plugin.db').as_uri() + '?mode=ro', uri=True)
         self.addCleanup(db.close)
         self.assertEqual(db.execute('''
-            SELECT provider, account, scene, role, content FROM profile_authors JOIN astrbot_sources USING(seq)
-        ''').fetchall(), [('fixture', 'sender', 'group:7001', 'user', 'group note bot 7001')])
+            SELECT p.provider, p.account, p.scene, s.role, s.content, b.profile_sample
+            FROM profile_authors p JOIN memory_sources s USING(seq)
+            JOIN memory_batches b USING(namespace, batch_id) ORDER BY p.seq
+        ''').fetchall(), [
+            ('fixture', 'sender', 'group:7002', 'user', 'group note bot 7002', 0),
+            ('fixture', 'sender', 'group:7001', 'user', 'group note other 7001', 0),
+            ('fixture', 'sender', 'group:7001', 'user', 'group note bot 7001', 1),
+        ])

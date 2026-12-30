@@ -35,12 +35,15 @@ def server(binary, folder, tokens, **features):
     p = subprocess.Popen([binary, '--config', cfg], cwd=folder)
 
     def api(path, who, expected=200, token=0, **params):
-        headers = {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + tokens[token]['token']}
+        headers = {'Content-Type': 'application/json'}
+        if token is not None:
+            headers['Authorization'] = 'Bearer ' + tokens[token]['token']
         with closing(HTTPConnection(bind, timeout=5)) as conn:
             conn.request('POST', '/engram/' + path, json.dumps({**who, **params}), headers)
             res = conn.getresponse()
             raw = res.read()
-            assert res.status == expected, (path, res.status, expected, raw[:300])
+            statuses = expected if isinstance(expected, tuple) else (expected,)
+            assert res.status in statuses, (path, res.status, expected, raw[:300])
             return json.loads(raw) if raw else None
 
     try:
@@ -108,57 +111,66 @@ def personal(api):
     api('episodes/upsert', who, **episode)
     now = int(time.time())
     task = dict(episode_id='exam', episode_version=1, expected_revision=0, due_at=now-10, expires_at=now+300)
-    check = dict(intent='resume', relevant=True, busy=False, topic=dict(episode_id='exam', expected_revision=1))
-    proactive = dict(check, intent='proactive')
-    interject = dict(intent='interject', relevant=True, busy=False)
-    assert not api('conversation/get', who)['allow_proactive']
-    assert api('conversation/check', who, **interject)['reason'] == 'not_permitted'
-    api('followups/upsert', who, 403, **task, proactive=True)
+    topic = dict(episode_id='exam', expected_revision=1)
+    old = dict(intent='proactive', relevant=True, busy=False, topic=topic)
+    api('conversation/check', who, 404, **old)
+    api('conversation/claim', who, 404, **old)
+    api('followups/claim', who, 422, **old)
+    defaults = api('conversation/get', who)
+    assert defaults == dict(revision=0, allow_interjections=False, allow_proactive=False,
+                            quiet_until=0, cooldown_seconds=3600)
     api('followups/upsert', who, 422, **dict(task, expires_at=now-1))
-    api('followups/upsert', who, **task)
-    assert api('conversation/check', who, **check)['allowed']
-    assert api('conversation/check', who, **check)['allowed']
-    assert not api('conversation/check', who, **proactive)['allowed']
-    assert api('followups/due', who)['items'][0]['title'] == '考试'
+    api('followups/upsert', who, **task, proactive=True)
+    due = api('followups/due', who)['items']
+    assert due[0]['title'] == '考试' and due[0]['schedule']['proactive'] is True
     assert not api('followups/due', who, token=1)['items']
     assert not api('followups/due', person('8'))['items']
-    policy = dict(allow_interjections=True, allow_proactive=True, quiet_until=0, cooldown_seconds=90)
-    api('conversation/upsert', who, **dict(policy, quiet_until=now+90), expected_revision=0)
-    assert api('conversation/check', who, **check)['reason'] == 'quiet'
-    api('conversation/upsert', who, **policy, expected_revision=1)
-    assert api('conversation/check', who, **dict(interject, busy=True))['reason'] == 'busy'
-    assert api('conversation/check', who, **dict(interject, relevant=False))['reason'] == 'unrelated'
-    assert api('conversation/check', who, **proactive)['reason'] == 'not_permitted'
-    api('followups/upsert', who, **dict(task, expected_revision=1, proactive=True))
-    api('conversation/upsert', who, **dict(policy, allow_proactive=False), expected_revision=2)
-    api('conversation/upsert', who, **policy, expected_revision=3)
-    api('conversation/check', who, 409, **proactive)
-    check['topic']['expected_revision'] = 3
-    assert not api('conversation/check', who, **proactive)['allowed']
-    api('followups/cancel', who, **check['topic'])
+    api('followups/claim', who, 401, token=None, **topic)
+    api('followups/claim', person(shared=True), 403, **topic)
+    api('followups/claim', person(bot='g:shared'), 403, **topic)
+    api('followups/claim', who, 404, token=1, **topic)
+    api('followups/claim', person('8'), 404, **topic)
+    api('followups/claim', channel(), 400, **topic)
+    api('followups/claim', dict(who, actor=person('8')['actor']), 400, **topic)
+    api('followups/claim', who, 422, **topic, busy=True)
+    policy = dict(allow_interjections=True, allow_proactive=True, quiet_until=now+300, cooldown_seconds=90)
+    api('conversation/upsert', who, **policy, expected_revision=0)
+    api('conversation/upsert', who, 409, **policy, expected_revision=0)
+    api('conversation/upsert', who, **dict(policy, allow_proactive=False), expected_revision=1)
+    assert api('conversation/get', who) == dict(policy, allow_proactive=False, revision=2)
+    assert api('conversation/get', who, token=1) == defaults
+    assert api('conversation/get', person('8')) == defaults
+    assert api('followups/due', who)['items'] == due
+    api('followups/cancel', who, **topic)
+    api('followups/claim', who, 422, episode_id='exam', expected_revision=2)
     assert not api('followups/due', who)['items']
-    api('followups/upsert', who, **dict(task, expected_revision=4, due_at=now+60))
+    api('followups/upsert', who, **dict(task, expected_revision=2, due_at=now+120))
     assert not api('followups/due', who)['items']
+    api('followups/claim', who, 422, episode_id='exam', expected_revision=3)
+    api('followups/upsert', who, **dict(task, expected_revision=3))
     api('episodes/upsert', who, **dict(episode, expected_version=1, status='completed'))
     assert api('followups/due', who, episode_id='exam')['status'] == 'invalidated'
-    api('followups/upsert', who, 404, **dict(task, expected_revision=5, episode_version=2))
-    print('PASS quiet, relevance, opt-in, consent revocation, cancellation, time and episode revision')
+    api('followups/claim', who, 404, episode_id='exam', expected_revision=4)
+    api('followups/upsert', who, 404, **dict(task, expected_revision=4, episode_version=2))
+    print('PASS retired decisions, independent preferences, claim ownership, cancellation, window and episode version')
 
     api('episodes/upsert', who, **dict(episode, expected_version=2))
-    api('followups/upsert', who, **dict(task, episode_version=3, expected_revision=5, proactive=True))
-    check['topic']['expected_revision'] = 6
+    api('followups/claim', who, 404, episode_id='exam', expected_revision=4)
+    api('followups/upsert', who, **dict(task, episode_version=3, expected_revision=4, proactive=True))
+    topic['expected_revision'] = 5
     with ThreadPoolExecutor(8) as pool:
-        claims = list(pool.map(lambda _: api('conversation/claim', who, **proactive), range(8)))
-    assert sum(x['claimed'] for x in claims) == 1
+        claims = list(pool.map(lambda _: api('followups/claim', who, (200, 409), **topic), range(8)))
+    assert claims.count(dict(status='claimed', revision=6, title='考试')) == 1
+    assert claims.count(dict(error='version_conflict')) == 7
+    api('followups/claim', who, 422, episode_id='exam', expected_revision=6)
     assert not api('followups/due', who)['items']
-    api('conversation/upsert', person('8'), **policy, expected_revision=0)
-    assert api('conversation/check', person('8'), **interject)['reason'] == 'cooldown'
-    api('followups/upsert', who, **dict(task, episode_version=3, expected_revision=7))
+    api('followups/upsert', who, **dict(task, episode_version=3, expected_revision=6))
     api('forget_batch', who, batch_id='b')
     assert not api('followups/due', who)['items']
+    api('followups/claim', who, 404, episode_id='exam', expected_revision=7)
     api('relationship/event', who, 404, **event)
     assert api('source/resolve', who, batch_id='a', message_id='m')['evidence'] == first
-    print('PASS single-use claim under contention, room cooldown, withdrawal with surviving summary')
+    print('PASS single-use claim under contention despite quiet preference, withdrawal with surviving summary')
     return first
 
 
@@ -207,27 +219,37 @@ def run(binary):
                            cwd=folder, check=True)
             with closing(sqlite3.connect(folder/'restored'/'engram.sqlite3')) as restored:
                 assert restored.execute('SELECT sum(samples) FROM relationship_daily').fetchone() == (2,)
-                assert restored.execute('SELECT count(*) FROM conversation_policy').fetchone() == (2,)
-                assert restored.execute('SELECT revision FROM episode_followups').fetchone() == (8,)
+                assert restored.execute('SELECT count(*) FROM conversation_policy').fetchone() == (1,)
+                assert restored.execute('SELECT count(*) FROM conversation_cooldowns').fetchone() == (0,)
+                assert restored.execute('SELECT revision FROM episode_followups').fetchone() == (7,)
+                batch = restored.execute('''SELECT namespace, count(*) FROM memory_batches
+                                            JOIN memory_sources USING (namespace, batch_id)
+                                            WHERE batch_id='a' GROUP BY namespace''').fetchall()
+                assert batch == [('\0engram:["demo","demo:bot-1","group:42","daily","7"]', 2)], batch
                 assert not restored.execute('PRAGMA foreign_key_check').fetchall()
-            print('PASS online backup and restore of v20 policy, topic and trend')
+            print('PASS online backup and restore of scoped messages, policy, topic and trend')
         with closing(sqlite3.connect(folder/'context.db')) as db:
-            assert db.execute('PRAGMA user_version').fetchone() == (21,)
+            assert db.execute('PRAGMA user_version').fetchone() == (23,)
             assert not db.execute('PRAGMA foreign_key_check').fetchall()
             assert db.execute('PRAGMA integrity_check').fetchone() == ('ok',)
             assert db.execute('SELECT term,meaning FROM room_terms').fetchone() == (None, None)
             db.execute('UPDATE persona_states SET expires_at=1')
-            db.execute('UPDATE astrbot_batches SET origin=NULL')
+            db.execute('UPDATE episode_followups SET due_at=0, expires_at=1')
+            db.execute('UPDATE memory_batches SET origin=NULL')
             db.commit()
+        with server(binary, folder, tokens) as api:
+            api('followups/claim', person(), 422, episode_id='exam', expected_revision=7)
+        with server(binary, folder, tokens, conversation_policy=False) as api:
+            api('conversation/get', person(), 403)
+            api('followups/claim', person(), 403, episode_id='exam', expected_revision=7)
         with server(binary, folder, tokens, room_terms=False, followups=False,
                     relationship_events=False, relationship_trends=False) as api:
             assert api('persona/get', person()) == dict(state=None, expires_at=1, revision=1)
-            assert api('conversation/get', person())['revision'] == 4
+            assert api('conversation/get', person())['revision'] == 2
             api('room_terms/search', channel(), 403, query='测试')
             api('relationship/trend', person(), 403)
             api('followups/due', person(), 403)
-            api('conversation/check', person(), 403, intent='resume', busy=False, relevant=True,
-                topic=dict(episode_id='exam', expected_revision=1))
+            api('followups/claim', person(), 403, episode_id='exam', expected_revision=7)
             api('relationship/event', person(), 403, expected_revision=2, trust_delta=1, affinity_delta=0,
                 evidence=dict(memory_id=1, revision=1, source_seq=1))
             api('remember', person(), batch_id='a', summary='重试', messages=[dict(id='m', role='user', content='重试')])

@@ -150,9 +150,9 @@ fn wal_snapshot_can_finish_after_a_newer_cache_is_published() -> Result<()> {
 }
 
 #[test]
-fn replay_tracks_link_grants_and_rebuilds_after_missing_changes() -> Result<()> {
+fn replay_tracks_history_links_and_rebuilds_after_missing_changes() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let store = open(&temp.path().join("grants.db"), false)?;
+    let store = open(&temp.path().join("links.db"), false)?;
     let reader = store.open_report_reader()?.unwrap();
     let vector = [1., 0.];
     let id = insert(&store, 1, &vector)?;
@@ -160,11 +160,11 @@ fn replay_tracks_link_grants_and_rebuilds_after_missing_changes() -> Result<()> 
         "UPDATE memories SET logical_key='livingmemory/source/1' WHERE id=?",
         [id],
     )?;
-    let grants = [String::from("source")];
+    let sources = [String::from("source")];
     let recall = |linked| -> Result<Vec<i64>> {
         let scope = SearchScope {
             namespace: "empty",
-            history_sources: &grants,
+            history_sources: &sources,
             all_history_sources: false,
             linked_scope: Some(linked),
         };
@@ -191,7 +191,7 @@ fn replay_tracks_link_grants_and_rebuilds_after_missing_changes() -> Result<()> 
         .db
         .execute("UPDATE memories SET revision=2 WHERE id=?", [id])?;
     assert!(recall("b")?.is_empty());
-    // Miss the regrant entirely. Only another memory's changes remain in the log.
+    // Miss the relink entirely. Only another memory's changes remain in the log.
     store.db.execute_batch(
         "UPDATE history_scope_links SET memory_revision=2;
         WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4100)

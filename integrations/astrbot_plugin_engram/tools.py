@@ -22,8 +22,9 @@ MEM_TYPES = ("episodic", "planned", "factual", "relational", "preference")
 
 
 def tool_result(result: dict) -> str:
-    # Only automatic recall may put a profile in the model's context.
+    # Personal context is only available through automatic recall.
     result.pop("profile_prompt", None)
+    result.pop("cognition", None)
     return json.dumps(result, ensure_ascii=False)
 
 

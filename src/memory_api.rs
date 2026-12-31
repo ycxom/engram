@@ -21,6 +21,7 @@ use crate::{
     tools::{MemoryTools, WHEN_TO_READ_ERROR, valid_when_to_read},
 };
 
+mod cognition;
 mod context;
 #[cfg(test)]
 mod feature_tests;
@@ -50,6 +51,7 @@ pub fn operation(path: &str) -> Option<&str> {
 pub fn routes(service: MemoryTools, body_bytes: usize) -> Router {
     Router::new()
         .merge(feedback::routes())
+        .merge(cognition::routes())
         .merge(context::routes())
         .merge(records::routes())
         .merge(relationship::routes())
@@ -487,6 +489,10 @@ impl Scope {
 
 #[derive(Deserialize)]
 struct ScopedQuery {
+    #[serde(default)]
+    cognition: bool,
+    cognition_hint: Option<String>,
+    cognition_query: Option<String>,
     scope: Scope,
     #[serde(default)]
     channel: bool,
@@ -570,6 +576,18 @@ impl ScopedQuery {
 
     fn validate(&self, settings: &Settings) -> Result<(), ApiError> {
         self.scope.validate()?;
+        require(
+            self.cognition_hint
+                .as_deref()
+                .is_none_or(|h| self.cognition && valid_text(h.trim(), 256)),
+            "cognition_hint requires cognition and 1–256 characters",
+        )?;
+        require(
+            self.cognition_query
+                .as_deref()
+                .is_none_or(|q| self.cognition && valid_text(q.trim(), 1024)),
+            "cognition_query requires cognition and 1–1024 characters",
+        )?;
         self.scope
             .validate_profile_group(self.profile_group.as_deref())?;
         require(
@@ -613,6 +631,8 @@ struct JointSearchArgs {
 #[derive(Serialize)]
 struct JointSearchResult {
     #[serde(skip_serializing_if = "Option::is_none")]
+    cognition: Option<crate::store::cognition::Context>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     profile_prompt: Option<String>,
     summaries: SearchResult,
     sources: SourceSearchResult,
@@ -628,6 +648,8 @@ struct SourceSearchArgs {
 
 #[derive(Deserialize)]
 struct RememberArgs {
+    #[serde(default)]
+    cognition: bool,
     #[serde(flatten)]
     validity: crate::store::Validity,
     scope: Scope,
@@ -775,29 +797,55 @@ async fn search(
                         summary_limit,
                         summary_chars,
                     )?;
+                    let ranked = store.ranked_memories(
+                        &namespace,
+                        &query,
+                        &summaries,
+                        (source_limit, source_chars),
+                        summary_limit.max(source_limit),
+                    )?;
+                    let sources = store.search_sources(
+                        &namespace,
+                        None,
+                        &query,
+                        source_limit,
+                        source_chars,
+                    )?;
+                    let additional = if args.scoped.cognition {
+                        sources
+                            .hits
+                            .iter()
+                            .map(|h| h.memory_id)
+                            .chain(ranked.iter().map(|h| h.memory_id))
+                            .collect::<Vec<_>>()
+                    } else {
+                        vec![]
+                    };
                     let mut response = JointSearchResult {
+                        cognition: args.scoped.cognitive_context(
+                            store,
+                            &access,
+                            args.actor.as_ref(),
+                            &namespace,
+                            (&summaries, &additional),
+                        )?,
                         profile_prompt: args.scoped.profile(
                             store,
                             &access,
                             args.actor.as_ref(),
                             &namespace,
                         )?,
-                        ranked: store.ranked_memories(
-                            &namespace,
-                            &query,
-                            &summaries,
-                            (source_limit, source_chars),
-                            summary_limit.max(source_limit),
-                        )?,
+                        ranked,
                         summaries,
-                        sources: store.search_sources(
-                            &namespace,
-                            None,
-                            &query,
-                            source_limit,
-                            source_chars,
-                        )?,
+                        sources,
                     };
+                    if let Some(ctx) = &response.cognition {
+                        ctx.filter_joint(
+                            &mut response.summaries,
+                            &mut response.sources,
+                            &mut response.ranked,
+                        );
+                    }
                     let feedback_ranking = reinforce::apply(
                         store,
                         &access,
@@ -829,6 +877,8 @@ async fn search(
 
 #[derive(Serialize)]
 struct RecallReply {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cognition: Option<crate::store::cognition::Context>,
     #[serde(skip_serializing_if = "Option::is_none")]
     profile_prompt: Option<String>,
     #[serde(flatten)]
@@ -904,6 +954,21 @@ async fn recall(
                     max_chars,
                 )?;
                 let mut response = RecallReply {
+                    cognition: if args
+                        .kinds
+                        .as_ref()
+                        .is_none_or(|k| k.iter().any(|x| x == "summary"))
+                    {
+                        args.scoped.cognitive_context(
+                            store,
+                            &access,
+                            args.actor.as_ref(),
+                            &namespace,
+                            (&result, &[]),
+                        )?
+                    } else {
+                        None
+                    },
                     profile_prompt: args.scoped.profile(
                         store,
                         &access,
@@ -914,6 +979,9 @@ async fn recall(
                     familiar,
                     known,
                 };
+                if let Some(ctx) = &response.cognition {
+                    ctx.filter(&mut response.result);
+                }
                 let feedback_ranking = reinforce::apply(
                     store,
                     &access,
@@ -974,6 +1042,14 @@ async fn remember(
     args.scope.validate()?;
     args.scope
         .validate_profile_group(args.profile_group.as_deref())?;
+    require(
+        !args.cognition
+            || (args.actor.is_some()
+                && args.scope.individual()
+                && !args.channel
+                && access.is_some()),
+        "cognition requires authenticated individual authorship",
+    )?;
     require(
         (args.profile_authors.is_empty() || args.profile_group.is_some())
             && !(args.actor.is_some() && args.profile_group.is_some()),
@@ -1067,6 +1143,7 @@ async fn remember(
                 args.actor.as_ref().filter(|_| args.scope.individual()),
                 origin.as_deref(),
                 crate::store::ProfileArchive {
+                    cognition: args.cognition,
                     sample,
                     adapter: Some(&args.scope.adapter),
                     multi_author: room.is_some() || args.channel,

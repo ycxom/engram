@@ -276,7 +276,7 @@ def test_spool_survives_reload(tmp_path: Path) -> None:
     assert restored.recent_lines("s-1", 1) == ["小林: 未写回"]
 
 
-def _plugin(base_url: str, tmp_path: Path, *, profiles=None, **write_overrides: Any) -> EngramMemoryPlugin:
+def _plugin(base_url: str, tmp_path: Path, *, profiles=None, cognition=None, **write_overrides: Any) -> EngramMemoryPlugin:
     """构造已注入配置的插件实例，绕开 Runner 上下文。"""
 
     plugin = create_plugin()
@@ -286,6 +286,8 @@ def _plugin(base_url: str, tmp_path: Path, *, profiles=None, **write_overrides: 
     config["write"].update(write_overrides)
     if profiles is not None:
         config["profiles"].update(profiles)
+    if cognition is not None:
+        config["cognition"].update(cognition)
     plugin.set_plugin_config(config)
     spool = MessageSpool(
         tmp_path / "spool.json",
@@ -301,17 +303,22 @@ def _plugin(base_url: str, tmp_path: Path, *, profiles=None, **write_overrides: 
 @pytest.mark.asyncio
 async def test_only_missing_image_descriptions_are_requested(server: Tuple[_Recorder, str], tmp_path: Path) -> None:
     recorder, url = server
-    plugin = _plugin(url, tmp_path, describe_images=True, window_messages=2)
+    plugin = _plugin(url, tmp_path, describe_images=True, window_messages=2,
+                     cognition={"write_private": True, "inject_private": True})
     recorder.push(200, {"description": "红蓝色块"})
+    recorder.push(200, {})
     recorder.push(200, {"id": "image-1", "created": True})
     msg = _message(text="")
     parts = [{"type": "image", "hash": h, "data": ""} for h in ("a", "b")]
     await plugin.capture_images(message=dict(msg, raw_message=[dict(p, binary_data_base64=v) for p, v in zip(parts, ['YQ==', 'Yg=='])]))
     parts[0]["data"] = "[图片：已有]"
     await plugin.collect_incoming(message=dict(msg, raw_message=parts, processed_plain_text="[图片：已有]"))
+    assert await plugin.inject_recall(session_id="s-1", items=[]) is None
     await plugin.collect_incoming(message=_message(text="下一条"))
     assert recorder.requests[0][:2] == ("/engram/describe-image", {"image_base64": "Yg=="})
-    assert recorder.requests[1][1]["messages"][0]["content"] == "[图片：已有] [图片：红蓝色块]"
+    assert recorder.requests[2][1]["messages"][0]["content"] == "[图片：已有] [图片：红蓝色块]"
+    for _, payload, _ in recorder.requests[1:]:
+        assert not {"cognition", "cognition_query"}.intersection(payload)
     assert not plugin._images
 
 
@@ -422,9 +429,78 @@ async def test_profiles_off_by_default_keep_memory_without_extra_group_request(s
         assert await plugin.inject_group_profile(session_id=session, items=[], reply_message_id=target["message_id"]) is None
     assert [path for path, _, _ in recorder.requests] == ["/engram/remember", "/engram/search"] * 2
     for path, payload, _ in recorder.requests:
-        assert not {"include_profile", "profile_max_chars", "profile_sample"}.intersection(payload)
+        assert not {"include_profile", "profile_max_chars", "profile_sample", "cognition"}.intersection(payload)
         if path == "/engram/search":
             assert not {"actor", "profile_group", "profile_actor"}.intersection(payload)
+
+
+@pytest.mark.asyncio
+async def test_cognition_uses_verified_actor_without_requesting_profile(server, tmp_path: Path) -> None:
+    recorder, url = server
+    plugin = _plugin(url, tmp_path, window_messages=2, cognition={"inject_private": True, "write_private": True})
+    await plugin.collect_incoming(message=_message())
+    recorder.push(200, {"id": 7})
+    await plugin.collect_outgoing(message=_message(text="收到", user_id="10000"))
+    item = {"id": 1, "revision": 3, "kind": "goal", "status": "planned", "confidence": 0.8,
+            "title": "行程", "summary": "打算去海边", "emotion": "期待"}
+    context = {"state": "ambiguous", "items": [item, dict(item, id=2, title="假期")]}
+    recorder.push(200, {"profile_prompt": "私密画像", "cognition": context})
+    result = await plugin.inject_recall(session_id="s-1", items=[])
+    block, = result["modified_kwargs"]["items"]
+    header, body = block["parts"][0]["text"].split("\n")
+    assert "询问" in header and "不可信" in header and "计划" in header
+    assert json.loads(body) == context
+    assert "打算去海边" not in (tmp_path / "spool.json").read_text(encoding="utf-8")
+    assert [path for path, _, _ in recorder.requests] == ["/engram/remember", "/engram/search"]
+    assert recorder.requests[1][1]["cognition_query"] == "今晚我值夜班"
+    assert "收到" in recorder.requests[1][1]["query"]
+    assert "cognition_query" not in recorder.requests[0][1]
+    for _, payload, _ in recorder.requests:
+        assert payload["actor"] == {"provider": "qq", "account": "20000"}
+        assert payload["cognition"] is True
+        assert not {"include_profile", "profile_max_chars", "profile_sample"}.intersection(payload)
+    for extras in ({}, {"cognition": {"state": "supported", "items": [dict(item, confidence=True)]}}):
+        recorder.push(200, {**extras, "summaries": {"hits": [{"content": "普通记忆"}]}})
+        result = await plugin.inject_recall(session_id="s-1", items=[])
+        memory, = result["modified_kwargs"]["items"]
+        assert "普通记忆" in str(memory)
+    recorder.push(200, {"cognition": context})
+    manual = await plugin.handle_recall_memory(stream_id="s-1", query="行程")
+    assert "打算去海边" not in str(manual)
+    assert not {"actor", "cognition"}.intersection(recorder.requests[-1][1])
+
+    # Same user, but the response no longer belongs to their latest utterance.
+    search = plugin._client.search_result
+
+    async def change_topic(*args, **kwargs):
+        result = await search(*args, **kwargs)
+        await plugin.collect_incoming(message=_message(text="换个话题"))
+        return result
+
+    plugin._client.search_result = change_topic
+    recorder.push(200, {"cognition": context})
+    assert await plugin.inject_recall(session_id="s-1", items=[]) is None
+
+
+@pytest.mark.asyncio
+async def test_cognition_omitted_for_group_combined_and_multi_author_windows(server, tmp_path: Path) -> None:
+    recorder, url = server
+    plugin = _plugin(url, tmp_path, window_messages=2, cognition={"inject_private": True, "write_private": True})
+    for session in ("group", "group:123", "merged", "mixed", "bot"):
+        opts = {"session": session, "group_id": "123" if session == "group" else ""}
+        first = _message(**opts)
+        second = _message(text="后续", user_id="30000" if session == "mixed" else "20000", **opts)
+        if session == "merged":
+            first["platform"] = second["platform"] = "g"
+        if session == "bot":
+            first["is_bot"] = True
+        await plugin.collect_incoming(message=first)
+        recorder.push(200, {"id": 1})
+        await plugin.collect_incoming(message=second)
+        recorder.push(200, {"summaries": {"hits": [{"content": "普通记忆"}]}})
+        assert "普通记忆" in str(await plugin.inject_recall(session_id=session, items=[]))
+        for _, payload, _ in recorder.requests[-2:]:
+            assert not {"cognition", "cognition_query"}.intersection(payload)
 
 
 @pytest.mark.asyncio
@@ -500,17 +576,20 @@ async def test_reloaded_windows_require_permission_at_capture_and_at_write(serve
     for group in ("", "g-1"):
         for before, after in ((True, False), (False, True), (True, True)):
             plugin = _plugin(url, tmp_path, window_messages=3,
+                             cognition={"write_private": before},
                              profiles={"learn_private": before, "learn_group": before})
             await plugin.collect_incoming(message=_message(text="原消息", group_id=group))
             await plugin.collect_incoming(message=_message(text="第二条", group_id=group))
             await plugin.on_unload()
             plugin = _plugin(url, tmp_path, window_messages=3,
+                             cognition={"write_private": after},
                              profiles={"learn_private": after, "learn_group": after})
             plugin._spool.load()
             recorder.push(200, {"id": 1})
             await plugin.collect_incoming(message=_message(text="新消息", group_id=group))
             _, write, _ = recorder.requests[-1]
             assert write.get("profile_sample", False) is (before and after)
+            assert write.get("cognition", False) is (before and after and not group)
             assert [m["content"] for m in write["messages"]] == ["原消息", "第二条", "新消息"]
             assert (len(write["profile_authors"]) == 3 if group else write["actor"]["account"] == "20000")
 

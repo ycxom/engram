@@ -189,6 +189,29 @@ class RestoreTests(unittest.TestCase):
             self.assertEqual([old.execute('SELECT * FROM ' + table).fetchall() for table in tables], before)
             self.assertEqual(old.execute('SELECT count(*) FROM profile_restored_evidence').fetchone(), (0,))
 
+    def test_v29_backup_preserves_cognition_and_source_withdrawal(self):
+        self.db.execute('PRAGMA foreign_keys=OFF')
+        migrate(self.db, 25, 29)
+        self.db.execute('PRAGMA foreign_keys=ON')
+        self.assertEqual(self.rows('cognition_events'), [])
+        self.db.execute("INSERT INTO cognition_events(id,owner,last_at) VALUES(1,?,100)", (self.ns,))
+        self.db.execute('INSERT INTO cognition_traces(event_id,memory_id,memory_revision,source_seq,signal,occurred_at,dependent) '
+                        "VALUES(1,42,1,1,'sample',100,0)")
+        tables = ('cognition_events', 'cognition_traces')
+        before = [self.rows(table) for table in tables]
+        self.assertEqual(self.invoke(*self.legacy, '--target', A, *self.write)['written'], 3)
+        self.assertEqual([self.rows(table) for table in tables], before)
+        with closing(sqlite3.connect(self.backup)) as old:
+            self.assertEqual(old.execute('PRAGMA user_version').fetchone(), (29,))
+            self.assertEqual(old.execute('PRAGMA integrity_check').fetchone(), ('ok',))
+            self.assertIsNone(old.execute('PRAGMA foreign_key_check').fetchone())
+            self.assertEqual([old.execute('SELECT * FROM ' + table).fetchall() for table in tables], before)
+            self.assertEqual(old.execute('SELECT count(*) FROM profile_restored_evidence').fetchone(), (0,))
+            old.execute('PRAGMA foreign_keys=ON')
+            old.execute("UPDATE memory_sources SET content='changed' WHERE seq=1")
+            self.assertIsNone(old.execute('SELECT 1 FROM cognition_events').fetchone())
+            self.assertIsNone(old.execute('SELECT 1 FROM cognition_traces').fetchone())
+
     def test_backup_and_selection_mandatory_with_rollback_on_write_failure(self):
         self.invoke('--apply', '--target', A, success=False)
         self.invoke(*self.legacy, *self.write, success=False)
@@ -219,7 +242,7 @@ class RestoreTests(unittest.TestCase):
         self.invoke(policy={'engram_policy': {'token': 'private-key'}}, success=False)
         self.invoke(policy=dict(self.policy, targets=None), success=False)
         self.invoke(policy=dict(self.policy, adapters={}), success=False)
-        for version in (23, 29):
+        for version in (23, 30):
             self.db.execute(f'PRAGMA user_version={version}')
             self.invoke(*self.legacy, success=False)
             self.invoke(*self.legacy, '--all-authorized', *self.write, success=False)

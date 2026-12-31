@@ -700,6 +700,7 @@ fn mixed_batches_need_an_exact_user_author_for_each_sample() -> Result<()> {
                 multi_author: true,
                 authors: Some(("group:42", &authors)),
                 sample,
+                cognition: false,
             },
         )?;
     }

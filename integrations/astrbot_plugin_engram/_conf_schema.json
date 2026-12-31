@@ -6,6 +6,14 @@
   "bot_account": {"description": "This bot's account on this platform", "type": "string", "default": "", "hint": "本机器人的平台账号，例如 qq:123456。留空时按适配器标识隔离记忆。更改此值会改变记忆范围。"},
   "platform_alias": {"description": "Platform name aliases for sender accounts", "type": "string", "default": "", "hint": "覆盖发送者账号的平台名映射，格式如 aiocqhttp=qq,telegram=tg；默认将 aiocqhttp/onebot/qq 归为 qq，telegram/tg 归为 telegram，wechat/wecom/gewechat 归为 wechat。"},
   "share_group_memory": {"description": "Enable shared group memory", "type": "bool", "default": false, "hint": "When enabled, group members can recall summaries and retained evidence written in the same group, adapter and persona."},
+  "cognition": {
+    "description": "私聊认知记忆",
+    "type": "object",
+    "items": {
+      "write_private": {"description": "归档可信单人私聊窗口时积累工作记忆", "type": "bool", "default": false},
+      "inject_private": {"description": "自动召回时向模型提供私聊认知记忆", "type": "bool", "default": false}
+    }
+  },
   "profiles": {
     "description": "人物画像",
     "type": "object",

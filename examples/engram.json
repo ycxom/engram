@@ -60,6 +60,13 @@
       "message_chars": 4096,
       "evidence_page_size": 4
     },
+    "cognition": {
+      "enabled": true,
+      "working_hours": 12,
+      "focus_days": 14,
+      "idle_minutes": 30,
+      "automatic": true
+    },
     "body": {
       "mcp_bytes": 262144,
       "conversation_bytes": 4194304

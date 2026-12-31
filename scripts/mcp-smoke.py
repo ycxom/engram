@@ -13,7 +13,7 @@ import socket
 import sqlite3
 import subprocess
 import threading
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from datetime import timedelta
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -143,8 +143,11 @@ async def call(session, tool, **arguments):
 
 async def exercise(session, label):
     tools = await session.list_tools()
-    names = {tool.name for tool in tools.tools}
-    assert TOOLS <= names, (label, TOOLS - names)
+    schemas = {tool.name: tool.inputSchema for tool in tools.tools}
+    assert TOOLS == schemas.keys(), (label, TOOLS ^ schemas.keys())
+    for name in ('memory_write', 'memory_search'):
+        schema = schemas[name]
+        assert 'cognition' in schema['properties'] and 'cognition' not in schema.get('required', []), (label, name)
     assert await call(session, "person_profile", profile_id="unknown") == {}
 
     query = f"蓝色指南针 {label}"
@@ -217,6 +220,18 @@ async def exercise(session, label):
         assert [hit["memory"]["id"] for hit in result["hits"]] == expected, result
     for record in (new, old):
         await call(session, "memory_delete", id=record["id"])
+    goal = await call(session, 'memory_write', key='cognition.goal', cognition=True,
+                      content='我打算开发一个手机应用')
+    async def resume(**options):
+        return await call(session, 'memory_search', query='我终于弄好了', mode='fast', **options)
+    assert 'cognition' not in await resume()
+    assert 'cognition' not in await resume(cognition=True, strict=True)
+    event = (await resume(cognition=True))['cognition']
+    assert event['state'] == 'tentative' and event['items'][0]['status'] == 'planned', event
+    assert event['items'][0]['evidence'] == [dict(memory_id=goal['id'], source_seq=None)]
+    await call(session, 'memory_update', id=goal['id'], expected_revision=goal['revision'], content='已修改')
+    assert (await resume(cognition=True))['cognition']['state'] == 'unknown'
+    await call(session, 'memory_delete', id=goal['id'])
     print(f"PASS {label}: tools, deduplication, contextual search, explicit-read links, pagination, deletion", flush=True)
     return memory_id, content
 
@@ -1347,6 +1362,9 @@ async def verify_snapshot(binary, db, namespace, config_path, scope, shared_id, 
 
     restored = directory / "engram.sqlite3"
     assert restored.is_file()
+    for path in (snapshot, restored):
+        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as copy:
+            assert copy.execute('PRAGMA user_version').fetchone() == (29,)
     async with http_server(binary, restored, namespace, token, adapter_token) as (base, _):
         async with httpx.AsyncClient(trust_env=False) as restored_client:
             assert await locate(restored_client, base) == seq

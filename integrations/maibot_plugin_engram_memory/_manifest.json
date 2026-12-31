@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "id": "engram.engram-memory",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "name": "Engram 长期记忆",
   "description": "把聊天窗口写进 Engram 记忆服务，并在每次请求前注入检索到的相关记忆",
   "author": {

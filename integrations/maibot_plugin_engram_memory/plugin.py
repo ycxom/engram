@@ -51,6 +51,7 @@ def _load_sibling(name: str) -> Any:
 
 _engram_client = _load_sibling("engram_client")
 _spool_module = _load_sibling("spool")
+cognition_prompt = _load_sibling("cognition").cognition_prompt
 
 EngramClient = _engram_client.EngramClient
 EngramError = _engram_client.EngramError
@@ -177,6 +178,16 @@ class ProfilesConfig(PluginConfigBase):
         return learn, inject
 
 
+class CognitionConfig(PluginConfigBase):
+    """只在宿主核实的单人私聊中读写认知记忆。"""
+
+    __ui_label__ = "私聊认知记忆"
+    __ui_order__ = 4
+
+    write_private: bool = Field(default=False, strict=True, description="归档单人私聊窗口时积累工作记忆")
+    inject_private: bool = Field(default=False, strict=True, description="自动召回时向模型提供私聊认知记忆")
+
+
 class PluginSectionConfig(PluginConfigBase):
     """宿主要求的 ``[plugin]`` 配置节。"""
 
@@ -196,6 +207,7 @@ class EngramPluginConfig(PluginConfigBase):
     recall: RecallConfig = Field(default_factory=RecallConfig)
     write: WriteConfig = Field(default_factory=WriteConfig)
     profiles: ProfilesConfig = Field(default_factory=ProfilesConfig)
+    cognition: CognitionConfig = Field(default_factory=CognitionConfig)
 
 
 class EngramMemoryPlugin(MaiBotPlugin):
@@ -379,12 +391,16 @@ class EngramMemoryPlugin(MaiBotPlugin):
             verified_group=verified_group,
             group_author=verified_group and author,
             private_author=private and author,
+            cognition=private and verified_stream and self._write_enabled() and self.config.cognition.write_private,
         )
         if self._write_enabled() and (message.group_author or message.private_author):
             scope = self._scope_for_stream(stream_id, [message])
             message.profile_sample, _ = self.config.profiles.permissions(scope, message.group_id)
         if default_role == "user" and self._vision_enabled():
             message.text = await self._supplement_images(data, text)
+            message.supplemented = message.text != text
+            if message.supplemented:
+                message.cognition = False
         if not message.text:
             return
         self._spool.append(stream_id, message)
@@ -451,6 +467,7 @@ class EngramMemoryPlugin(MaiBotPlugin):
         scope = self._scope_for_stream(stream_id, recent)
         group = self._profile_group(recent) if reply_id is not None else ""
         _, inject = self.config.profiles.permissions(scope, group)
+        cognition_query = ""
         if reply_id is not None:
             latest = recent[-1]
             if (not inject or not group or not scope.group_actor(group) or not latest.group_author
@@ -462,6 +479,12 @@ class EngramMemoryPlugin(MaiBotPlugin):
         else:
             query_limit = max(1, int(self._number(self.config.recall.query_messages, 3)))
             query = "\n".join(self._spool.recent_lines(stream_id, query_limit))
+            if self.config.cognition.inject_private and scope.allows_cognition():
+                # Keep the ordinary multi-turn query, but resolve vague references
+                # against the user's last utterance without names or bot replies.
+                latest_user = next((item for item in reversed(recent[-query_limit:]) if item.private_author), None)
+                if latest_user and not latest_user.supplemented:
+                    cognition_query = latest_user.text
             limit = max(1, int(self._number(self.config.recall.limit, 4)))
         if not query:
             return []
@@ -475,6 +498,7 @@ class EngramMemoryPlugin(MaiBotPlugin):
                 include_profile=inject,
                 profile_max_chars=self.config.profiles.profile_max_chars,
                 profile_group=group,
+                cognition_query=cognition_query,
             )
         except EngramError as exc:
             self._log("warning", f"召回失败：{exc}")
@@ -488,6 +512,9 @@ class EngramMemoryPlugin(MaiBotPlugin):
             blocks.append(f"{PROFILE_HEADER}\n{json.dumps(result.profile_prompt, ensure_ascii=False)}")
         if group:
             return blocks
+        if (cognition_query and self.config.cognition.inject_private and self._plugin_enabled() and self._recall_enabled()
+                and self._spool.latest(stream_id) is recent[-1] and (prompt := cognition_prompt(result.cognition))):
+            blocks.append(prompt)
         selected = [hit for hit in result.hits if hit.content and hit.score >= min_score]
         if selected:
             body = "\n".join(f"{index}. {hit.content}" for index, hit in enumerate(selected, start=1))
@@ -537,6 +564,8 @@ class EngramMemoryPlugin(MaiBotPlugin):
                 mem_type=self._text(self.config.write.mem_type, "episodic"),
                 profile_sample=sample,
                 profile_group=group,
+                cognition=(self._write_enabled() and self._plugin_enabled() and self.config.cognition.write_private
+                           and all(item.cognition for item in window)),
                 author_accounts={item.message_id: item.user_id for item in window if item.group_author} if group else None,
             )
         except EngramError as exc:

@@ -1,5 +1,10 @@
 # 更新记录
 
+## 0.4.0
+
+- 新增 `cognition.write_private` 和 `cognition.inject_private`。两个开关默认关闭，仅核实为单人私聊时生效。启用前请升级 Engram 到 v29 或更高版本。
+- 认知参考独立于画像和普通召回。仅自动召回可使用，内容按字段校验，连同提示最多 1600 个字符。
+
 ## 0.3.0
 
 - 新增 `profiles.profile_max_chars`，默认 1200 个 Unicode 码点，可设为 512–4600。允许注入时由 Engram v28 按栏分配字符，插件不再按固定长度截断画像。

@@ -14,6 +14,7 @@ use unicode_normalization::UnicodeNormalization;
 
 pub(crate) mod actors;
 mod author_import;
+pub(crate) mod cognition;
 mod dashboard;
 pub(crate) mod encounters;
 pub(crate) mod feedback;
@@ -42,6 +43,7 @@ use crate::rerank::RerankProvider;
 
 #[derive(Default)]
 pub(crate) struct ProfileArchive<'a> {
+    pub cognition: bool,
     pub adapter: Option<&'a str>,
     pub multi_author: bool,
     pub authors: Option<(&'a str, &'a HashMap<String, actors::Actor>)>,
@@ -712,9 +714,16 @@ impl Store {
     }
 
     pub fn write_with_validity(&self, input: MemoryInput<'_>) -> Result<Memory> {
+        self.write_local(input, false)
+    }
+
+    pub(crate) fn write_local(&self, input: MemoryInput<'_>, cognition: bool) -> Result<Memory> {
         let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         let memory = Self::write_in(&tx, &self.namespace, input, None)?;
         self.index_entities(&self.namespace, &memory, false)?;
+        if cognition {
+            self.capture_trace(&cognition::mcp_owner(self.namespace()), &memory, None)?;
+        }
         tx.commit()?;
         Ok(self.vectorize(memory))
     }
@@ -948,6 +957,13 @@ impl Store {
                     actor_node
                 ])?;
                 let seq = transaction.last_insert_rowid();
+                if profiles.cognition
+                    && !profiles.multi_author
+                    && message.role == "user"
+                    && let (Some(owner), Some(_)) = (origin, actor_node)
+                {
+                    self.capture_trace(owner, &memory, Some((seq, message)))?;
+                }
                 if profiles.multi_author
                     && message.role == "user"
                     && let Some((scene, authors)) = profiles.authors
@@ -2417,6 +2433,12 @@ fn query_terms(query: &str, strict: bool) -> Vec<String> {
         .filter(|term| seen.insert(term.clone()))
         .take(if strict { usize::MAX } else { 64 })
         .collect()
+}
+
+pub(crate) fn contains_identifier(text: &str) -> bool {
+    query_terms(text, false)
+        .iter()
+        .any(|term| is_identifier_term(term))
 }
 
 fn is_identifier_term(term: &str) -> bool {

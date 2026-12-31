@@ -62,6 +62,7 @@ impl Store {
         )
     }
 
+    #[cfg(test)]
     pub fn write_keyed_with_validity(
         &self,
         key: &str,
@@ -79,6 +80,17 @@ impl Store {
         key: &str,
         expected_revision: Option<i64>,
         input: MemoryInput<'_>,
+    ) -> MutationResult {
+        self.write_keyed_record(namespace, key, expected_revision, input, false)
+    }
+
+    pub(crate) fn write_keyed_record(
+        &self,
+        namespace: &str,
+        key: &str,
+        expected_revision: Option<i64>,
+        input: MemoryInput<'_>,
+        cognition: bool,
     ) -> MutationResult {
         let MemoryInput {
             content,
@@ -130,6 +142,9 @@ impl Store {
             ),params![namespace,key,kind,content,normalized,terms,importance,context,context_terms,start,validity.valid_until.as_ref().map(Date::as_str),validity.supersedes_id,mem_type.as_str()],Memory::from_row)?
         };
         self.index_entities(namespace, &memory, false)?;
+        if cognition {
+            self.capture_trace(&super::cognition::mcp_owner(namespace), &memory, None)?;
+        }
         transaction.commit()?;
         Ok(Ok(self.vectorize(memory)))
     }

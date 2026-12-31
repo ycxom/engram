@@ -613,6 +613,29 @@ pub enum EntityMode {
     Semantic,
 }
 
+/// Local, evidence-backed projections. Each writer and reader must also opt in.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CognitionSettings {
+    pub enabled: bool,
+    pub working_hours: u32,
+    pub focus_days: u32,
+    pub idle_minutes: u32,
+    pub automatic: bool,
+}
+
+impl Default for CognitionSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            working_hours: 12,
+            focus_days: 14,
+            idle_minutes: 30,
+            automatic: true,
+        }
+    }
+}
+
 /// All tunable settings, nested under the `settings` key of the configuration file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
@@ -621,6 +644,7 @@ pub struct Settings {
     pub limits: Limits,
     #[serde(alias = "astrbot")]
     pub conversation: ConversationSettings,
+    pub cognition: CognitionSettings,
     pub features: FeatureSettings,
     pub entity_mode: EntityMode,
     pub profiles: ProfileSettings,
@@ -641,6 +665,13 @@ impl Settings {
         self.search.validate()?;
         self.limits.validate()?;
         self.conversation.validate()?;
+        let c = &self.cognition;
+        if !(1..=365).contains(&c.focus_days)
+            || !(1..=c.focus_days * 24).contains(&c.working_hours)
+            || !(1..=1440).contains(&c.idle_minutes)
+        {
+            return Err("cognition requires focus_days 1–365, working_hours 1–24 × focus_days and idle_minutes 1–1440".into());
+        }
         self.body.validate()?;
         self.lifecycle.validate()?;
         self.vector.validate()?;

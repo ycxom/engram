@@ -72,6 +72,12 @@ class EngramScope:
             return {}
         return {"provider": provider, "account": account}
 
+    def allows_cognition(self) -> bool:
+        return (self.private is True and bool(self.private_actor())
+                and valid_profile_id(self.conversation, 512) and not self.conversation.startswith("group:")
+                and valid_profile_id(self.sender, 512) and self.persona == self.sender
+                and not self.sender_account.startswith("g:") and not self.bot.startswith("g:"))
+
     def group_provider(self, group: str) -> str:
         """只接受与 MaiBot 现有群作用域和接收账号一致的真实群号。"""
 
@@ -134,6 +140,7 @@ class MemoryHit:
 class SearchResult:
     hits: List[MemoryHit]
     profile_prompt: str = ""
+    cognition: Optional[Dict[str, Any]] = None
 
 
 @dataclass(frozen=True)
@@ -203,6 +210,7 @@ class EngramClient:
         include_profile: bool = False,
         profile_max_chars: int = DEFAULT_PROFILE_MAX_CHARS,
         profile_group: str = "",
+        cognition_query: str = "",
     ) -> SearchResult:
         """把画像与本次检索结果一起返回，避免并发会话复用上次响应。"""
 
@@ -210,17 +218,20 @@ class EngramClient:
         if not clean_query:
             return SearchResult([])
         self._search_calls += 1
-        actor = scope.private_actor() if include_profile and not channel and not profile_group else {}
+        personal = (isinstance(cognition_query, str) and bool(cognition_query.strip()) and "\x00" not in cognition_query
+                    and not channel and not profile_group and scope.allows_cognition())
+        actor = scope.private_actor() if (include_profile or personal) and not channel and not profile_group else {}
         group_actor = scope.group_actor(profile_group) if include_profile and profile_group else {}
         payload = {
             "scope": scope.to_payload(),
             "channel": bool(channel),
             **({"actor": actor} if actor else {}),
+            **({"cognition": True, "cognition_query": cognition_query.strip()[-QUERY_MAX_CHARS:]} if personal else {}),
             **({"profile_group": profile_group, "profile_actor": group_actor} if group_actor else {}),
             "query": clean_query[-QUERY_MAX_CHARS:],
             "limit": max(1, int(limit)),
         }
-        if actor or group_actor:
+        if include_profile and (actor or group_actor):
             profile_max_chars = max(512, min(4600, profile_max_chars))
             payload.update(include_profile=True, profile_max_chars=profile_max_chars)
         try:
@@ -233,8 +244,10 @@ class EngramClient:
             raise EngramError(f"{SEARCH_PATH} 返回的 JSON 不是对象")
         raw = data.get("profile_prompt")
         # 超出请求上限时跳过画像，避免截断服务端按栏生成的 JSON。
-        profile = raw.strip() if (actor or group_actor) and isinstance(raw, str) and len(raw) <= profile_max_chars else ""
-        return SearchResult(_hits_from_search(data), profile.encode("utf-8", "replace").decode("utf-8"))
+        profile = raw.strip() if payload.get("include_profile") and isinstance(raw, str) and len(raw) <= profile_max_chars else ""
+        context = data.get("cognition") if personal else None
+        return SearchResult(_hits_from_search(data), profile.encode("utf-8", "replace").decode("utf-8"),
+                            context if isinstance(context, dict) else None)
 
     async def remember(
         self,
@@ -248,6 +261,7 @@ class EngramClient:
         profile_sample: bool = False,
         profile_group: str = "",
         author_accounts: Optional[Mapping[str, str]] = None,
+        cognition: bool = False,
     ) -> RememberResult:
         """把一段消息窗口连同摘要写入 Engram，``batch_id`` 保证重放幂等。"""
 
@@ -279,6 +293,8 @@ class EngramClient:
         elif (not profile_group and not channel and (actor := scope.private_actor())
               and any(item.get("role") == "user" for item in messages)):
             payload["actor"] = actor
+            if cognition is True and not author_accounts and scope.allows_cognition():
+                payload["cognition"] = True
         if profile_sample is True and (payload.get("actor") or payload.get("profile_authors")):
             payload["profile_sample"] = True
         if mem_type:

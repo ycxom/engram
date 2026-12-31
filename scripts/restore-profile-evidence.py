@@ -16,7 +16,7 @@ import sqlite3
 import unicodedata
 
 
-MIN_SCHEMA, MAX_SCHEMA = 24, 28
+MIN_SCHEMA, MAX_SCHEMA = 24, 29
 SUPPORTED_SCHEMA = f'v{MIN_SCHEMA}–v{MAX_SCHEMA}'
 PREFIX = '\0engram:'
 TARGET = re.compile('[ab]_[0-9a-f]{32}')

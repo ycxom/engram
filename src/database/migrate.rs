@@ -33,6 +33,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/v26.sql"),
     include_str!("migrations/v27.sql"),
     include_str!("migrations/v28.sql"),
+    include_str!("migrations/v29.sql"),
 ];
 pub(crate) const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
 
@@ -90,7 +91,7 @@ fn apply(db: &Connection, from: u32, target: u32) -> Result<()> {
                     insert.execute(params![seq, crate::store::context_index(Some(content))])?;
                 }
             }
-            5 | 22..=28 => ensure!(
+            5 | 22..=29 => ensure!(
                 !db.prepare("PRAGMA foreign_key_check")?.exists([])?,
                 "foreign key violation during memory migration to v{next}"
             ),

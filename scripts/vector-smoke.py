@@ -284,6 +284,26 @@ def check_bot_alias(api):
     print('PASS explicit bot alias isolation and in-flight token rotation during recall and joint search')
 
 
+def check_cognition(api):
+    scope = dict(SCOPE, conversation='private:resume')
+    who = dict(scope=scope, actor=dict(provider='demo', account='one'), cognition=True)
+    api.request('/engram/remember', dict(who, batch_id='goal', summary='compass',
+                messages=[dict(id='start', role='user', content='我打算开发一个导航程序')]))
+    def recall(text, mode='semantic', **extra):
+        return api.request(RECALL, dict(who, query=text, mode=mode, **extra))
+    assert recall('magnet', 'fast')['cognition']['state'] == 'unknown'
+    result = recall('magnet')
+    assert result['cognition']['items'][0]['reason'] == 'retrieval', result
+    assert result['hits'][0]['matched_field'] == 'vector'
+    assert recall('magnet', scope=dict(scope, conversation='private:elsewhere'))['cognition']['state'] == 'unknown'
+    degraded = recall('broken', cognition_query='我终于弄好了')
+    assert degraded['cognition']['items'][0]['reason'] == 'working', degraded
+    assert 'embedding_unavailable' in str(degraded), degraded
+    api.request('/engram/forget_batch', dict(scope=scope, batch_id='goal'))
+    assert recall('magnet')['cognition']['state'] == 'unknown'
+    print('PASS semantic event seed without shared terms, isolation, provider outage and withdrawal')
+
+
 def check(binary):
     with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(('127.0.0.1', 0), Model) as model:
         model.calls, model.gate, model.lock = [], None, threading.Lock()
@@ -316,6 +336,7 @@ def check(binary):
             check_queries(api)
             check_history(api)
             check_bot_alias(api)
+            check_cognition(api)
             check_writes(api, config.parent / 'test.db')
         finally:
             process.terminate()

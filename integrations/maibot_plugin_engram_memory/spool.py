@@ -37,6 +37,8 @@ class SpoolMessage:
     group_author: bool = False
     private_author: bool = False
     profile_sample: bool = False  # 接收原文时的旧版学习标记，旧缓存不补标。
+    cognition: bool = False  # 每条消息接收时记录，不能为旧窗口事后开启。
+    supplemented: bool = False  # 插件生成的图片描述不作为用户原话。
 
     def to_dict(self) -> Dict[str, object]:
         """序列化为落盘结构。"""
@@ -56,6 +58,8 @@ class SpoolMessage:
             "group_author": self.group_author,
             "private_author": self.private_author,
             "profile_sample": self.profile_sample,
+            "cognition": self.cognition,
+            "supplemented": self.supplemented,
         }
 
     @classmethod
@@ -77,6 +81,8 @@ class SpoolMessage:
             group_author=raw.get("group_author") is True and raw.get("role") == "user",
             private_author=raw.get("private_author") is True and raw.get("role") == "user",
             profile_sample=raw.get("profile_sample") is True,
+            cognition=raw.get("cognition") is True,
+            supplemented=raw.get("supplemented", True) is not False,
         )
 
 

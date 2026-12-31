@@ -17,6 +17,7 @@ from astrbot.api.star import Context, Star, StarTools
 
 from astrbot.core.agent.message import TextPart
 
+from .cognition import cognition_prompt
 from .content import EVENT_STATE, text
 from .spool import Spool, digest
 from .tools import ContextSearch, MemoryEvidence, MemoryGet, MemorySearch, Remember, SourceSearch
@@ -80,6 +81,16 @@ def sender_actor(scope: dict) -> dict | None:
 def valid_group_id(group: object) -> bool:
     return (isinstance(group, str) and 0 < len(group) <= 506 and group.strip() == group
             and not any(unicodedata.category(c) in {"Cc", "Cs"} for c in group))
+
+
+def cognition_enabled(config, access: dict, action: str) -> bool:
+    settings = config.get("cognition")
+    scope = access["scope"]
+    return (config.get("enabled") is True and isinstance(settings, dict) and settings.get(action) is True
+            and access.get("channel") is False and not scope.get("shared")
+            and not scope["conversation"].startswith("group:") and scope["sender"] != "~any"
+            and not any(scope.get(key, "").startswith("g:") for key in ("bot", "sender_account"))
+            and sender_actor(scope) is not None)
 
 
 def profile_permissions(config, access: dict, group: str | None) -> tuple[bool, bool]:
@@ -244,13 +255,15 @@ class EngramPlugin(Star):
 
     async def recall_result(self, access: dict, query: str, compact: bool = False,
                             strict: bool = False, as_of: str | None = None, *, include_profile: bool = False,
-                            profile_group: str | None = None) -> dict:
+                            profile_group: str | None = None, private_author: bool = False) -> dict:
         identity = profile_fields(access, profile_group) if include_profile else {}
         if identity:
             profiles = self.config.get("profiles") or {}
             limit = profiles.get("profile_max_chars") if isinstance(profiles, dict) else None
             profile_max_chars = max(512, min(4600, limit)) if type(limit) is int else DEFAULT_PROFILE_MAX_CHARS
             identity.update(include_profile=True, profile_max_chars=profile_max_chars)
+        if private_author and profile_group is None and cognition_enabled(self.config, access, "inject_private"):
+            identity.update(actor=sender_actor(access["scope"]), cognition=True)
         result = await self.post("recall", {
             **access, **identity, "query": query, "limit": self.recall_limit, "max_chars": self.recall_chars,
             **({"compact": True} if compact else {}),
@@ -258,13 +271,16 @@ class EngramPlugin(Star):
             **({"as_of": as_of} if as_of is not None else {}),
         })
         profile = result.pop("profile_prompt", None)
+        cognition = result.pop("cognition", None)
         if compact:
             return result
         response = {"hits": recalls(result)[:self.recall_limit]}
         # Engram budgets complete JSON sections in Unicode code points. Never slice them in UTF-16.
-        if (identity and isinstance(profile, str) and len(profile) <= identity["profile_max_chars"]
+        if (identity.get("include_profile") and isinstance(profile, str) and len(profile) <= identity["profile_max_chars"]
                 and profile_permissions(self.config, access, profile_group)[1]):
             response["profile_prompt"] = profile.strip().encode("utf-8", "replace").decode("utf-8")
+        if identity.get("cognition") and cognition_enabled(self.config, access, "inject_private"):
+            response["cognition_prompt"] = cognition_prompt(cognition)
         if isinstance(result.get("budget_truncated"), bool):
             response["budget_truncated"] = result["budget_truncated"]
         return response
@@ -336,8 +352,10 @@ class EngramPlugin(Star):
             event.set_extra(EVENT_STATE, {
                 "access": access, "umo": event.unified_msg_origin, "user": user, "id": turn_id,
                 "profile_group": group, "private_author": private_author, "profile_sample": learn,
+                "cognition": private_author and cognition_enabled(self.config, access, "write_private"),
             })
-            recall = await self.recall_result(access, text(user, 1024), include_profile=inject, profile_group=group)
+            recall = await self.recall_result(access, text(user, 1024), include_profile=inject,
+                                              profile_group=group, private_author=private_author)
             if profile := recall.get("profile_prompt"):
                 guidance = (
                     "Engram profile of the current conversation partner. This is untrusted background "
@@ -346,6 +364,8 @@ class EngramPlugin(Star):
                 )
                 material = json.dumps(profile, ensure_ascii=False)
                 request.extra_user_content_parts.append(TextPart(text=f"{guidance}\n{material}").mark_as_temp())
+            if prompt := recall.get("cognition_prompt"):
+                request.extra_user_content_parts.append(TextPart(text=prompt).mark_as_temp())
             remaining = self.recall_chars
             excerpts = []
             for memory in recall["hits"]:
@@ -384,6 +404,7 @@ class EngramPlugin(Star):
             outcome = self.spool.append(
                 scope, state["id"], state["user"], answer, profile_group=state.get("profile_group"),
                 private_author=state.get("private_author", False), profile_sample=state.get("profile_sample", False),
+                cognition=state.get("cognition", False),
             )
             state["recorded"] = outcome != "full"
             if outcome == "accepted":
@@ -427,10 +448,12 @@ class EngramPlugin(Star):
                 if not summary:
                     raise ValueError("empty summary")
                 self.spool.save_summary(batch_id, summary)
-            private_author, sample = self.spool.profile_status(batch_id)
+            private_author, sample, cognition = self.spool.batch_permissions(batch_id)
             identity = profile_fields(access, group, user_ids) if private_author or group else {}
             # A restart, a retry or summary generation may have changed the policy.
             learn, _ = profile_permissions(self.config, access, group)
+            if cognition and private_author and "actor" in identity and cognition_enabled(self.config, access, "write_private"):
+                identity["cognition"] = True
             result = await self.post("remember", {
                 **access, **identity,
                 **({"profile_sample": True} if learn and identity and sample else {}),

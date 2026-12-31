@@ -75,21 +75,27 @@ class BotHistoryTests(unittest.TestCase):
     def set_doc(self, **updates):
         query(self.backup, "UPDATE documents SET metadata=?", (json.dumps(dict(DOC, **updates)),))
 
-    def test_preview_old_snapshot_write_v28_and_reject_future_schema(self):
+    def test_preview_old_snapshot_write_v28_and_v29_and_reject_future_schema(self):
         self.sql("PRAGMA user_version=26")
         self.assertEqual(history.preview(self.args)["records"], 4)
         with self.assertRaisesRegex(ValueError, "v27"):
             history.change(self.args)
         self.sql("PRAGMA user_version=28")
         self.assertEqual(history.change(self.args)["changed"], 4)
+        with patch.object(self.args, "command", "revert"):
+            self.assertEqual(history.change(self.args)["changed"], 4)
         self.sql("PRAGMA user_version=29")
+        with patch.object(self.args, "plan", None):
+            self.assertEqual(history.preview(self.args)["records"], 4)
+        self.assertEqual(history.change(self.args)["changed"], 4)
+        self.sql("PRAGMA user_version=30")
         for command in ("apply", "revert"):
             self.args.command = command
-            with self.assertRaisesRegex(ValueError, "v28"):
+            with self.assertRaisesRegex(ValueError, "v29"):
                 history.change(self.args)
-        with patch.object(self.args, "plan", None), self.assertRaisesRegex(ValueError, "v28"):
+        with patch.object(self.args, "plan", None), self.assertRaisesRegex(ValueError, "v29"):
             history.preview(self.args)
-        self.sql("PRAGMA user_version=28")
+        self.sql("PRAGMA user_version=29")
         self.args.command = "revert"
         self.assertEqual(history.change(self.args)["changed"], 4)
 

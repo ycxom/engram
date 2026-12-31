@@ -15,7 +15,7 @@ from import_graph import (SOURCES, InvalidGraph, active_until, clean, connection
 
 
 FORMAT = "engram-bot-groups-1"
-MIN_SCHEMA, MAX_SCHEMA = 27, 28
+MIN_SCHEMA, MAX_SCHEMA = 27, 29
 COLLECTION = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}")
 ACCOUNT = re.compile(r"[1-9][0-9]*")
 GROUP = re.compile(r"([^:\x00]+):GroupMessage:([1-9][0-9]*)")

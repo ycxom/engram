@@ -508,7 +508,9 @@ async fn main() -> Result<()> {
     match config.transport {
         Transport::Stdio => {
             let entities = tokio::spawn(store::graph::semantic::run(service.clone()));
+            let sleep = tokio::spawn(store::cognition::run(service.clone()));
             service.serve(io::stdio()).await?.waiting().await?;
+            sleep.abort();
             entities.abort();
             Ok(())
         }
@@ -611,6 +613,7 @@ async fn serve_http(
         .await
         .with_context(|| format!("listen on {bind}"))?;
     let entities = tokio::spawn(store::graph::semantic::run(service.clone()));
+    let sleep = tokio::spawn(store::cognition::run(service.clone()));
     let worker = run_learning.then(|| tokio::spawn(learning.run(service)));
     diagnostics::record(
         "INFO",
@@ -639,6 +642,7 @@ async fn serve_http(
         }
     }
     entities.abort();
+    sleep.abort();
     if let Some(worker) = worker {
         worker.abort();
     }

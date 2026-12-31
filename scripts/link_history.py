@@ -11,7 +11,7 @@ import re
 import sqlite3
 
 
-MIN_SCHEMA, MAX_SCHEMA = 9, 28
+MIN_SCHEMA, MAX_SCHEMA = 9, 29
 SESSION = re.compile(r"([^:\x00]+):(GroupMessage|FriendMessage):([0-9]+)\Z")
 RECORD = re.compile(r"livingmemory/([^/]+)/(summary|atom)/([0-9]+)(?:/([0-9]+))?\Z")
 

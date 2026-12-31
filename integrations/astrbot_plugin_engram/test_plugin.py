@@ -173,6 +173,7 @@ class SpoolTest(unittest.TestCase):
         self.assertEqual((batch['id'], batch['summary'], batch['attempts']), ('legacy', 'saved', 2))
         self.assertEqual(spool.messages('legacy')[0]['content'], 'question')
         self.assertEqual(spool.batch_contents('legacy')[1:], (None, []))
+        self.assertEqual(spool.batch_permissions('legacy'), (False, False, False))
         for i in range(239):
             self.assertEqual(spool.append('scope', str(i), 'q', 'a'), 'accepted')
         self.assertEqual(spool.append('scope', 'old', 'q', 'a'), 'duplicate')
@@ -307,11 +308,64 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
             while len(requests) < 4:
                 await asyncio.sleep(0.01)
         for kind, payload in requests:
-            self.assertFalse({'include_profile', 'profile_max_chars', 'profile_sample'} & payload.keys())
+            self.assertFalse({'include_profile', 'profile_max_chars', 'profile_sample', 'cognition'} & payload.keys())
             if kind == 'recall':
                 self.assertFalse({'actor', 'profile_group', 'profile_actor'} & payload.keys())
             else:
                 self.assertEqual(payload['messages'][0]['content'], 'hello')
+
+    async def test_cognition_is_automatic_private_and_independent_of_profiles(self):
+        requests = []
+        writes = asyncio.Queue()
+        item = {'id': 2, 'revision': 1, 'title': '行程', 'summary': '打算去海边',
+                'kind': 'goal', 'status': 'planned', 'confidence': 0.7}
+
+        async def handle(request):
+            payload = await request.json()
+            if request.match_info['kind'] == 'remember':
+                writes.put_nowait(payload)
+                return web.json_response({'id': 1})
+            requests.append(payload)
+            response = {'profile_prompt': '不应注入', 'hits': []}
+            if payload['query'] != '旧服务':
+                response['cognition'] = {'state': 'ambiguous', 'items': [item, dict(item, id=3, title='假期')]}
+            if payload['query'] in ('旧服务', '异常'):
+                response['hits'] = [{'memory': {'id': 5, 'content': '普通记忆'}}]
+            if payload['query'] == '异常':
+                response['cognition']['items'] = [dict(item, revision=False)]
+            return web.json_response(response)
+
+        plugin = await self.start_plugin(await self.start_service(handle), 'fixture', shared=True,
+                                         cognition={'write_private': True, 'inject_private': True})
+        event = Event('我是谁', platform_name='aiocqhttp')
+        part, = await turn(plugin, event)
+        self.assertTrue(part.temp)
+        header, body = part.text.split('\n')
+        self.assertIn('询问', header)
+        self.assertEqual(json.loads(body)['items'][0], item)
+        write = await asyncio.wait_for(writes.get(), timeout=3)
+        self.assertNotIn('打算去海边', json.dumps(write, ensure_ascii=False))
+        for payload in (requests[-1], write):
+            self.assertIs(payload['cognition'], True)
+            self.assertEqual(payload['actor'], {'provider': 'qq', 'account': 'sender'})
+            self.assertFalse({'profile_sample', 'include_profile', 'profile_max_chars'} & payload.keys())
+        for tool in ('engram_search_context', 'engram_search_memory'):
+            wrapper = SimpleNamespace(context=SimpleNamespace(event=event))
+            manual = await plugin.context.tools[tool].call(wrapper, '行程', compact=True)
+            self.assertNotIn('cognition', json.loads(manual))
+            self.assertNotIn('cognition', requests[-1])
+            self.assertNotIn('actor', requests[-1])
+        for question in ('旧服务', '异常'):
+            memory, = await turn(plugin, Event(question))
+            self.assertIn('普通记忆', memory.text)
+            await asyncio.wait_for(writes.get(), timeout=3)
+        bot = Event('来自机器人')
+        bot.message_obj.sender = SimpleNamespace(is_bot=True)
+        for event in (bot, Event('群聊', private=False), Event('无账号', platform_name=''),
+                      Event('合并', platform_name='g'), Event('无发言人', sender='~any')):
+            self.assertEqual(await turn(plugin, event), [])
+            self.assertNotIn('cognition', requests[-1])
+            self.assertNotIn('cognition', await asyncio.wait_for(writes.get(), timeout=3))
 
     async def test_private_profile_is_temporary_bounded_and_separate_from_hits(self):
         requests = []
@@ -559,14 +613,17 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
             for enabled in (True, False):
                 options = dict(shared=True, window_turns=2, adapter_namespace=f'{private}-{enabled}')
                 plugin = await self.start_plugin(url, 'fixture', **options,
+                                                 cognition={'write_private': enabled},
                                                  profiles={'learn_private': enabled, 'learn_group': enabled})
                 await turn(plugin, Event('old', private=private))
                 await plugin.terminate()
                 plugin = await self.start_plugin(url, 'fixture', **options,
+                                                 cognition={'write_private': not enabled},
                                                  profiles={'learn_private': not enabled, 'learn_group': not enabled})
                 await turn(plugin, Event('new', private=private))
                 batch = await asyncio.wait_for(writes.get(), timeout=3)
                 self.assertNotIn('profile_sample', batch)
+                self.assertNotIn('cognition', batch)
                 self.assertEqual([m['content'] for m in batch['messages'] if m['role'] == 'user'], ['old', 'new'])
                 await plugin.terminate()
 
@@ -580,12 +637,14 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
                     return web.Response(status=502)
             return web.json_response({'id': 1, 'hits': []})
 
-        plugin = await self.start_plugin(await self.start_service(handle), 'fixture', profiles={'learn_private': True})
+        plugin = await self.start_plugin(await self.start_service(handle), 'fixture', profiles={'learn_private': True},
+                                         cognition={'write_private': True})
         await turn(plugin, Event('revoke before retry'))
         async with asyncio.timeout(3):
             while not plugin.spool.db.execute('SELECT 1 FROM batches WHERE attempts = 1').fetchone():
                 await asyncio.sleep(0.01)
             plugin.config['profiles']['learn_private'] = False
+            plugin.config['cognition']['write_private'] = False
             with plugin.spool.db:
                 plugin.spool.db.execute('UPDATE batches SET retry_at = 0')
             plugin.wake.set()
@@ -593,6 +652,7 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.01)
         first, retry = writes
         self.assertIs(first.pop('profile_sample'), True)
+        self.assertIs(first.pop('cognition'), True)
         self.assertEqual(first, retry)
 
     async def test_group_retry_preserves_verified_author_without_backfilling_old_turns(self):
@@ -895,7 +955,7 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
         binary = Path(os.environ.get("ENGRAM_TEST_BINARY", target / "debug" / ("engram.exe" if os.name == "nt" else "engram")))
         if not binary.is_file():
             self.skipTest("Run cargo build --locked to enable the Engram integration test")
-        directory = Path(self.enterContext(tempfile.TemporaryDirectory(dir=target)))
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.directory.name)))
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             port = listener.getsockname()[1]
@@ -1066,3 +1126,23 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
             ('fixture', 'sender', 'group:7001', 'user', 'group note other 7001', 0),
             ('fixture', 'sender', 'group:7001', 'user', 'group note bot 7001', 1),
         ])
+
+        # Ordinary summaries on this fixture never mention the plan. It can only
+        # be recovered from the user's attributed turn in this private conversation.
+        plugin.config['cognition'] = {'write_private': True, 'inject_private': True}
+        await turn(plugin, Event('我打算周日去海边画展'), cid='personal-plan')
+        async with asyncio.timeout(5):
+            while plugin.spool.db.execute('SELECT 1 FROM turns WHERE user_text IS NOT NULL').fetchone():
+                await asyncio.sleep(0.01)
+        for cid in ('personal-plan', 'another-private-chat'):
+            req = SimpleNamespace(conversation=SimpleNamespace(cid=cid), extra_user_content_parts=[])
+            await plugin.recall_before_model(Event('海边画展'), req)
+            prompts = [part for part in req.extra_user_content_parts if part.text.startswith('[Engram 私聊记忆]')]
+            if cid == 'personal-plan':
+                part, = prompts
+                self.assertTrue(part.temp)
+                entry, = json.loads(part.text.split('\n', 1)[1])['items']
+                self.assertIn('海边画展', entry['summary'])
+                self.assertEqual(entry['status'], 'planned')
+            else:
+                self.assertFalse(prompts)

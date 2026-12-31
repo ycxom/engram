@@ -178,6 +178,7 @@ async def run(binary: Path, *, keep: bool) -> None:
         config["connection"].update({"base_url": url, "token": TOKEN, "timeout_seconds": 5.0})
         config["write"].update({"window_messages": 2, "window_seconds": 60.0, "max_chars": 2000})
         config["recall"].update({"limit": 4, "query_messages": 3})
+        config["cognition"].update({"write_private": True, "inject_private": True})
         config["profiles"].update({"learn_private": True, "inject_private": True, "scene_rules": [
             {"adapter": "maibot", "conversation": "group:g-2", "learn": True, "inject": True},
         ]})
@@ -229,10 +230,16 @@ async def run(binary: Path, *, keep: bool) -> None:
         assert context.sent and "门禁" in context.sent[-1], context.sent[-1]
         checks.append("命令 engram_search")
 
-        await plugin.collect_incoming(message=message("周日去画展", role_user="20000", session="private"))
+        await plugin.collect_incoming(message=message("我打算周日去海边画展", role_user="20000", session="private"))
         await plugin.collect_outgoing(message=message("好呀", role_user="10000", session="private"))
+        await plugin.collect_incoming(message=message("海边画展", role_user="20000", session="private"))
+        blocks = await plugin._recall_blocks("private")
+        prompt, = [block for block in blocks if block.startswith("[Engram 私聊记忆]")]
+        entry, = json.loads(prompt.split("\n", 1)[1])["items"]
+        assert entry["status"] == "planned" and "海边画展" in entry["summary"]
+        checks.append("单人私聊认知记忆保留计划状态")
         await asyncio.to_thread(edit_profile, url, login)
-        await plugin.collect_incoming(message=message("你好", role_user="20000", session="new-private"))
+        await plugin.collect_incoming(message=message("海边画展", role_user="20000", session="new-private"))
         result = await plugin.inject_recall(session_id="new-private", items=[])
         item, = result["modified_kwargs"]["items"]
         assert "轻松调侃" in item["parts"][0]["text"] and "画展" not in item["parts"][0]["text"]

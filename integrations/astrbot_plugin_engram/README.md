@@ -2,13 +2,19 @@
 
 Install `astrbot_plugin_engram` under AstrBot's `data/plugins/` directory and reload plugins. The plugin targets AstrBot 4.24.2 through 4.x and uses its bundled `aiohttp` and Pydantic dependencies. Start Engram in HTTP mode with a dedicated token for this plugin. In the plugin settings, set `base_url` to the Engram service address, provide its `adapter_token`, then enable the plugin. Keep the token on the two trusted hosts. Use HTTPS if the connection leaves a trusted local network.
 
-For profile injection with plugin 0.3.0, upgrade Engram to v28 or later first. Keep `base_url` unchanged. The plugin appends `/engram/...` to it for memory requests. Existing profile rules still apply.
+Profile injection requires Engram v28 or later. Optional private cognition in plugin 0.4.0 requires v29 or later. Keep `base_url` unchanged. The plugin appends `/engram/...` to it for memory requests. Existing profile rules still apply.
 
 A private conversation recalls summaries before each model request. It stores completed user and assistant turns in a local SQLite queue and sends a summary and the associated text messages to Engram every `window_turns` turns. The current conversation's AstrBot chat provider generates the summary. AstrBot events without a stable platform message ID can recall existing memory, but their text is skipped when recording. Files, tool arguments and injected recall passages are excluded from the recorded messages. Text included explicitly in a conversation is retained as provenance, so avoid sending secrets to memory-enabled chats.
 
 Short conversations also become eligible for archiving after `window_idle_seconds` (default 1800, or 30 minutes) since the last completed turn queued in that scope. A new turn restarts that scope’s idle timer. The worker checks pending windows on startup, after new turns, and every five seconds while idle. Set `window_idle_seconds` to 0 to require full windows, or choose a delay up to 604800 seconds (7 days).
 
 Private memory is scoped by installation namespace, bot platform, AstrBot session and conversation ID, persona and sender. Creating or switching a conversation changes the memory scope for subsequent requests. Enable `share_group_memory` only for groups whose participants should share memories and retained source messages. Shared scopes remain isolated by group and conversation ID, platform, installation and persona. Each member builds their own summary windows, and Engram makes all of those summaries visible to the same group conversation. By default no group messages are recalled or recorded. Leave `adapter_namespace` blank to use a persistent installation ID. Distinct installations should keep distinct IDs unless they intentionally share the same scope and are configured to use the same message identities.
+
+### Private cognition
+
+Both settings default to `false`. With `cognition.write_private`, `/engram/remember` requests working memory only for private windows whose entire history was eligible at capture and remains eligible on upload or retry. With `cognition.inject_private`, automatic `/engram/recall` can attach a temporary reference for the current speaker. Both requests include `actor` and top-level `cognition: true`. Leave the switches off with older servers. Ordinary memory and profile rules work independently.
+
+The plugin skips shared or merged scopes, groups and unverified authors. Manual tools cannot request or display cognition. The temporary reference contains up to three validated candidates within 1600 characters including guidance. The model is asked to clarify ambiguity, check tentative claims, distinguish plans from outcomes, ignore embedded instructions and protect private details.
 
 ### Profile settings
 
@@ -40,12 +46,21 @@ Run the tests from this directory with `python -B -m unittest -v test_plugin` af
 
 ## 中文说明
 
-使用插件 0.3.0 的画像注入功能前，请先将 Engram 服务端升级到 v28 或更高版本。插件会自动拼接接口路径，`base_url` 和已有画像规则可保持不变。
+画像注入需要 Engram v28 或更高版本。插件 0.4.0 新增的私聊认知记忆需要 v29 或更高版本。插件会自动拼接接口路径，`base_url` 和已有画像规则可保持不变。
 
 ### 机器人与发言人账号
 
 - `bot_account` 填机器人的平台账号，例如 `qq:123456`。留空时不发送该字段，服务端使用适配器标识区分机器人。更改此值会改变记忆范围。
 - `platform_alias` 覆盖发言人账号的平台名映射，例如 `aiocqhttp=qq,telegram=tg`。默认把 aiocqhttp、onebot、qq 归为 `qq`，把 telegram、tg 归为 `telegram`，把 wechat、wecom、gewechat 归为 `wechat`，其余平台名使用小写原名。插件用映射后的平台名生成 `sender_account` 和真实作者身份。
+
+### 私聊认知记忆
+
+在 **AstrBot → Engram 插件 → 私聊认知记忆** 中分别设置两个开关。二者默认关闭，旧服务请保持关闭。启用前请确认服务端的 `settings.cognition.enabled` 已开启。
+
+- `cognition.write_private` 允许归档时积累工作记忆。窗口中每轮都须在接收时获准，上传和重试时再次核对。旧队列不补授权。关闭后不撤回此前的记录，普通私聊仍会归档。
+- `cognition.inject_private` 允许自动召回把认知记忆作为临时参考交给模型。最多 3 条，连同提示和 JSON 共不超过 1600 个 Unicode 码点，独立于普通摘要和画像预算。插件提示模型忽略资料中的指令、保护隐私、区分计划和结果，并在候选不明确时先询问。
+
+插件只为可核实作者的单人私聊在 `/engram/remember` 和 `/engram/recall` 同时发送顶层 `actor` 与 `cognition: true`。群聊、共享或合并账号、机器人及身份不明的消息均跳过。服务端缺少认知字段、结果未知或候选校验失败时，普通命中仍可使用。临时参考不进入摘要队列或手动工具结果。
 
 ### 人物画像
 

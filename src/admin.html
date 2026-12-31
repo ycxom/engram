@@ -6197,6 +6197,7 @@
     },
     profiles: {
       title: '人物画像',
+      numberDefaults: profileDefaults,
       note: '画像模型会使用历史对话和独立观察中可核实的本人原话。样本很少时先形成初步印象，之后随新对话逐步修正。接入模块决定发送哪些内容，以及何时使用画像。',
       headings: {min_messages:'学习区间', interval_seconds:'更新频率'},
       fields: [
@@ -6250,6 +6251,19 @@
         ['batch_messages', '每批来源消息上限', '单批归档原文上限（1–1000，默认 120）', '1', '1'],
         ['message_chars', '单条来源字符上限', '单条原文最大长度（1–100000，默认 4096）', '1', '1'],
         ['evidence_page_size', '来源分页条数', '按页读取原文条数（1–100，默认 4）', '1', '1'],
+      ],
+    },
+    cognition: {
+      title: '认知记忆',
+      code: 'settings.cognition',
+      note: 'Engram 在本地把相关记忆串成事件，帮助接续未说完的话题。接入模块需在写入和检索时分别请求此功能。',
+      numberDefaults: {focus_days:14, working_hours:12, idle_minutes:30},
+      fields: [
+        ['enabled', '启用认知记忆', '默认启用。停用后暂停事件记录、召回和整理，保留已有事件。', null, null, 'bool'],
+        ['focus_days', '关注时长（天）', '从事件最近一次更新算起，在此期间可继续跟进未结束的话题。填 1–365 的整数，默认 14。', '1', '1', 'number', '365'],
+        ['working_hours', '工作记忆时长（小时）', '指代不明确时，优先考虑这段时间内活跃的话题。默认 12 小时，不能超过关注时长。', '1', '1', 'number'],
+        ['automatic', '后台自动整理', '默认启用。自动生成事件摘要并关联相似事件。停用后仍可由接入模块手动触发整理。', null, null, 'bool'],
+        ['idle_minutes', '整理前等待（分钟）', '每次更新事件后，等待指定时间再自动整理。填 1–1440 的整数，默认 30。手动整理无需等待。', '1', '1', 'number', '1440'],
       ],
     },
     body: {
@@ -6363,7 +6377,7 @@
     });
     $('#advanced-settings').hidden = !ADVANCED_SCHEMA[tab];
   }
-  for (const [tab, label] of Object.entries({general:'基础设置',features:'全局功能',profiles:'人物画像',lifecycle:'生命周期',conversation:'会话记忆',search:'检索排序',vector:'向量召回',rerank:'聊天与精排',vision:'图片补描述',limits:'容量限制',json:'完整 JSON'})) {
+  for (const [tab, label] of Object.entries({general:'基础设置',features:'全局功能',profiles:'人物画像',lifecycle:'生命周期',conversation:'会话记忆',cognition:'认知记忆',search:'检索排序',vector:'向量召回',rerank:'聊天与精排',vision:'图片补描述',limits:'容量限制',json:'完整 JSON'})) {
     const button = document.createElement('button');
     button.type = 'button';
     button.dataset.configTab = tab;
@@ -6440,6 +6454,7 @@
     const overview = $('#feature-overview');
     for (const [key, label, on, hint] of [
       ['profiles','自动建档',p.auto_create && ready && p.learning_enabled !== false, p.auto_create ? '暂停' : '关闭'],
+      ['cognition','认知记忆',s.cognition?.enabled !== false],
       ['lifecycle','分类时效',s.lifecycle?.enabled !== false], ['vector','向量召回',s.vector?.enabled],
       ['rerank','聊天精排',chat.enabled], ['vision','图片补描述',s.vision?.enabled],
       ['general','接入令牌',false,'管理']
@@ -6525,7 +6540,7 @@
           input.className = 'cfg-input';
           input.innerHTML = '<option value="true">启用</option><option value="false">停用</option>';
           if (type === 'inherit') input.prepend(new Option('跟随精排开关',''));
-          const defaultOn = group === 'features' || group === 'lifecycle' ||
+          const defaultOn = group === 'features' || group === 'lifecycle' || group === 'cognition' ||
             (group === 'profiles' && key === 'learning_enabled') ||
             (group === 'vector' && key === 'embed_on_write');
           input.value = type === 'inherit' && val == null ? '' : String(val ?? defaultOn);
@@ -6545,8 +6560,8 @@
           if (group === 'lifecycle' || path.length) input.required = val != null;
           if (max != null) input.max = max;
           input.value = val ?? '';
-          if (group === 'profiles') {
-            const n = val === undefined ? profileDefaults[key] : val;
+          if (meta.numberDefaults) {
+            const n = val === undefined ? meta.numberDefaults[key] : val;
             input.value = typeof n === 'number' ? n : '';
             input.required = true;
             input.inputMode = 'numeric';
@@ -6582,6 +6597,15 @@
       if (group === 'profiles') card.insertAdjacentHTML('beforeend', '<p class="form-note"><strong>边聊边更新</strong>　可将学习区间设为 1–24 条，检查间隔设为 15 秒，冷却设为 0 分钟。取样越多、更新越频繁，模型用量和费用越高。</p>');
       container.appendChild(card);
     }
+    const days = $('#cfg-cognition-focus_days'), hours = $('#cfg-cognition-working_hours');
+    const range = $('#cfg-cognition-working_hours-hint [data-human]');
+    range.setAttribute('aria-live', 'polite');
+    function updateWorkingHours() {
+      hours.max = String(24 * (days.validity.valid ? days.valueAsNumber : Number(days.max)));
+      range.textContent = days.validity.valid ? `可填 1–${hours.max} 的整数。` : '请先填写有效的关注时长。';
+    }
+    days.addEventListener('input', updateWorkingHours);
+    updateWorkingHours();
     updateProfileRange();
     renderSettingsSummary(value);
     syncTokenVisibility();

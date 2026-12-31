@@ -82,6 +82,8 @@ type Client = Option<Extension<crate::AdapterIdentity>>;
 #[serde(default, deny_unknown_fields)]
 struct History {
     sources: Vec<String>,
+    collections: Vec<String>,
+    sessions: Vec<crate::store::SessionSource>,
     all: bool,
     linked_only: bool,
     semantic: bool,
@@ -89,7 +91,10 @@ struct History {
 
 impl History {
     fn selected(&self) -> bool {
-        self.all || !self.sources.is_empty()
+        self.all
+            || !self.sources.is_empty()
+            || !self.collections.is_empty()
+            || !self.sessions.is_empty()
     }
 
     fn validate(&self) -> Result<(), ApiError> {
@@ -101,6 +106,28 @@ impl History {
                     .iter()
                     .all(|s| crate::store::valid_history_source(s)),
             "history requires either all or up to 256 literal sources",
+        )?;
+        require(
+            self.collections.len() <= 32
+                && self.collections.iter().all(|name| {
+                    (1..=128).contains(&name.len())
+                        && !name.starts_with('.')
+                        && name
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+                }),
+            "history accepts up to 32 collection names matching [A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}",
+        )?;
+        let literal =
+            |v: &str| valid_text(v, 512) && v.trim() == v && !v.chars().any(char::is_control);
+        require(
+            self.sessions.len() <= 32
+                && self.sessions.iter().all(|s| {
+                    literal(&s.adapter)
+                        && literal(&s.conversation_prefix)
+                        && s.sender.as_deref().is_none_or(literal)
+                }),
+            "history accepts up to 32 literal session selectors",
         )
     }
 
@@ -112,6 +139,8 @@ impl History {
         SearchScope {
             namespace,
             history_sources: &self.sources,
+            collections: &self.collections,
+            sessions: &self.sessions,
             all_history_sources: self.all,
             linked_scope,
         }
@@ -678,6 +707,8 @@ const MEMORY_KINDS: [&str; 3] = ["fact", "summary", "message"];
 struct RecentArgs {
     scope: Scope,
     #[serde(default)]
+    history: History,
+    #[serde(default)]
     channel: bool,
     limit: Option<usize>,
     kind: Option<String>,
@@ -1172,6 +1203,7 @@ async fn recent(
     Json(args): Json<RecentArgs>,
 ) -> Result<Json<Vec<crate::store::Memory>>, ApiError> {
     args.scope.validate()?;
+    args.history.validate()?;
     let settings = service.settings();
     let limit = args.limit.unwrap_or(settings.limits.list_limit as usize);
     require(
@@ -1188,7 +1220,13 @@ async fn recent(
         service
             .run_read(move |store| {
                 let namespace = args.scope.checked_namespace(store, args.channel, &access)?;
-                store.list_recent_in(&namespace, limit, args.kind.as_deref(), args.mem_type)
+                let linked = args.scope.linked_scope(store, &args.history);
+                store.list_recent_in(
+                    args.history.read_scope(&namespace, linked.as_deref()),
+                    limit,
+                    args.kind.as_deref(),
+                    args.mem_type,
+                )
             })
             .await
             .inspect(|memories| service.activity.record(memories.iter().map(|m| m.id)))?,
@@ -1473,6 +1511,121 @@ mod tests {
             first.namespace("probe", false),
             "\0engram:[\"probe\",\"g:bot\",null,\"PPP\",null]"
         );
+    }
+
+    #[tokio::test]
+    async fn continuity_reads_only_selected_archived_summaries_and_keeps_evidence_local() {
+        let service = service();
+        let current =
+            json!({"adapter":"dest","conversation":"group:new","persona":"new","sender":"me"});
+        let mut ids = Vec::new();
+        for (i, (adapter, room, sender)) in [
+            ("bot", "group:old", "me"),
+            ("bot", "group:old", "other"),
+            ("bot", "private:me", "me"),
+            ("bot2", "group:old", "me"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let old =
+                json!({"adapter":adapter,"conversation":room,"persona":"old","sender":sender});
+            let (status, saved) = call(
+                &service,
+                "/remember",
+                json!({"scope":old,"summary":format!("beacon voyage {i}"),
+                "messages":[{"id":"1","role":"user","content":"hidden original"}],"batch_id":"b"}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            ids.push(saved["id"].clone());
+            assert_eq!(
+                call(
+                    &service,
+                    "/memorize",
+                    json!({"scope":old,"content":"beacon personal"})
+                )
+                .await
+                .0,
+                StatusCode::OK
+            );
+        }
+        let mut history = json!({"all":true,"linked_only":true,"sessions":[{"adapter":"bot","conversation_prefix":"group:","sender":"me"}]});
+        for expected in [1, 2] {
+            let args = json!({"scope":current,"history":history,"query":"beacon","kinds":["fact","summary"],"mode":"fast"});
+            let (status, response) = call(&service, "/recall", args.clone()).await;
+            assert_eq!(status, StatusCode::OK, "{response}");
+            let hits = response["hits"].as_array().unwrap();
+            assert_eq!(hits.len(), expected);
+            assert!(
+                hits.iter()
+                    .all(|h| ids[..expected].contains(&h["memory"]["id"]))
+            );
+            let (_, recent) = call(
+                &service,
+                "/recent",
+                json!({"scope":current,"history":history}),
+            )
+            .await;
+            assert_eq!(recent.as_array().unwrap().len(), expected);
+            let (_, graph) = call(
+                &service,
+                "/graph/search",
+                json!({"scope":current,"history":history,"query":"beacon","limit":8}),
+            )
+            .await;
+            let hits = graph["hits"].as_array().unwrap();
+            assert_eq!(hits.len(), expected);
+            assert!(
+                hits.iter()
+                    .all(|h| ids[..expected].contains(&h["memory_id"]))
+            );
+            for (i, id) in ids.iter().enumerate() {
+                let request = json!({"scope":current,"history":history,"id":id});
+                assert_eq!(
+                    call(&service, "/get", request.clone()).await.0,
+                    if i < expected {
+                        StatusCode::OK
+                    } else {
+                        StatusCode::NOT_FOUND
+                    }
+                );
+                assert_eq!(
+                    call(&service, "/evidence", request).await.0,
+                    StatusCode::NOT_FOUND
+                );
+            }
+            history["sessions"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("sender");
+        }
+        assert_eq!(
+            call(
+                &service,
+                "/recall",
+                json!({"scope":current,"query":"beacon"})
+            )
+            .await
+            .1["hits"],
+            json!([])
+        );
+        for invalid in [
+            json!({"collections":["*"]}),
+            json!({"sessions":[{"adapter":"bot","conversation_prefix":""}]}),
+            json!({"sessions":[{"adapter":"bot","conversation_prefix":"group:","sender":null}]}),
+        ] {
+            assert!(
+                call(
+                    &service,
+                    "/recall",
+                    json!({"scope":current,"history":invalid,"query":"beacon"})
+                )
+                .await
+                .0
+                .is_client_error()
+            );
+        }
     }
 
     #[tokio::test]

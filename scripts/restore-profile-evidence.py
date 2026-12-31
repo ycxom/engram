@@ -326,8 +326,8 @@ def restore(args):
     skipped, pending, unchanged = Counter(), [], 0
     with closing(connection(args.db, 'rw' if args.apply else 'ro')) as db, db:
         db.execute('BEGIN IMMEDIATE' if args.apply else 'BEGIN')
-        if not 24 <= db.execute('PRAGMA user_version').fetchone()[0] <= 26:
-            raise ValueError('expected v24–v26')
+        if not 24 <= db.execute('PRAGMA user_version').fetchone()[0] <= 27:
+            raise ValueError('expected v24–v27')
         db.execute('SELECT base,target_id,seq,memory_id,revision,digest FROM profile_restored_evidence LIMIT 0')
         for key in sorted(selected):
             try:

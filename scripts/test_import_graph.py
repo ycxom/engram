@@ -245,16 +245,16 @@ class TestImport(unittest.TestCase):
         self.assertIn("v10", self.cli("--apply", reject=True))
         self.assert_empty()
 
-    def test_apply_accepts_v24_through_v26_and_rejects_unknown_future_schemas(self):
-        self.query("PRAGMA user_version=27")
-        self.assertIn("v26", self.cli("--apply", reject=True))
+    def test_apply_accepts_v24_through_v27_and_rejects_unknown_future_schemas(self):
+        self.query("PRAGMA user_version=28")
+        self.assertIn("v27", self.cli("--apply", reject=True))
         self.assert_empty()
         rows = self.query("SELECT id,namespace,logical_key,kind,content,revision FROM memories")
         self.db = self.root / "upgraded.sqlite3"
         with closing(sqlite3.connect(self.db)) as db:
             db.execute("PRAGMA foreign_keys=OFF")
             db.executescript((SRC / 'database' / 'schema.sql').read_text(encoding='utf-8'))
-            for version in range(15, 27):
+            for version in range(15, 28):
                 db.executescript((SRC / 'database' / 'migrations' / f'v{version}.sql').read_text(encoding='utf-8'))
                 if version == 24:
                     db.executemany("INSERT INTO memories(id,namespace,logical_key,kind,content,revision,normalized,terms,importance) "

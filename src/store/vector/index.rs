@@ -34,6 +34,8 @@ pub(super) struct Filter<'a> {
     sources: Option<String>,
     all: bool,
     linked: Option<&'a str>,
+    collections: Option<String>,
+    sessions: Option<String>,
     day: String,
     active: String,
     model: &'a str,
@@ -60,6 +62,8 @@ impl Filter<'_> {
             (":all_sources", &self.all),
             (":sources", &self.sources),
             (":linked", &self.linked),
+            (":collections", &self.collections),
+            (":sessions", &self.sessions),
             (":pattern", &IMPORTED_KEY_PATTERN),
         ]
     }
@@ -299,6 +303,8 @@ impl Store {
             sources: scope.sources_json()?,
             all: scope.all_history_sources,
             linked: scope.linked_scope,
+            collections: scope.collections_json()?,
+            sessions: scope.sessions_json()?,
             active: self.typed_active_on("memories", ":day", query.options.include_expired),
             model: &self.settings.vector.model,
         })

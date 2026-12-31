@@ -357,7 +357,7 @@ pub(super) const ENTITY_MATCHES: &str = "
           LEFT JOIN person_tokens p ON p.node_id=n.id
           CROSS JOIN graph_edges e ON e.source_id=n.id
           JOIN graph_nodes t ON t.id=e.target_id AND t.memory_id=e.memory_id AND t.namespace=n.namespace
-        WHERE n.memory_id IS NULL AND (n.namespace=:local OR ((:all_sources OR :sources IS NOT NULL) AND n.namespace=:base))
+        WHERE n.memory_id IS NULL AND (n.namespace=:local OR ((:all_sources OR :sources IS NOT NULL OR :collections IS NOT NULL) AND n.namespace=:base))
           AND (e.expires_at IS NULL OR e.expires_at > unixepoch())
           AND e.relation IN ('mentioned_in','describes') AND e.weight>0 AND e.confidence>0
         GROUP BY e.memory_id,e.revision,n.namespace,nodes.name
@@ -654,6 +654,7 @@ mod tests {
                     history_sources: &[source.to_owned()],
                     all_history_sources: false,
                     linked_scope: link,
+                    ..Default::default()
                 },
                 &SearchQuery::new("请问Nori的计划", SearchOptions::default()),
                 Some("summary"),
@@ -671,6 +672,7 @@ mod tests {
                     history_sources: &[source.to_owned()],
                     all_history_sources: false,
                     linked_scope: link,
+                    ..Default::default()
                 },
                 memory.id,
                 None,

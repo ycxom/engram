@@ -150,6 +150,56 @@ fn wal_snapshot_can_finish_after_a_newer_cache_is_published() -> Result<()> {
 }
 
 #[test]
+fn collection_cache_rechecks_membership_revision_time_and_deletion() -> Result<()> {
+    let store = open(Path::new(":memory:"), false)?;
+    let id = insert(&store, 1, &[1., 0.])?;
+    store.db.execute(
+        "UPDATE memories SET logical_key='livingmemory/archive/atom/1' WHERE id=?",
+        [id],
+    )?;
+    let recall = |name: &str| -> Result<Vec<i64>> {
+        let collections = [name.to_owned()];
+        let scope = SearchScope {
+            collections: &collections,
+            ..SearchScope::local("empty")
+        };
+        let q = SearchQuery::new("test", SearchOptions::default());
+        q.embedding.set(Some(vec![1., 0.])).unwrap();
+        let VectorRoute::Ranked(hits) = store.vector_route(scope, None, &q)? else {
+            panic!()
+        };
+        Ok(hits.into_iter().map(|c| c.memory.id).collect())
+    };
+    assert!(recall("a")?.is_empty());
+    store.db.execute(
+        "INSERT INTO history_collections VALUES('a',?1,1,NULL)",
+        [id],
+    )?;
+    assert_eq!(recall("a")?, [id]);
+    assert!(recall("A")?.is_empty());
+    store.db.execute(
+        "UPDATE history_collections SET expires_at=unixepoch()-1",
+        [],
+    )?;
+    assert!(recall("a")?.is_empty());
+    store
+        .db
+        .execute("UPDATE history_collections SET expires_at=NULL", [])?;
+    assert_eq!(recall("a")?, [id]);
+    store
+        .db
+        .execute("UPDATE memories SET revision=revision+1 WHERE id=?", [id])?;
+    assert!(recall("a")?.is_empty());
+    store
+        .db
+        .execute("UPDATE history_collections SET memory_revision=2", [])?;
+    assert_eq!(recall("a")?, [id]);
+    store.db.execute("DELETE FROM history_collections", [])?;
+    assert!(recall("a")?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn replay_tracks_history_links_and_rebuilds_after_missing_changes() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = open(&temp.path().join("links.db"), false)?;
@@ -167,6 +217,7 @@ fn replay_tracks_history_links_and_rebuilds_after_missing_changes() -> Result<()
             history_sources: &sources,
             all_history_sources: false,
             linked_scope: Some(linked),
+            ..Default::default()
         };
         let q = SearchQuery::new("query", SearchOptions::default());
         q.embedding.set(Some(vector.to_vec())).unwrap();

@@ -312,22 +312,60 @@ impl<'a> SearchQuery<'a> {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SessionSource {
+    pub adapter: String,
+    pub conversation_prefix: String,
+    // Only omission opts into all senders. A failed identity lookup serialized
+    // as null must never silently widen a request.
+    #[serde(
+        default,
+        deserialize_with = "required_sender",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sender: Option<String>,
+}
+
+fn required_sender<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
+}
+
+#[derive(Clone, Copy, Default)]
 pub(crate) struct SearchScope<'a> {
     pub namespace: &'a str,
     pub history_sources: &'a [String],
     pub all_history_sources: bool,
     pub linked_scope: Option<&'a str>,
+    pub collections: &'a [String],
+    pub sessions: &'a [SessionSource],
 }
 
 impl<'a> SearchScope<'a> {
     pub(crate) fn local(namespace: &'a str) -> Self {
         Self {
             namespace,
-            history_sources: &[],
-            all_history_sources: false,
-            linked_scope: None,
+            ..Self::default()
         }
+    }
+
+    fn extended(self) -> bool {
+        self.all_history_sources
+            || !self.history_sources.is_empty()
+            || !self.collections.is_empty()
+            || !self.sessions.is_empty()
+    }
+
+    fn collections_json(self) -> Result<Option<String>> {
+        Ok((!self.collections.is_empty())
+            .then(|| serde_json::to_string(self.collections))
+            .transpose()?)
+    }
+
+    fn sessions_json(self) -> Result<Option<String>> {
+        Ok((!self.sessions.is_empty())
+            .then(|| serde_json::to_string(self.sessions))
+            .transpose()?)
     }
 
     fn sources_json(&self) -> Result<Option<String>> {
@@ -341,13 +379,32 @@ impl<'a> SearchScope<'a> {
 
 const IMPORTED_KEY_PATTERN: &str = "livingmemory/*/?*";
 
-// Discovery, expansion and direct reads use the same literal source filter.
-const SELECTED_HISTORY: &str = "((:all_sources OR :sources IS NOT NULL) AND namespace = :base
+// Discovery, expansion and direct reads use the same union. A collection is
+// independent of legacy per-speaker links. Live reads require the physical
+// tuple AND its archive row. Strip the 8-byte NUL prefix as a BLOB, never TEXT.
+const SELECTED_HISTORY: &str = "((namespace = :base
     AND logical_key GLOB :pattern AND instr(substr(logical_key, length('livingmemory/') + 1), '/') > 1
+    AND (((:all_sources OR :sources IS NOT NULL)
     AND (:linked IS NULL OR EXISTS (SELECT 1 FROM history_scope_links link
         WHERE link.scope_key = :linked AND link.memory_id = memories.id AND link.memory_revision = memories.revision))
     AND (:all_sources OR EXISTS (SELECT 1 FROM json_each(:sources) source
-        WHERE instr(logical_key, 'livingmemory/' || source.value || '/') = 1)))";
+        WHERE instr(logical_key, 'livingmemory/' || source.value || '/') = 1)))
+    OR (:collections IS NOT NULL AND EXISTS (SELECT 1 FROM history_collections c
+        WHERE c.memory_id=memories.id AND c.memory_revision=memories.revision
+          AND (c.expires_at IS NULL OR c.expires_at>unixepoch('subsec'))
+          AND c.collection IN (SELECT value FROM json_each(:collections))))))
+    OR (:sessions IS NOT NULL AND namespace<>:base AND kind='summary' AND EXISTS (
+        SELECT 1 FROM memory_batches b CROSS JOIN json_each(:sessions) s
+        WHERE b.memory_id=memories.id AND b.namespace=memories.namespace
+          AND (b.profile_adapter IS NULL OR b.profile_adapter=s.value->>'$.adapter')
+          AND substr(CAST(b.namespace AS BLOB),1,8)=CAST(char(0)||'engram:' AS BLOB)
+          AND CASE WHEN json_valid(CAST(substr(CAST(b.namespace AS BLOB),9) AS TEXT)) THEN
+            json_extract(CAST(substr(CAST(b.namespace AS BLOB),9) AS TEXT),'$[0]')=:base
+            AND json_extract(CAST(substr(CAST(b.namespace AS BLOB),9) AS TEXT),'$[1]')=s.value->>'$.adapter'
+            AND instr(json_extract(CAST(substr(CAST(b.namespace AS BLOB),9) AS TEXT),'$[2]'),s.value->>'$.conversation_prefix')=1
+            AND (s.value->>'$.sender' IS NULL OR (b.multi_author=0 AND
+                json_extract(CAST(substr(CAST(b.namespace AS BLOB),9) AS TEXT),'$[4]')=s.value->>'$.sender'))
+          END)))";
 
 pub(crate) fn valid_history_source(name: &str) -> bool {
     !name.is_empty() && !name.contains('/') && !name.chars().any(char::is_control)
@@ -691,6 +748,7 @@ impl Store {
             ":id": id, ":day": as_of.as_ref().map(Date::as_str), ":local": scope.namespace,
             ":all_sources": scope.all_history_sources, ":sources": scope.sources_json()?, ":base": self.namespace(),
             ":pattern": IMPORTED_KEY_PATTERN, ":linked": scope.linked_scope,
+            ":collections":scope.collections_json()?, ":sessions":scope.sessions_json()?,
         }, Memory::from_row).optional()?)
     }
 
@@ -1230,33 +1288,48 @@ impl Store {
     ///
     /// 与 [`Self::list_filtered`] 的区别是这里按 `last_seen_at` 排序，而不是写入顺序：
     /// 「最近提到的事」比「最近新写的事」更贴近回忆的语义。
-    pub fn list_recent_in(
+    pub(crate) fn list_recent_in(
         &self,
-        namespace: &str,
+        scope: SearchScope<'_>,
         limit: usize,
         kind: Option<&str>,
         mem_type: Option<MemType>,
     ) -> Result<Vec<Memory>> {
-        let active = self.typed_active_on("memories", "?5", false);
-        let hide_expired = self.hide_expired_planned("memories", "?5", false);
+        let active = self.typed_active_on("memories", "NULL", false);
+        let hide_expired = self.hide_expired_planned("memories", "NULL", false);
         let mem_type = mem_type.map(|value| value.as_str());
+        let mut selection = "namespace = :local".to_owned();
+        if scope.extended() {
+            selection.push_str(" OR ");
+            selection.push_str(SELECTED_HISTORY);
+        }
         let sql = format!(
             "SELECT {FIELDS} FROM memories
-             WHERE namespace = ?1 AND (?2 IS NULL OR kind = ?2) AND (?3 IS NULL OR mem_type = ?3)
+             WHERE ({selection}) AND (:kind IS NULL OR kind = :kind) AND (:type IS NULL OR mem_type = :type)
              AND ({active}) AND ({hide_expired})
-             ORDER BY last_seen_at DESC, id DESC LIMIT ?4",
+             ORDER BY last_seen_at DESC, id DESC LIMIT :limit",
         );
-        let mut stmt = self
-            .db
-            .prepare(&sql)
-            .map_err(|error| anyhow::anyhow!("recent prepare: {error}"))?;
-        let memories = stmt
-            .query_map(
-                params![namespace, kind, mem_type, limit as i64, None::<&str>],
-                Memory::from_row,
-            )?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(memories)
+        let mut stmt = self.db.prepare_cached(&sql)?;
+        let sources = scope.sources_json()?;
+        let collections = scope.collections_json()?;
+        let sessions = scope.sessions_json()?;
+        let limit = limit as i64;
+        let base = self.namespace();
+        let mut bindings: Vec<(&str, &dyn rusqlite::ToSql)> = vec![
+            (":local", &scope.namespace),
+            (":kind", &kind),
+            (":type", &mem_type),
+            (":limit", &limit),
+        ];
+        if scope.extended() {
+            bindings.extend_from_slice(rusqlite::named_params! {
+                ":base":base, ":all_sources":scope.all_history_sources, ":sources":sources,
+                ":pattern":IMPORTED_KEY_PATTERN, ":linked":scope.linked_scope, ":collections":collections, ":sessions":sessions,
+            });
+        }
+        Ok(stmt
+            .query_map(bindings.as_slice(), Memory::from_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     pub fn delete(&self, id: i64) -> Result<bool> {
@@ -1894,7 +1967,7 @@ impl Store {
         let (expression, required_ids) = query.text_filter()?;
         let active = self.typed_active_on("memories", ":day", options.include_expired);
         let namespace = scope.namespace;
-        let historical = scope.all_history_sources || !scope.history_sources.is_empty();
+        let historical = scope.extended();
         let weights = &self.settings.vector.route_weights;
         let allow_vectors = options.mode != SearchMode::Fast
             && self.settings.vector.enabled
@@ -1950,6 +2023,7 @@ impl Store {
             ":required": required_ids, ":day": date, ":base": base, ":sources": scope.sources_json()?,
             ":pattern": IMPORTED_KEY_PATTERN, ":all_sources": scope.all_history_sources,
             ":linked": scope.linked_scope, ":labels": labels,
+            ":collections":scope.collections_json()?, ":sessions":scope.sessions_json()?,
             ":kinds": query.kinds.map(serde_json::to_string).transpose()?,
             ":mem_type": query.mem_type.map(MemType::as_str),
         })?;
@@ -2581,17 +2655,22 @@ mod tests {
         )?;
         let ids = |memories: Vec<Memory>| memories.into_iter().map(|m| m.id).collect::<Vec<_>>();
         assert_eq!(
-            ids(store.list_recent_in("test", 10, None, None)?),
+            ids(store.list_recent_in(SearchScope::local("test"), 10, None, None)?),
             vec![newer.id, older.id]
         );
         assert_eq!(
-            ids(store.list_recent_in("test", 10, Some("fact"), None)?),
+            ids(store.list_recent_in(SearchScope::local("test"), 10, Some("fact"), None)?),
             vec![older.id]
         );
-        assert_eq!(store.list_recent_in("test", 1, None, None)?.len(), 1);
+        assert_eq!(
+            store
+                .list_recent_in(SearchScope::local("test"), 1, None, None)?
+                .len(),
+            1
+        );
         assert!(
             store
-                .list_recent_in("elsewhere", 10, None, None)?
+                .list_recent_in(SearchScope::local("elsewhere"), 10, None, None)?
                 .is_empty()
         );
         Ok(())
@@ -3507,8 +3586,7 @@ mod tests {
                 SearchScope {
                     namespace: "other",
                     history_sources,
-                    all_history_sources: false,
-                    linked_scope: None,
+                    ..Default::default()
                 },
                 &SearchQuery::new("单车", SearchOptions::default()),
                 Some("summary"),

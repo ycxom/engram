@@ -193,7 +193,7 @@ class RestoreTests(unittest.TestCase):
         self.invoke(policy={'engram_policy': {'token': 'private-key'}}, success=False)
         self.invoke(policy=dict(self.policy, targets=None), success=False)
         self.invoke(policy=dict(self.policy, adapters={}), success=False)
-        for version in (23, 27):
+        for version in (23, 28):
             self.db.execute(f'PRAGMA user_version={version}')
             self.invoke(*self.legacy, '--all-authorized', *self.write, success=False)
             self.assertFalse(self.backup.exists())

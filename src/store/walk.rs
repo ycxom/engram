@@ -35,6 +35,7 @@ pub(crate) struct GraphHit {
 
 struct Visit {
     node: i64,
+    namespace: String,
     memory: Option<i64>,
     seed: i64,
     session: Option<String>,
@@ -83,7 +84,7 @@ impl Store {
             return Ok(walk.result);
         }
         let _snapshot = self.db.unchecked_transaction()?;
-        if !walk.run(false)? && (scope.all_history_sources || !scope.history_sources.is_empty()) {
+        if !walk.run(false)? && scope.extended() {
             walk.run(true)?;
         }
         Ok(walk.result)
@@ -115,15 +116,15 @@ impl Walk<'_> {
 
     // Query only the full-text index. Entity display labels can have provenance
     // outside the selected sources, and embedding / rerank providers must never run here.
-    fn seeds(&self, history: bool) -> Result<Vec<(i64, i64)>> {
+    fn seeds(&self, history: bool) -> Result<Vec<(i64, i64, String)>> {
         let (expression, identifiers) = self.query.text_filter()?;
         let active = self.store.typed_active_on("memories", "NULL", false);
         let mut stmt = self.store.db.prepare_cached(&format!(
-            "SELECT n.node, memories.id FROM memory_fts CROSS JOIN memories ON memories.id=memory_fts.rowid
+            "SELECT n.node, memories.id, memories.namespace FROM memory_fts CROSS JOIN memories ON memories.id=memory_fts.rowid
                CROSS JOIN (SELECT id AS node,namespace AS space,memory_id FROM graph_nodes) n
                  ON n.memory_id=memories.id AND n.space=memories.namespace
              WHERE memory_fts MATCH :query AND {active}
-               AND ((NOT :archive AND namespace=:local) OR (:archive AND {SELECTED_HISTORY}))
+               AND ((NOT :archive AND namespace=:local) OR (:archive AND namespace<>:local AND {SELECTED_HISTORY}))
                AND (:required IS NULL OR NOT EXISTS (SELECT 1 FROM json_each(:required) term
                  WHERE instr(' '||memories.terms||' '||memories.context_terms||' ',' '||term.value||' ')=0))
              ORDER BY rank LIMIT 32"
@@ -133,29 +134,27 @@ impl Walk<'_> {
                 ":query":expression, ":required": identifiers, ":archive":history, ":local":self.scope.namespace,
                 ":base": self.store.namespace(), ":all_sources":self.scope.all_history_sources,
                 ":sources":self.scope.sources_json()?, ":pattern":IMPORTED_KEY_PATTERN, ":linked":self.scope.linked_scope,
+                ":collections":self.scope.collections_json()?, ":sessions":self.scope.sessions_json()?,
             },
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     fn run(&mut self, history: bool) -> Result<bool> {
         let store = self.store;
-        let (namespace, scope) = if history {
-            (store.namespace(), self.scope)
+        let scope = if history {
+            self.scope
         } else {
-            (
-                self.scope.namespace,
-                SearchScope::local(self.scope.namespace),
-            )
+            SearchScope::local(self.scope.namespace)
         };
         let mut queue = VecDeque::new();
         let mut seen = HashSet::new();
-        for (node, id) in self.seeds(history)? {
+        for (node, id, namespace) in self.seeds(history)? {
             let Some(memory) = store.get_in_scope(scope, id, None)? else {
                 continue;
             };
-            let session = if history {
+            let session = if history && namespace == store.namespace() {
                 let Some(key) = history_session(store, &memory)? else {
                     continue;
                 };
@@ -165,6 +164,7 @@ impl Walk<'_> {
             };
             let seed = Visit {
                 node,
+                namespace,
                 memory: Some(id),
                 seed: id,
                 session,
@@ -183,7 +183,12 @@ impl Walk<'_> {
         let mut neighbors = store.db.prepare_cached(NEIGHBORS)?;
         let mut steps = 0;
         while let Some(from) = queue.pop_front() {
-            let mut rows = neighbors.query(params![from.node, namespace, from.memory, history])?;
+            let mut rows = neighbors.query(params![
+                from.node,
+                from.namespace,
+                from.memory,
+                from.session.is_some()
+            ])?;
             while let Some(row) = rows.next()? {
                 steps += 1;
                 if steps > MAX_STEPS {
@@ -201,7 +206,7 @@ impl Walk<'_> {
                     let Some(m) = store.get_in_scope(scope, id, None)? else {
                         return Ok(None);
                     };
-                    if history && history_session(store, &m)? != from.session {
+                    if from.session.is_some() && history_session(store, &m)? != from.session {
                         return Ok(None);
                     }
                     Ok(Some(m))
@@ -222,6 +227,7 @@ impl Walk<'_> {
                 path.push(row.get(2)?);
                 let visit = Visit {
                     node,
+                    namespace: from.namespace.clone(),
                     memory: target,
                     seed: from.seed,
                     session: from.session.clone(),
@@ -479,10 +485,23 @@ mod tests {
             history_sources: &sources,
             all_history_sources: false,
             linked_scope: Some("room"),
+            ..Default::default()
         };
         let search = |scope| store.graph_search(scope, "lighthouse", 3, 12, 512);
         assert_eq!(ids(&search(SearchScope::local(CHAT))?), [local]);
         assert_eq!(ids(&search(scoped)?), [local]);
+        let collections = ["groups".to_string()];
+        let selected = SearchScope {
+            collections: &collections,
+            ..SearchScope::local(CHAT)
+        };
+        store.db.execute("INSERT INTO history_collections SELECT 'groups',id,revision,CASE WHEN id=?1 THEN 1 END FROM memories",[hidden])?;
+        // Other sources, other sessions and paths through expired evidence stay excluded.
+        assert_eq!(ids(&search(selected)?), [local, seed, related]);
+        store
+            .db
+            .execute("DELETE FROM history_collections WHERE memory_id=?", [seed])?;
+        assert_eq!(ids(&search(selected)?), [local]);
         store.db.execute("INSERT INTO history_scope_links SELECT 'batch',id,revision+(id=?1),'room' FROM memories", [hidden])?;
         let result = search(scoped)?;
         assert_eq!(ids(&result), [local, seed, related]);

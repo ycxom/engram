@@ -365,7 +365,8 @@ pub(crate) fn profile_draft(
          对照历史与近期表现，保留长期一致的偏好，以近期明确纠正为准。情境不同或线索矛盾时说明适用条件，无法判断的部分留空。\
          勿将单次情绪、玩笑或同一话题的连发当作长期特征。样本数量不能保证准确。\
          不猜测敏感属性，不写姓名、账号、隐私和原话。\
-         只返回 JSON 对象，personality 为对方的性格、兴趣与沟通偏好，tone 为机器人适合对其采用的语气和分寸，各限100字。完全没有依据时两项均返回空字符串。"
+         只返回 JSON 对象，personality 为对方的性格、兴趣与沟通偏好，tone 为机器人适合对其采用的语气和分寸，各限{}字。完全没有依据时两项均返回空字符串。",
+        profile::MAX_PROFILE_CHARS
     );
     let output = chat(settings, &system, &json!(samples).to_string(), 0.2)?;
     #[derive(serde::Deserialize)]

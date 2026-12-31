@@ -61,10 +61,13 @@ impl Edit {
     }
 }
 
+pub(crate) const MAX_PROFILE_CHARS: usize = 2_000;
+const PROMPT_COMBINED_BUDGET: usize = MAX_PROFILE_CHARS * 2 + 600;
+
 pub(crate) fn valid_text(personality: &str, tone: &str) -> bool {
     !(personality.trim().is_empty() && tone.trim().is_empty())
         && [personality, tone].iter().all(|s| {
-            s.chars().count() <= 300
+            s.chars().count() <= MAX_PROFILE_CHARS
                 && !s
                     .chars()
                     .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
@@ -129,10 +132,10 @@ fn prompt(personality: &str, tone: &str, learned: &LearningView<'_>) -> String {
         let header =
             format!("\n【自动学习补充 · 低优先级】{hint}与手写画像或对方当下意愿冲突时忽略。\n");
         let extra = |p: &str, t: &str| json!({"偏好":p,"语气":t}).to_string();
-        let budget = 900usize.saturating_sub(
+        let budget = PROMPT_COMBINED_BUDGET.saturating_sub(
             text.chars().count() + header.chars().count() + extra("", "").chars().count(),
         );
-        // Preserve both roles and complete JSON even with two 300-character manual fields.
+        // Preserve both roles and complete JSON even with two full-length manual fields.
         let p = clean(learned.personality);
         let t = clean(learned.tone);
         let p = p

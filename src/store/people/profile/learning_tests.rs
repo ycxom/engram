@@ -945,8 +945,8 @@ fn opts_in_per_endpoint_and_persists_only_valid_guidance() -> Result<()> {
     )?;
     assert!(!old.learning);
     let mut e = edit(None);
-    e.personality = "文".repeat(300);
-    e.tone = "语".repeat(300);
+    e.personality = "文".repeat(2_000);
+    e.tone = "语".repeat(2_000);
     write(
         &s,
         NS,
@@ -974,7 +974,7 @@ fn opts_in_per_endpoint_and_persists_only_valid_guidance() -> Result<()> {
     assert_eq!(before["learning_status"], "学习中");
     assert!(s.finish_profile_learning(
         job,
-        Some(Draft::Impression("偏".repeat(300), "调".repeat(300)))
+        Some(Draft::Impression("偏".repeat(2_000), "调".repeat(2_000)))
     )?);
     assert!(s.next_profile_learning()?.is_none());
     drop(s);
@@ -985,8 +985,8 @@ fn opts_in_per_endpoint_and_persists_only_valid_guidance() -> Result<()> {
     assert!(p["learned_at"].as_i64().unwrap() > 0);
     let prompt = s.profile_prompt(&target().target_id)?.unwrap();
     assert_eq!(prompt, p["prompt"].as_str().unwrap());
-    assert!(prompt.chars().count() <= 900 && prompt.contains("低优先级"));
-    assert!(prompt.contains(&"文".repeat(300)) && prompt.contains(&"语".repeat(300)));
+    assert!(prompt.chars().count() <= 4_600 && prompt.contains("低优先级"));
+    assert!(prompt.contains(&"文".repeat(2_000)) && prompt.contains(&"语".repeat(2_000)));
     assert!(prompt.contains("偏偏") && prompt.contains("调调") && !prompt.contains("🌻"));
     assert_eq!(s.actor_profile(&actor(), NS)?, Some(prompt));
     due(&s)?;

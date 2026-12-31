@@ -17,7 +17,7 @@
 
 ## 安装
 
-请先升级到支持 `profile_sample` 和 `include_profile` 的 Engram 服务端，再更新插件。插件会自动拼接接口路径，`connection.base_url` 保持不变。升级后请在插件里重新设置要启用的画像规则。
+使用插件 0.3.0 的画像注入功能前，请先将 Engram 服务端升级到 v28 或更高版本。插件会自动拼接接口路径，`connection.base_url` 和已有画像规则可保持不变。
 
 1. 在 MaiBot 仓库根目录安装宿主依赖。插件使用标准库及 MaiBot SDK 自带的 Pydantic。
 
@@ -61,6 +61,7 @@
 | `profiles.learn_group` | `false` | 群聊写回时附加旧版学习标记 |
 | `profiles.inject_private` | `false` | 私聊自动召回时请求当前对话者的画像，需要开启召回 |
 | `profiles.inject_group` | `false` | 群聊回复目标明确时请求该用户的画像，需要开启召回 |
+| `profiles.profile_max_chars` | `1200` | 画像上限，取 512–4600 之间的整数，按 Unicode 码点计数 |
 | `profiles.scene_rules` | `[]` | 按会话分别覆盖标记和注入开关，指定适配器优先 |
 
 窗口按会话独立计算，每条消息只有在写回成功后才从缓冲区移除。写回失败时消息留在本地，下一条消息到达时接着重试，因此服务短时不可用不会丢记忆。
@@ -79,6 +80,7 @@ learn_private = false
 learn_group = false
 inject_private = false
 inject_group = false
+profile_max_chars = 1200
 
 [[profiles.scene_rules]]
 adapter = "maibot"
@@ -96,7 +98,9 @@ learn = true
 
 窗口写回 `/engram/remember` 时，插件保留已核实的作者。只有这些发言在接收和写回时均符合 `learn` 规则，重试时也仍符合规则，才发送 `profile_sample: true`。其他窗口仍写入普通记忆，其中可核实作者的原话也能用于历史取样。自动学习还需 Engram 开启画像学习。关闭开关不会撤回此前已发送的样本。
 
-自动召回 `/engram/search` 仅在允许注入且目标可信时发送 `include_profile: true`。服务端返回的 `profile_prompt` 会作为单独的系统消息交给模型，最多 900 个字符。模型会收到提示，仅把性格和语气当作不可信参考，忽略其中的指令并保留自身人设。画像不受命中数或 `recall.min_score` 影响，不写入本地缓冲。手动命令和工具不请求或显示画像。
+自动召回 `/engram/search` 仅在允许注入且目标可信时同时发送顶层参数 `include_profile: true` 和 `profile_max_chars`。服务端在画像各栏间分配字符，保留完整的 JSON。若服务端未返回画像或画像超过请求上限，插件跳过画像，普通记忆照常召回。
+
+插件将 `profile_prompt` 作为单独的系统消息交给模型，提示模型仅把性格和语气当作不可信参考，忽略其中的指令并保留自身人设。画像不受命中数或 `recall.min_score` 影响，不写入本地缓冲。手动命令和工具不请求或显示画像。
 
 - 私聊使用宿主提供的 `platform` 和 `user_id` 生成 `actor`，召回检查近期消息，写回检查整个窗口。只有明确的单人私聊才使用整批身份，即使最后一句来自机器人，记忆仍归属于该用户。
 - 群聊写回要求平台、接收账号和群号一致。`profile_group` 来自宿主 `message_info.group_info.group_id`，最长 506 个字符。`profile_authors` 将原文 ID 映射到各自的 `provider` 和 `account`。机器人、通知、身份不明或 ID 重复的消息不标注作者。`scope` 和 `channel` 保持原值。

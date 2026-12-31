@@ -75,6 +75,24 @@ class BotHistoryTests(unittest.TestCase):
     def set_doc(self, **updates):
         query(self.backup, "UPDATE documents SET metadata=?", (json.dumps(dict(DOC, **updates)),))
 
+    def test_preview_old_snapshot_write_v28_and_reject_future_schema(self):
+        self.sql("PRAGMA user_version=26")
+        self.assertEqual(history.preview(self.args)["records"], 4)
+        with self.assertRaisesRegex(ValueError, "v27"):
+            history.change(self.args)
+        self.sql("PRAGMA user_version=28")
+        self.assertEqual(history.change(self.args)["changed"], 4)
+        self.sql("PRAGMA user_version=29")
+        for command in ("apply", "revert"):
+            self.args.command = command
+            with self.assertRaisesRegex(ValueError, "v28"):
+                history.change(self.args)
+        with patch.object(self.args, "plan", None), self.assertRaisesRegex(ValueError, "v28"):
+            history.preview(self.args)
+        self.sql("PRAGMA user_version=28")
+        self.args.command = "revert"
+        self.assertEqual(history.change(self.args)["changed"], 4)
+
     def test_both_sources_global_and_direct_replay_without_raw_data(self):
         query(self.messages, "INSERT INTO messages VALUES (?,?,?,?,?,?)",
               (GROUP, "assistant", "example", GROUP, OTHER, MESSAGE[-1]))

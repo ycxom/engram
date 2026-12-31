@@ -139,6 +139,10 @@ class ProfilesConfig(PluginConfigBase):
     learn_group: bool = Field(default=False, strict=True, description="附加群聊旧版学习标记。关闭后已归档原话仍可用于历史取样")
     inject_private: bool = Field(default=False, strict=True, description="私聊时向模型提供对方画像")
     inject_group: bool = Field(default=False, strict=True, description="群聊时向回复模型提供目标用户画像")
+    profile_max_chars: int = Field(
+        default=_engram_client.DEFAULT_PROFILE_MAX_CHARS, strict=True, ge=512, le=4600,
+        description="画像字符上限（512–4600 个 Unicode 码点），由 Engram 按栏分配",
+    )
     scene_rules: List[ProfileSceneRule] = Field(default_factory=list, description="按会话覆盖，指定适配器优先")
 
     @field_validator("scene_rules")
@@ -469,6 +473,7 @@ class EngramMemoryPlugin(MaiBotPlugin):
                 query,
                 limit=limit,
                 include_profile=inject,
+                profile_max_chars=self.config.profiles.profile_max_chars,
                 profile_group=group,
             )
         except EngramError as exc:

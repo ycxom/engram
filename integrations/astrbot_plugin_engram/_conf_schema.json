@@ -14,6 +14,7 @@
       "learn_group": {"description": "群聊写回时附加旧版学习标记", "type": "bool", "default": false, "hint": "支持历史取样的 Engram 可从已归档的群聊原话学习。要停止记录群聊，请关闭共享群记忆。"},
       "inject_private": {"description": "私聊时向模型提供对方画像", "type": "bool", "default": false},
       "inject_group": {"description": "群聊时向模型提供当前发言人画像", "type": "bool", "default": false},
+      "profile_max_chars": {"description": "画像字符上限", "type": "int", "default": 1200, "hint": "范围 512–4600 个 Unicode 码点。仅在请求画像时生效，由 Engram 按栏分配，不占用普通记忆的字符额度。"},
       "scene_rules": {
         "description": "按会话覆盖画像设置（JSON 数组）",
         "type": "text",

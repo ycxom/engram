@@ -26,7 +26,7 @@ class Model(BaseHTTPRequestHandler):
         assert self.server.release.wait(10)
         if self.server.timed_out:
             return
-        content = json.dumps(dict(personality='偏爱短句', tone='先给结论'))
+        content = json.dumps(dict(personality='偏爱短句' + '🌿' * 2100, tone='先给结论' * 501))
         body = json.dumps(dict(choices=[dict(message=dict(content=content))])).encode()
         self.send_response(200)
         self.send_header('Content-Length', str(len(body)))
@@ -138,7 +138,10 @@ def check(binary, scenario):
                 assert '编辑后的人工设定' in saved['prompt'] and '偏爱短句' not in saved['prompt']
             else:
                 assert saved['learning'] and saved['learned_count'] == 4
-                assert saved['prompt'] == result['profile_prompt'] and len(saved['prompt']) <= 900
+                assert saved['prompt'] == result['profile_prompt'] and len(saved['prompt']) <= 4600
+                assert len(saved['learned_personality']) == len(saved['learned_tone']) == 2000
+                compact = request('/engram/recall', dict(query, profile_max_chars=1200))['profile_prompt']
+                assert len(compact) == 1200 and all(s in compact for s in ['人工设定', '偏爱短句', '先给结论'])
                 assert all(s in saved['prompt'] for s in ['人工设定', '偏爱短句', '先给结论'])
                 request('/engram/forget_batch', dict(scope=scope, batch_id='ordinary'))
                 assert request('/engram/recall', query)['profile_prompt'] == before

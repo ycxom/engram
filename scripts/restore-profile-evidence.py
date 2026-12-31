@@ -1,4 +1,4 @@
-"""Offline v24–v26 recovery of existing profile evidence selected by a trusted adapter.
+"""Offline recovery of existing profile evidence selected by a trusted adapter.
 
 Only exact, complete historical references are eligible. Stop Engram first.
 The default is a read-only preview. No text, identifiers or credentials are logged.
@@ -16,6 +16,8 @@ import sqlite3
 import unicodedata
 
 
+MIN_SCHEMA, MAX_SCHEMA = 24, 28
+SUPPORTED_SCHEMA = f'v{MIN_SCHEMA}–v{MAX_SCHEMA}'
 PREFIX = '\0engram:'
 TARGET = re.compile('[ab]_[0-9a-f]{32}')
 IDENTITY = ('adapter', 'conversation', 'persona', 'sender')
@@ -326,8 +328,8 @@ def restore(args):
     skipped, pending, unchanged = Counter(), [], 0
     with closing(connection(args.db, 'rw' if args.apply else 'ro')) as db, db:
         db.execute('BEGIN IMMEDIATE' if args.apply else 'BEGIN')
-        if not 24 <= db.execute('PRAGMA user_version').fetchone()[0] <= 27:
-            raise ValueError('expected v24–v27')
+        if not MIN_SCHEMA <= db.execute('PRAGMA user_version').fetchone()[0] <= MAX_SCHEMA:
+            raise ValueError(f'expected {SUPPORTED_SCHEMA}')
         db.execute('SELECT base,target_id,seq,memory_id,revision,digest FROM profile_restored_evidence LIMIT 0')
         for key in sorted(selected):
             try:
@@ -352,7 +354,7 @@ def restore(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument('--db', required=True, type=Path, help='offline v24–v26 database')
+    parser.add_argument('--db', required=True, type=Path, help=f'offline {SUPPORTED_SCHEMA} database')
     parser.add_argument('--rules', required=True, type=Path, help='private migrated rules or TYXO engram_policy JSON')
     parser.add_argument('--client', required=True, help='exact adapter client name')
     group = parser.add_mutually_exclusive_group()
@@ -368,7 +370,7 @@ def main():
     try:
         print(json.dumps(restore(args), sort_keys=True))
     except (KeyError, ValueError, AttributeError, TypeError, RecursionError, OSError, sqlite3.Error) as error:
-        parser.error(f'check v24–v26 database, client, policy and new backup path ({type(error).__name__})')
+        parser.error(f'check {SUPPORTED_SCHEMA} database, client, policy and new backup path ({type(error).__name__})')
 
 
 if __name__ == '__main__':

@@ -15,6 +15,7 @@ from import_graph import (SOURCES, InvalidGraph, active_until, clean, connection
 
 
 FORMAT = "engram-bot-groups-1"
+MIN_SCHEMA, MAX_SCHEMA = 27, 28
 COLLECTION = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}")
 ACCOUNT = re.compile(r"[1-9][0-9]*")
 GROUP = re.compile(r"([^:\x00]+):GroupMessage:([1-9][0-9]*)")
@@ -206,7 +207,9 @@ def links(db, collection):
 
 def preview(args):
     with closing(connection(args.db)) as db:
-        if args.plan and db.execute("PRAGMA user_version").fetchone()[0] >= 27:
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        require(version <= MAX_SCHEMA, f"unsupported Engram schema v{version}, latest supported is v{MAX_SCHEMA}")
+        if args.plan and version >= MIN_SCHEMA:
             require(not links(db, args.collection), "use a new, empty collection")
         plan, counts = scan(db, args)
     checksum = digest(encode(plan))
@@ -229,7 +232,8 @@ def change(args):
     records = ((args.collection, k, rev, expiry) for k, (rev, expiry) in expected.items())
     with closing(connection(args.db, apply=True)) as db, db:
         db.execute("BEGIN IMMEDIATE")
-        require(db.execute("PRAGMA user_version").fetchone()[0] == 27, "expected a migrated v27 database")
+        require(MIN_SCHEMA <= db.execute("PRAGMA user_version").fetchone()[0] <= MAX_SCHEMA,
+                f"expected a migrated v{MIN_SCHEMA}–v{MAX_SCHEMA} database")
         if args.command == "apply":
             existing = links(db, args.collection)
             require(not existing or existing == expected, "collection differs from this plan")

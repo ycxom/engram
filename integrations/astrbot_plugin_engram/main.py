@@ -22,7 +22,7 @@ from .spool import Spool, digest
 from .tools import ContextSearch, MemoryEvidence, MemoryGet, MemorySearch, Remember, SourceSearch
 
 PLUGIN = "astrbot_plugin_engram"
-PROFILE_MAX_CHARS = 900
+DEFAULT_PROFILE_MAX_CHARS = 1200
 PLATFORM_ALIASES = {
     "aiocqhttp": "qq", "onebot": "qq", "qq": "qq",
     "telegram": "telegram", "tg": "telegram",
@@ -246,9 +246,13 @@ class EngramPlugin(Star):
                             strict: bool = False, as_of: str | None = None, *, include_profile: bool = False,
                             profile_group: str | None = None) -> dict:
         identity = profile_fields(access, profile_group) if include_profile else {}
+        if identity:
+            profiles = self.config.get("profiles") or {}
+            limit = profiles.get("profile_max_chars") if isinstance(profiles, dict) else None
+            profile_max_chars = max(512, min(4600, limit)) if type(limit) is int else DEFAULT_PROFILE_MAX_CHARS
+            identity.update(include_profile=True, profile_max_chars=profile_max_chars)
         result = await self.post("recall", {
             **access, **identity, "query": query, "limit": self.recall_limit, "max_chars": self.recall_chars,
-            **({"include_profile": True} if identity else {}),
             **({"compact": True} if compact else {}),
             **({"strict": True} if strict else {}),
             **({"as_of": as_of} if as_of is not None else {}),
@@ -257,8 +261,10 @@ class EngramPlugin(Star):
         if compact:
             return result
         response = {"hits": recalls(result)[:self.recall_limit]}
-        if identity and isinstance(profile, str) and profile_permissions(self.config, access, profile_group)[1]:
-            response["profile_prompt"] = text(profile, PROFILE_MAX_CHARS)
+        # Engram budgets complete JSON sections in Unicode code points. Never slice them in UTF-16.
+        if (identity and isinstance(profile, str) and len(profile) <= identity["profile_max_chars"]
+                and profile_permissions(self.config, access, profile_group)[1]):
+            response["profile_prompt"] = profile.strip().encode("utf-8", "replace").decode("utf-8")
         if isinstance(result.get("budget_truncated"), bool):
             response["budget_truncated"] = result["budget_truncated"]
         return response

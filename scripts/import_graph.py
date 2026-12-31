@@ -29,7 +29,7 @@ SOURCES = ("AstrBot-current", "NapCat-legacy")
 RELATIONS = {"mentioned_in": ("person", "fact"), "describes": ("topic", "fact"),
              "co_occurs_with": ("person", "person")}
 FORMAT = "engram-livingmemory-1"
-MIN_SCHEMA, MAX_SCHEMA = 10, 27
+MIN_SCHEMA, MAX_SCHEMA = 10, 28
 SUPPORTED_SCHEMA = f"v{MIN_SCHEMA}–v{MAX_SCHEMA}"
 
 
@@ -366,7 +366,8 @@ def run(args):
     with closing(connection(args.db, args.apply)) as db, db:
         db.execute("BEGIN IMMEDIATE" if args.apply else "BEGIN")
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        require(not args.apply or MIN_SCHEMA <= version <= MAX_SCHEMA,
+        require(version <= MAX_SCHEMA, f"unsupported Engram schema v{version}, latest supported is v{MAX_SCHEMA}")
+        require(not args.apply or version >= MIN_SCHEMA,
                 f"--apply requires an Engram {SUPPORTED_SCHEMA} database")
         memories = targets(db, args.namespace, time.time())
         if not args.from_package:

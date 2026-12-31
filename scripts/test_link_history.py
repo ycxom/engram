@@ -3,7 +3,8 @@
 import argparse
 import json
 from collections import Counter
-from contextlib import closing
+from contextlib import closing, redirect_stdout
+import io
 from pathlib import Path
 import secrets
 import socket
@@ -12,9 +13,35 @@ import subprocess
 import sys
 import tempfile
 import time
+import unittest
 import urllib.request
 
-from link_history import connection, encode
+from link_history import apply, connection, encode, preview, rollback
+
+
+class HistorySchemaTests(unittest.TestCase):
+    def test_schema_bounds_for_preview_apply_and_rollback(self):
+        with tempfile.TemporaryDirectory() as folder, redirect_stdout(io.StringIO()):
+            root = Path(folder)
+            args = argparse.Namespace(db=root / 'history.db', namespace='default', bindings=None,
+                                      plan=root / 'plan.json', backup_root=root)
+            with closing(sqlite3.connect(args.db)) as db:
+                db.execute('CREATE TABLE memories(id INTEGER PRIMARY KEY, logical_key, content, revision, kind, namespace)')
+                db.execute('PRAGMA user_version=8')
+                preview(args)
+                args.migration_id = json.loads(args.plan.read_text(encoding='utf-8'))['migration_id']
+                with self.assertRaisesRegex(ValueError, 'v9'):
+                    apply(args)
+                migration = Path(__file__).resolve().parents[1] / 'src/database/migrations/legacy/v09.sql'
+                db.executescript(migration.read_text(encoding='utf-8'))
+                for version in (9, 27, 28):
+                    db.execute(f'PRAGMA user_version={version}')
+                    apply(args)
+                    rollback(args)
+                db.execute('PRAGMA user_version=29')
+                for command in (preview, apply, rollback):
+                    with self.assertRaisesRegex(ValueError, 'v28'):
+                        command(args)
 
 
 def main():

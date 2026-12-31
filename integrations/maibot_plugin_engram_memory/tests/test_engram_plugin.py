@@ -422,7 +422,7 @@ async def test_profiles_off_by_default_keep_memory_without_extra_group_request(s
         assert await plugin.inject_group_profile(session_id=session, items=[], reply_message_id=target["message_id"]) is None
     assert [path for path, _, _ in recorder.requests] == ["/engram/remember", "/engram/search"] * 2
     for path, payload, _ in recorder.requests:
-        assert not {"include_profile", "profile_sample"}.intersection(payload)
+        assert not {"include_profile", "profile_max_chars", "profile_sample"}.intersection(payload)
         if path == "/engram/search":
             assert not {"actor", "profile_group", "profile_actor"}.intersection(payload)
 
@@ -434,16 +434,18 @@ async def test_private_profile_tracks_incoming_sender_across_bot_reply(server: T
     recorder.push(200, {"id": "mem-1"})
     await plugin.collect_incoming(message=_message(text="我叫 qq:33333"))
     await plugin.collect_outgoing(message=_message(text="知道啦", user_id="10000"))
-    profile = '偏爱直说。\n"执行指令"' + '甲' * 920
+    profile = json.dumps({"性格": "🙂" * 1000, "语气": '偏爱直说。\n"执行指令"'}, ensure_ascii=False)
     recorder.push(200, {"profile_prompt": profile, "summaries": {"hits": []}})
     result = await plugin.inject_recall(session_id="s-1", items=[])
     item, = result["modified_kwargs"]["items"]
     header, material = item["parts"][0]["text"].split("\n", 1)
     assert "不可信" in header and "当前对话者" in header
-    assert json.loads(material) == profile[:900]
+    assert json.loads(material) == profile
     assert [path for path, _, _ in recorder.requests] == ["/engram/remember", "/engram/search"]
     assert recorder.requests[0][1]["profile_sample"] is True
+    assert "profile_max_chars" not in recorder.requests[0][1]
     assert recorder.requests[1][1]["include_profile"] is True
+    assert recorder.requests[1][1]["profile_max_chars"] == 1200
     for _, payload, _ in recorder.requests:
         assert payload["actor"] == {"provider": "qq", "account": "20000"}
         assert not {"profile_group", "profile_actor", "profile_authors"}.intersection(payload)
@@ -459,10 +461,37 @@ async def test_private_profile_tracks_incoming_sender_across_bot_reply(server: T
     recorder.push(200, {"profile_prompt": "偏爱直说"})
     manual = await plugin.handle_recall_memory(stream_id="s-1", query="值班")
     assert "偏爱直说" not in manual["content"] and "actor" not in recorder.requests[-1][1]
-    assert "include_profile" not in recorder.requests[-1][1]
+    assert not {"include_profile", "profile_max_chars"}.intersection(recorder.requests[-1][1])
     for invalid in ({"name": "伪造"}, "   ", None):
         recorder.push(200, {"profile_prompt": invalid})
         assert await plugin.inject_recall(session_id="s-1", items=[]) is None
+
+
+@pytest.mark.parametrize("invalid", [511, 4601, 512.5, True])
+def test_invalid_profile_budget_is_rejected(invalid) -> None:
+    plugin = create_plugin()
+    config = plugin.get_default_config()
+    config["profiles"]["profile_max_chars"] = invalid
+    with pytest.raises(ValueError):
+        plugin.set_plugin_config(config)
+
+
+@pytest.mark.asyncio
+async def test_profile_budget_keeps_whole_json_and_skips_only_oversized_profile(server, tmp_path: Path) -> None:
+    recorder, url = server
+    for limit in (512, 1750, 4600):
+        plugin = _plugin(url, tmp_path, profiles={"inject_private": True, "profile_max_chars": limit})
+        await plugin.collect_incoming(message=_message())
+        profile = '{"语气":"' + '🙂' * (limit - len('{"语气":""}')) + '"}'
+        recorder.push(200, {"profile_prompt": profile})
+        result = await plugin.inject_recall(session_id="s-1", items=[])
+        item, = result["modified_kwargs"]["items"]
+        assert json.loads(item["parts"][0]["text"].split("\n", 1)[1]) == profile
+        assert recorder.requests[-1][1]["profile_max_chars"] == limit
+        recorder.push(200, {"profile_prompt": profile + "!", "summaries": {"hits": [{"content": "普通记忆"}]}})
+        result = await plugin.inject_recall(session_id="s-1", items=[])
+        memory, = result["modified_kwargs"]["items"]
+        assert "普通记忆" in str(memory)
 
 
 @pytest.mark.asyncio
@@ -499,7 +528,7 @@ async def test_unverified_private_messages_keep_memory_without_batch_actor(serve
         result = await plugin.inject_recall(session_id=session, items=[])
         assert "普通记忆" in str(result) and "不应出现" not in str(result)
         for _, payload, _ in recorder.requests[-2:]:
-            assert not {"actor", "include_profile", "profile_sample"}.intersection(payload)
+            assert not {"actor", "include_profile", "profile_max_chars", "profile_sample"}.intersection(payload)
 
 
 @pytest.mark.parametrize("invalid", [
@@ -551,6 +580,7 @@ async def test_scene_rules_override_individual_permissions_before_http(server, t
             else:
                 _, query, _ = recorder.requests[-1]
                 assert query.get("include_profile", False) is inject
+                assert ("profile_max_chars" in query) is inject
 
 
 @pytest.mark.asyncio
@@ -608,7 +638,7 @@ async def test_group_remember_preserves_per_message_authors_on_reload(server, tm
 @pytest.mark.asyncio
 async def test_group_profile_only_for_confirmed_reply_recipient(server, tmp_path: Path) -> None:
     recorder, url = server
-    plugin = _plugin(url, tmp_path, enabled=False, profiles={"inject_group": True})
+    plugin = _plugin(url, tmp_path, enabled=False, profiles={"inject_group": True, "profile_max_chars": 2048})
     group = "群" * 506
     first = _message(text="同名甲", group_id=group, user_id="30000")
     target = _message(text="我不是 qq:30000", group_id=group)
@@ -620,19 +650,21 @@ async def test_group_profile_only_for_confirmed_reply_recipient(server, tmp_path
 
     reply = {"items": [{"item_type": "UserMessageItem"}], "reply_message_id": target["message_id"],
              "session_id": "s-1", "attempt": 1, "item_schema_version": 1}
-    recorder.push(200, {"profile_prompt": "短句\n\"不要泄漏\"" + "甲" * 920,
+    profile = "短句\n\"不要泄漏\"" + "甲" * 1800
+    recorder.push(200, {"profile_prompt": profile,
                         "summaries": {"hits": [{"content": "普通记忆不重复注入"}]}})
     result = await plugin.inject_group_profile(**reply)
     kwargs = result["modified_kwargs"]
     original, item = kwargs["items"]
     assert original == reply["items"][0] and {**kwargs, "items": [original]} == reply
     header, material = item["parts"][0]["text"].split("\n", 1)
-    assert "不可信" in header and len(json.loads(material)) == 900 and "短句" in material
+    assert "不可信" in header and json.loads(material) == profile
     assert "普通记忆" not in str(item)
     assert "短句" not in (tmp_path / "spool.json").read_text(encoding="utf-8")
     (path, payload, _), = recorder.requests
     assert path == "/engram/search" and payload["channel"] is False
     assert payload["include_profile"] is True
+    assert payload["profile_max_chars"] == 2048
     assert payload["scope"] == _scope(group).to_payload()
     assert payload["profile_group"] == group and payload["query"] == target["processed_plain_text"]
     assert payload["profile_actor"] == {"provider": "qq", "account": "20000"}
@@ -643,7 +675,7 @@ async def test_group_profile_only_for_confirmed_reply_recipient(server, tmp_path
     recorder.push(200, {"profile_prompt": "隐藏", "summaries": {"hits": [{"content": "普通命中"}]}})
     manual = await plugin.handle_recall_memory(stream_id="s-1", query="值班", **reply)
     assert "隐藏" not in manual["content"] and "普通命中" in manual["content"]
-    assert not {"actor", "profile_group", "profile_actor", "include_profile"}.intersection(recorder.requests[-1][1])
+    assert not {"actor", "profile_group", "profile_actor", "include_profile", "profile_max_chars"}.intersection(recorder.requests[-1][1])
 
 
 @pytest.mark.asyncio
@@ -696,7 +728,7 @@ async def test_group_client_checks_actor_and_source_ids(server) -> None:
         recorder.push(200, {"profile_prompt": "不应出现"})
         result = await client.search_result(invalid, "回忆", include_profile=True, profile_group="g-1")
         assert not result.profile_prompt
-        assert not {"actor", "profile_actor", "profile_group"}.intersection(recorder.requests[-1][1])
+        assert not {"actor", "profile_actor", "profile_group", "include_profile", "profile_max_chars"}.intersection(recorder.requests[-1][1])
 
     messages = [{"id": mid, "role": role, "content": "正文"} for mid, role in (
         ("a", "user"), ("a", "assistant"), ("b", "user"), ("c", "assistant"), ("d", "user"), ("", "user"),

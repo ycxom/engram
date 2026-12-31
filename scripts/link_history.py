@@ -11,6 +11,7 @@ import re
 import sqlite3
 
 
+MIN_SCHEMA, MAX_SCHEMA = 9, 28
 SESSION = re.compile(r"([^:\x00]+):(GroupMessage|FriendMessage):([0-9]+)\Z")
 RECORD = re.compile(r"livingmemory/([^/]+)/(summary|atom)/([0-9]+)(?:/([0-9]+))?\Z")
 
@@ -28,6 +29,12 @@ def connection(path, mode):
     db.execute("PRAGMA foreign_keys=ON")
     db.execute("PRAGMA temp_store=MEMORY")
     return db
+
+
+def check_target(db, *, writing):
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version > MAX_SCHEMA or (writing and version < MIN_SCHEMA):
+        raise ValueError(f"unsupported Engram schema v{version}, writes require v{MIN_SCHEMA}–v{MAX_SCHEMA}")
 
 
 def object_json(raw):
@@ -159,6 +166,7 @@ def preview(args):
     cohorts = Counter()
     candidates_by_kind = defaultdict(Counter)
     with closing(connection(args.db, "ro")) as db:
+        check_target(db, writing=False)
         for ident, key, content, revision, kind in db.execute(
             "SELECT id,logical_key,content,revision,kind FROM memories WHERE namespace=? ORDER BY logical_key",
             (args.namespace,),
@@ -221,6 +229,7 @@ def apply(args):
         raise ValueError("plan checksum mismatch")
     with closing(connection(args.db, "rw")) as db, db:
         db.execute("BEGIN IMMEDIATE")
+        check_target(db, writing=True)
         for row in plan["records"]:
             current = db.execute("SELECT id,revision,content FROM memories WHERE namespace=? AND logical_key=?",
                                  (plan["namespace"], row["key"])).fetchone()
@@ -236,6 +245,7 @@ def apply(args):
 def rollback(args):
     with closing(connection(args.db, "rw")) as db, db:
         db.execute("BEGIN IMMEDIATE")
+        check_target(db, writing=True)
         count = db.execute("DELETE FROM history_scope_links WHERE migration_id=?", (args.migration_id,)).rowcount
     print(json.dumps({"migration_id": args.migration_id, "removed_links": count}))
 

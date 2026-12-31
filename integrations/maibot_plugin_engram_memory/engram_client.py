@@ -31,7 +31,7 @@ STATS_PATH = "/engram/stats"
 DESCRIBE_IMAGE_PATH = "/engram/describe-image"
 HEALTH_PATH = "/health"
 QUERY_MAX_CHARS = 1024
-PROFILE_MAX_CHARS = 900
+DEFAULT_PROFILE_MAX_CHARS = 1200
 PROFILE_GROUP_MAX_CHARS = 506  # 插件匹配场景时还会加上 group: 前缀。
 #: `/engram/recent` 的条数上限，与 Engram `limits.list_limit` 默认值一致。
 RECENT_MAX_LIMIT = 50
@@ -201,6 +201,7 @@ class EngramClient:
         limit: int = 4,
         channel: bool = False,
         include_profile: bool = False,
+        profile_max_chars: int = DEFAULT_PROFILE_MAX_CHARS,
         profile_group: str = "",
     ) -> SearchResult:
         """把画像与本次检索结果一起返回，避免并发会话复用上次响应。"""
@@ -214,12 +215,14 @@ class EngramClient:
         payload = {
             "scope": scope.to_payload(),
             "channel": bool(channel),
-            **({"include_profile": True} if actor or group_actor else {}),
             **({"actor": actor} if actor else {}),
             **({"profile_group": profile_group, "profile_actor": group_actor} if group_actor else {}),
             "query": clean_query[-QUERY_MAX_CHARS:],
             "limit": max(1, int(limit)),
         }
+        if actor or group_actor:
+            profile_max_chars = max(512, min(4600, profile_max_chars))
+            payload.update(include_profile=True, profile_max_chars=profile_max_chars)
         try:
             data = await self._request("POST", SEARCH_PATH, payload)
         except EngramError as exc:
@@ -229,7 +232,8 @@ class EngramClient:
         if not isinstance(data, dict):
             raise EngramError(f"{SEARCH_PATH} 返回的 JSON 不是对象")
         raw = data.get("profile_prompt")
-        profile = raw.strip()[:PROFILE_MAX_CHARS] if (actor or group_actor) and isinstance(raw, str) else ""
+        # 超出请求上限时跳过画像，避免截断服务端按栏生成的 JSON。
+        profile = raw.strip() if (actor or group_actor) and isinstance(raw, str) and len(raw) <= profile_max_chars else ""
         return SearchResult(_hits_from_search(data), profile.encode("utf-8", "replace").decode("utf-8"))
 
     async def remember(

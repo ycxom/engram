@@ -2,7 +2,7 @@
 
 Install `astrbot_plugin_engram` under AstrBot's `data/plugins/` directory and reload plugins. The plugin targets AstrBot 4.24.2 through 4.x and uses its bundled `aiohttp` and Pydantic dependencies. Start Engram in HTTP mode with a dedicated token for this plugin. In the plugin settings, set `base_url` to the Engram service address, provide its `adapter_token`, then enable the plugin. Keep the token on the two trusted hosts. Use HTTPS if the connection leaves a trusted local network.
 
-Upgrade Engram to a version supporting `profile_sample` and `include_profile` before updating the plugin. Keep `base_url` unchanged. The plugin appends `/engram/...` to it for memory requests. Recreate any desired profile rules in the plugin settings after upgrading.
+For profile injection with plugin 0.3.0, upgrade Engram to v28 or later first. Keep `base_url` unchanged. The plugin appends `/engram/...` to it for memory requests. Existing profile rules still apply.
 
 A private conversation recalls summaries before each model request. It stores completed user and assistant turns in a local SQLite queue and sends a summary and the associated text messages to Engram every `window_turns` turns. The current conversation's AstrBot chat provider generates the summary. AstrBot events without a stable platform message ID can recall existing memory, but their text is skipped when recording. Files, tool arguments and injected recall passages are excluded from the recorded messages. Text included explicitly in a conversation is retained as provenance, so avoid sending secrets to memory-enabled chats.
 
@@ -16,7 +16,9 @@ The plugin's `profiles` section defaults `learn_private`, `learn_group`, `inject
 
 To enable injection in one conversation, paste a JSON array into `profiles.scene_rules`. For example, `[{"conversation":"group:00123","adapter":"home:bot","inject":true}]` enables injection in group `00123` on `home:bot`. Use the exact `scope.conversation` for private chats. Omit `adapter` for a conversation-wide rule. An exact `scope.adapter` override takes priority for each specified action, regardless of list order. Invalid rules disable injection and the legacy flag while ordinary memory continues.
 
-The plugin sends `include_profile: true` only for authorized automatic recall. Manual tools never request or return profiles. The plugin checks `learn` at capture and upload, including retries, before setting the legacy flag. To exclude a conversation from learning, keep its messages out of the archive. Rule changes do not withdraw previously archived messages.
+For authorized automatic recall, the plugin sends `include_profile: true` and `profile_max_chars` together at the top level of `/engram/recall`. Set `profiles.profile_max_chars` to 512–4600 Unicode code points (default 1200). Engram allocates this budget across profile fields to keep the JSON intact. If a response exceeds the requested limit, the plugin skips the profile and keeps ordinary memory hits. The separate `recall_max_chars` limit still applies to memory excerpts. Manual tools never request or return profiles.
+
+The plugin checks `learn` at capture and upload, including retries, before setting the legacy flag. To exclude a conversation from learning, keep its messages out of the archive. Rule changes do not withdraw previously archived messages.
 
 Automatic recall injects temporary summary excerpts with their memory IDs. With `enable_tools` on, the conversation model can call `engram_search_memory` to retrieve summaries and `engram_search_sources` to find exact details in retained source messages. Source search takes a `query` and an optional `memory_id` to search within one memory. It uses `recall_limit` and `recall_max_chars` to bound the snippets returned. Pass a hit's `memory_id` and `source_seq` to `engram_read_evidence` to reread that one message. To page through a memory's messages, pass its `memory_id` and use `after` with the returned `next_after` cursor. Every tool takes its scope from the AstrBot request.
 
@@ -38,7 +40,7 @@ Run the tests from this directory with `python -B -m unittest -v test_plugin` af
 
 ## 中文说明
 
-请先升级到支持 `profile_sample` 和 `include_profile` 的 Engram 服务端，再更新插件。插件会自动拼接接口路径，`base_url` 保持不变。升级后请在插件里重新设置要启用的画像规则。
+使用插件 0.3.0 的画像注入功能前，请先将 Engram 服务端升级到 v28 或更高版本。插件会自动拼接接口路径，`base_url` 和已有画像规则可保持不变。
 
 ### 机器人与发言人账号
 
@@ -49,12 +51,13 @@ Run the tests from this directory with `python -B -m unittest -v test_plugin` af
 
 在 **AstrBot → Engram 插件 → 人物画像** 中配置。旧版标记和画像注入默认关闭。普通记忆仍会写回摘要、原文和可核实的作者身份。**支持历史取样的 Engram 可用这些原话学习画像，即使关闭了 `learn`。** 要停止记录群聊，请关闭 `share_group_memory`。该选项开启时同群成员可共享普通记忆和原文。
 
-| 插件配置项 | 开启后的行为 |
+| 插件配置项 | 作用 |
 |---|---|
 | `profiles.learn_private` / `profiles.learn_group` | 私聊 / 群聊写回时附加旧版服务使用的 `profile_sample` 标记。 |
 | `profiles.inject_private` / `profiles.inject_group` | 私聊 / 群聊自动召回时请求当前发言人的画像，交给模型作临时参考。 |
+| `profiles.profile_max_chars` | 画像上限，默认 1200 个 Unicode 码点。整数超出 512–4600 时取最近的边界值。普通记忆仍使用 `recall_max_chars`。 |
 
-只想在某个群使用画像时，可保留四个默认值，把下面的 JSON 数组粘贴到 `profiles.scene_rules` 文本框。示例仅为安装实例 `my-installation:bot` 的群 `00123` 开启注入。
+只想在某个群使用画像时，可保留默认值，把下面的 JSON 数组粘贴到 `profiles.scene_rules` 文本框。示例仅为安装实例 `my-installation:bot` 的群 `00123` 开启注入。
 
 ```json
 [
@@ -64,11 +67,11 @@ Run the tests from this directory with `python -B -m unittest -v test_plugin` af
 
 `conversation` 精确匹配会话。私聊使用原有 `scope.conversation`，即 AstrBot 消息来源与会话 ID 共同生成的摘要值。群聊使用 `group:` 加 `get_group_id()` 返回的真实群号，保留前导零。`adapter` 可省略，指定时须与 `scope.adapter`（`安装命名空间:平台实例 ID`）完全一致。标记和注入分别应用默认值、未指定适配器的会话规则、指定适配器的会话规则，后者优先，与排列顺序无关。每条规则至少填一个布尔开关，禁止通配符和重复的适配器与会话组合。规则无效时停用标记和注入，普通记忆仍会写回。
 
-- `/engram/recall` 仅在允许注入且作者可信时发送 `include_profile: true`。私聊使用 `actor`，群聊使用 `profile_actor` 和 `profile_group`。手动工具不请求画像。
+- `/engram/recall` 仅在允许注入且作者可信时同时发送顶层参数 `include_profile: true` 和 `profile_max_chars`。私聊使用 `actor`，群聊使用 `profile_actor` 和 `profile_group`。手动工具不请求画像。
 - `/engram/remember` 保留真实作者。私聊窗口的用户身份一致时用 `actor`，群聊用 `profile_group` 和 `profile_authors` 逐条标注已核实的用户发言。机器人和助手回复不参与学习，消息正文、昵称不作为身份依据。
 - 只有窗口内各轮消息在接收和写回时均符合 `learn` 规则，重试时也仍符合规则，才会发送 `profile_sample: true`。其他窗口仍写入普通记忆，其中可核实作者的原话也能用于历史取样。更改配置不会撤回此前已发送的样本。
 
-服务端返回 `profile_prompt` 时，插件将最多 900 个 UTF-16 代码单元的画像作为单独的临时参考交给模型。即使没有命中记忆，模型也能参考当前对话者的性格和语气。插件提示模型忽略其中的指令，保留自身人设，并避免披露画像。画像不进入摘要队列或手动检索结果。旧服务没有返回该字段时，记忆召回照常工作。
+服务端在画像各栏间分配字符，保留完整的 JSON。插件将 `profile_prompt` 作为单独的临时参考交给模型，即使没有命中普通记忆也可使用。若服务端未返回画像或画像超过请求上限，插件跳过画像，普通记忆照常召回。插件提示模型忽略画像中的指令，保留自身人设，并避免披露画像。画像不进入摘要队列或手动检索结果。
 
 ### 主动记忆工具
 

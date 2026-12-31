@@ -1106,7 +1106,8 @@ async def exercise_social(client, base, admin_login, adapter_token, mcp_token):
     target_id = person['profile_targets'][0]['id']
     target = dict(person_id=person['id'],target_id=target_id)
     edit = dict(target, revision=None, personality='喜欢直说', tone='先给结论')
-    assert (await client.put(endpoint_profile, headers=ui, json=dict(edit,tone='字'*301))).status_code == 400
+    assert (await client.put(endpoint_profile, headers=ui, json=dict(edit,tone='字'*2001))).status_code == 400
+    edit.update(personality='喜欢直说' * 500, tone='先给结论' * 500)
     (await client.put(endpoint_profile, headers=ui, json=edit)).raise_for_status()
     saved = next(t['profile'] for p in await directory() for t in p['profile_targets'] if t['id'] == target_id)
     assert saved['learning'] is False and saved['learned_count'] == 0
@@ -1120,6 +1121,13 @@ async def exercise_social(client, base, admin_login, adapter_token, mcp_token):
     profile = (await post(qq,'recall',elsewhere,**query))['profile_prompt']
     assert '喜欢直说' in profile and '先给结论' in profile and alice['sender'] not in profile
     assert (await post(qq,'search',elsewhere,**query))['profile_prompt'] == profile
+    assert 4000 < len(profile) <= 4600
+    for route in ('search', 'recall'):
+        for limit in (511, 4601):
+            await post(qq,route,elsewhere,400,**query,profile_max_chars=limit)
+        compact = (await post(qq,route,elsewhere,**query,profile_max_chars=512))['profile_prompt']
+        assert len(compact) == 512 and '喜欢直说' in compact and '先给结论' in compact
+        assert len(json.loads(compact.splitlines()[-1])) == 2
     assert (await post(pet,'recall',elsewhere,**query))['profile_prompt'] == profile
     assert 'profile_prompt' not in await post(qq,'search',elsewhere,channel=True,**query)
     assert 'profile_prompt' not in await post(qq,'search',bob,**query)

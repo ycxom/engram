@@ -492,6 +492,7 @@ struct ScopedQuery {
     channel: bool,
     #[serde(default)]
     include_profile: bool,
+    profile_max_chars: Option<usize>,
     profile_group: Option<String>,
     profile_actor: Option<crate::store::actors::Actor>,
     query: String,
@@ -523,6 +524,9 @@ impl ScopedQuery {
         }
         // A mixed batch or a channel identifies its current speaker separately.
         // Never fall through to a different target when that identity is ambiguous.
+        let limit = self
+            .profile_max_chars
+            .unwrap_or(crate::store::people::profile::PROMPT_COMBINED_BUDGET);
         if let Some(speaker) = &self.profile_actor {
             if self.profile_group.is_none()
                 || actor.is_some()
@@ -531,7 +535,7 @@ impl ScopedQuery {
             {
                 return Ok(None);
             }
-            return store.actor_profile(speaker, namespace);
+            return store.actor_profile_with_limit(speaker, namespace, limit);
         }
         if self.channel || self.profile_group.is_some() {
             return Ok(None);
@@ -542,7 +546,7 @@ impl ScopedQuery {
             {
                 return Ok(None);
             }
-            return store.actor_profile(actor, namespace);
+            return store.actor_profile_with_limit(actor, namespace, limit);
         }
         if let Some(binding) = store.settings().social.bindings.iter().find(|b| {
             b.client == identity.client.as_ref()
@@ -555,7 +559,7 @@ impl ScopedQuery {
                     )
                 && b.namespace(store.namespace()) == namespace
         }) {
-            return store.binding_profile(binding);
+            return store.binding_profile(binding, limit);
         }
         Ok(None)
     }
@@ -568,6 +572,12 @@ impl ScopedQuery {
         self.scope.validate()?;
         self.scope
             .validate_profile_group(self.profile_group.as_deref())?;
+        require(
+            self.profile_max_chars.is_none_or(|n| {
+                (512..=crate::store::people::profile::PROMPT_COMBINED_BUDGET).contains(&n)
+            }),
+            "profile_max_chars must be between 512 and 4600",
+        )?;
         require(
             valid_text(self.query.trim(), settings.limits.query_chars),
             "query must contain 1–configured limit characters and no NUL",

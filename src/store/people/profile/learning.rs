@@ -201,11 +201,10 @@ impl Store {
             )?;
             true
         } else if let Some(Draft::Impression(personality, tone)) = result {
-            let shorten = |s: &str| s.trim().chars().take(100).collect::<String>();
             tx.execute(
                 "UPDATE person_profile_learning SET lease=NULL,failures=0,next_at=unixepoch()+?3,
                  learned_at=unixepoch(),personality=?4,tone=?5,evidence=?6,inconclusive_hash=NULL WHERE base=?1 AND target_id=?2",
-                params![base, job.id, self.settings.profiles.refresh_minutes * 60, shorten(&personality), shorten(&tone), job.evidence],
+                params![base, job.id, self.settings.profiles.refresh_minutes * 60, personality.trim(), tone.trim(), job.evidence],
             )?;
             true
         } else {

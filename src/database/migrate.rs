@@ -32,6 +32,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/v25.sql"),
     include_str!("migrations/v26.sql"),
     include_str!("migrations/v27.sql"),
+    include_str!("migrations/v28.sql"),
 ];
 pub(crate) const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
 
@@ -89,13 +90,74 @@ fn apply(db: &Connection, from: u32, target: u32) -> Result<()> {
                     insert.execute(params![seq, crate::store::context_index(Some(content))])?;
                 }
             }
-            5 | 22..=27 => ensure!(
+            5 | 22..=28 => ensure!(
                 !db.prepare("PRAGMA foreign_key_check")?.exists([])?,
                 "foreign key violation during memory migration to v{next}"
             ),
             _ => {}
         }
     }
+    Ok(())
+}
+
+#[test]
+fn v28_raises_profile_length_limits_and_preserves_rows() -> Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    reference_schema(&db, 27)?;
+    let hash = "a".repeat(64);
+    db.execute(
+        "INSERT INTO person_profiles(base,target_id,label,revision,personality,tone,automatic)
+            VALUES('main','a_x','Alex','rev-1','quiet','warm',0)",
+        [],
+    )?;
+    db.execute(
+        "INSERT INTO person_profile_learning(base,target_id,provider,account,personality,tone,inconclusive_hash)
+            VALUES('main','a_x','qq','123','brief','calm',?1)",
+        [&hash],
+    )?;
+
+    initialize(&mut db)?;
+    initialize(&mut db)?;
+    assert_eq!(version(&db)?, SCHEMA_VERSION);
+    assert!(
+        db.prepare(
+            "SELECT 1 FROM person_profiles p JOIN person_profile_learning l USING(base,target_id)
+             WHERE p.target_id='a_x' AND p.revision='rev-1' AND p.personality='quiet' AND p.tone='warm'
+               AND l.personality='brief' AND l.tone='calm' AND l.inconclusive_hash=?1"
+        )?
+        .exists([&hash])?
+    );
+
+    let ok = "字".repeat(2000);
+    let over = "字".repeat(2001);
+    assert_eq!(
+        db.execute(
+            "UPDATE person_profiles SET personality=?1, tone=?1 WHERE base='main' AND target_id='a_x'",
+            [&ok],
+        )?,
+        1
+    );
+    assert_eq!(
+        db.execute(
+            "UPDATE person_profile_learning SET personality=?1, tone=?1 WHERE base='main' AND target_id='a_x'",
+            [&ok],
+        )?,
+        1
+    );
+    assert!(
+        db.execute(
+            "UPDATE person_profiles SET personality=?1 WHERE base='main' AND target_id='a_x'",
+            [&over],
+        )
+        .is_err()
+    );
+    assert!(
+        db.execute(
+            "UPDATE person_profile_learning SET tone=?1 WHERE base='main' AND target_id='a_x'",
+            [&over],
+        )
+        .is_err()
+    );
     Ok(())
 }
 

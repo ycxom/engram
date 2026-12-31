@@ -945,8 +945,8 @@ fn opts_in_per_endpoint_and_persists_only_valid_guidance() -> Result<()> {
     )?;
     assert!(!old.learning);
     let mut e = edit(None);
-    e.personality = "文".repeat(300);
-    e.tone = "语".repeat(300);
+    e.personality = "文".repeat(2_000);
+    e.tone = "语".repeat(2_000);
     write(
         &s,
         NS,
@@ -974,7 +974,7 @@ fn opts_in_per_endpoint_and_persists_only_valid_guidance() -> Result<()> {
     assert_eq!(before["learning_status"], "学习中");
     assert!(s.finish_profile_learning(
         job,
-        Some(Draft::Impression("偏".repeat(300), "调".repeat(300)))
+        Some(Draft::Impression("偏".repeat(2_000), "调".repeat(2_000)))
     )?);
     assert!(s.next_profile_learning()?.is_none());
     drop(s);
@@ -985,9 +985,26 @@ fn opts_in_per_endpoint_and_persists_only_valid_guidance() -> Result<()> {
     assert!(p["learned_at"].as_i64().unwrap() > 0);
     let prompt = s.profile_prompt(&target().target_id)?.unwrap();
     assert_eq!(prompt, p["prompt"].as_str().unwrap());
-    assert!(prompt.chars().count() <= 900 && prompt.contains("低优先级"));
-    assert!(prompt.contains(&"文".repeat(300)) && prompt.contains(&"语".repeat(300)));
+    assert!(prompt.chars().count() <= 4_600 && prompt.contains("低优先级"));
+    assert!(prompt.contains(&"文".repeat(2_000)) && prompt.contains(&"语".repeat(2_000)));
     assert!(prompt.contains("偏偏") && prompt.contains("调调") && !prompt.contains("🌻"));
+    for limit in [512, 1200, 4600] {
+        let compact = s.actor_profile_with_limit(&actor(), NS, limit)?.unwrap();
+        assert_eq!(compact.chars().count(), limit);
+        assert!(
+            ["文文", "语语", "偏偏", "调调"]
+                .iter()
+                .all(|part| compact.contains(part))
+        );
+        let sections = compact
+            .lines()
+            .filter(|line| line.starts_with('{'))
+            .collect::<Vec<_>>();
+        assert_eq!(sections.len(), 2);
+        for line in sections {
+            serde_json::from_str::<serde_json::Value>(line)?;
+        }
+    }
     assert_eq!(s.actor_profile(&actor(), NS)?, Some(prompt));
     due(&s)?;
     assert!(s.next_profile_learning()?.is_none(), "unchanged evidence");
@@ -1167,7 +1184,11 @@ fn bindings_only_learn_their_sender_and_actors_require_authored_sources() -> Res
     let job = s.next_profile_learning()?.unwrap();
     assert_eq!(job.samples, ["第三句", "第二句", "旧版发言"]);
     assert!(s.finish_profile_learning(job, learned())?);
-    assert!(s.binding_profile(&binding)?.unwrap().contains("补充语气"));
+    assert!(
+        s.binding_profile(&binding, 512)?
+            .unwrap()
+            .contains("补充语气")
+    );
     s.settings.social.bindings.clear();
     assert!(!s.profile_prompt(&id)?.unwrap().contains("补充语气"));
     Ok(())

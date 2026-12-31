@@ -947,7 +947,7 @@ async fn save_profile(
 ) -> Result<Json<Value>, ApiError> {
     require(
         edit.valid(),
-        "请填写画像或启用自动学习，每项限 300 字，不能含非法控制字符。",
+        "请填写画像或启用自动学习，每项限 2000 字，不能含非法控制字符。",
     )?;
     profile_changed(
         state

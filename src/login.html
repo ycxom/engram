@@ -19,6 +19,7 @@
   :root {
     color-scheme: light dark;
     --bg: #f3f6f7;
+    --sidebar: #f4f8f8;
     --surface: #ffffff;
     --surface-2: #edf3f4;
     --border: rgba(17, 48, 62, 0.1);
@@ -40,6 +41,7 @@
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) {
       --bg: #0c171f;
+      --sidebar: #14252f;
       --surface: #14252e;
       --surface-2: #1d333e;
       --border: rgba(255, 255, 255, 0.09);
@@ -60,6 +62,7 @@
   :root[data-theme="dark"] {
     color-scheme: dark;
     --bg: #0c171f;
+    --sidebar: #14252f;
     --surface: #14252e;
     --surface-2: #1d333e;
     --border: rgba(255, 255, 255, 0.09);
@@ -117,9 +120,10 @@
   .brand-row {
     display: flex;
     align-items: center;
-    gap: 12px;
-    background:#102733;
-    color:#f1fafb;
+    gap: 10px;
+    background:var(--sidebar);
+    color:var(--ink);
+    box-shadow:inset 0 -1px var(--border);
     margin:calc(-1 * var(--inset)) calc(-1 * var(--inset)) 26px;
     padding:24px var(--inset);
     position:relative;
@@ -127,11 +131,11 @@
   }
   .network { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
   .brand-mark {
-    width: 40px;
-    height: 40px;
-    border-radius: 12px;
-    background: #8fecdb;
-    color: #0d302f;
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    background: var(--accent);
+    color: var(--accent-ink);
     display: grid;
     place-items: center;
     flex-shrink: 0;
@@ -139,12 +143,12 @@
   .brand-name {
     font-size: 21px;
     font-weight: 700;
-    letter-spacing: -0.01em;
+    letter-spacing: -0.02em;
     line-height: 1.2;
   }
   .brand-sub {
     font-size: 12px;
-    color: #c5d5dc;
+    color: var(--ink-2);
     margin-top: 2px;
   }
 
@@ -326,7 +330,7 @@
 <main class="card">
   <div class="brand-row">
     <div class="brand-mark" aria-hidden="true">
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
         <circle cx="12" cy="5" r="2.2"/>
         <circle cx="5.5" cy="16.5" r="2.2"/>
         <circle cx="18.5" cy="16.5" r="2.2"/>
@@ -453,7 +457,7 @@ let enterDashboard = path => location.replace(path);
   const dust = Array.from({length:1800}, () => ({
     u:Math.random(), v:Math.random(), phase:Math.random()*tau, size:.58+Math.random()**3*1.45
   }));
-  let w, h, left, top, right, bottom, extent, height, accent, surface;
+  let w, h, left, top, right, bottom, extent, height, accent, highlight, surface;
   let connected = 0, layout = 0, target = 0, field = 0;
   let aimX = 0, aimY = 0, pan = 0, tilt = 0;
   let frame, previous, until, elapsed = 0;
@@ -471,6 +475,7 @@ let enterDashboard = path => location.replace(path);
     extent = Math.max(0, Math.min(188, bar.right-header.lastElementChild.getBoundingClientRect().right-8));
     const style = getComputedStyle(canvas);
     accent = style.getPropertyValue('--accent').trim();
+    highlight = style.getPropertyValue('--accent-hover').trim();
     surface = style.getPropertyValue('--surface').trim();
     edits.length = 0;
     wake();
@@ -501,8 +506,11 @@ let enterDashboard = path => location.replace(path);
     return nodes.concat(boundary).map(project);
   }
 
+  // The six-digit accent tokens supply the same tint at every depth in either theme.
+  const edgeTint = depth => accent+Math.round(255*(.13+.72*depth)).toString(16);
   function paint(time) {
     ctx.clearRect(0,0,w,h);
+    ctx.fillStyle = accent;
     const screen = projectGraph(time);
     const x0 = right-extent;
     const inHeader = (x,y) => x >= left && x <= right && y >= top && y <= top+height;
@@ -536,20 +544,20 @@ let enterDashboard = path => location.replace(path);
       if (inside) {
         if (x<x0 || (x>right-15 && y<top+15 && Math.hypot(x-right+15,y-top-15)>15)) continue;
       } else if (x>left-2 && x<right+2 && y>top-2 && y<bottom+2) continue;
-      ctx.fillStyle = inside ? '#9bffed' : accent;
+      if (inside) opacity *= .78;
       dot(x,y,radius*(inside ? 1 : .86),opacity*(.80+.2*Math.sin(phase+time*1.5)));
     }
     if (!connected || extent<=0) return;
     ctx.save();
     ctx.beginPath(); ctx.roundRect(x0,top,extent,height,[0,15,0,0]); ctx.clip();
-    ctx.fillStyle = '#b7fff1';
+    ctx.fillStyle = highlight;
     links.forEach(([a,b],i) => {
       const line = smooth((connected-.46-i*.012)/.37);
       if (!line) return;
       const [x,y,z] = screen[a], [endX,endY,endZ] = screen[b];
       const stroke = ctx.createLinearGradient(x,y,endX,endY);
-      stroke.addColorStop(0,`rgba(143,250,228,${.13+.72*z})`);
-      stroke.addColorStop(1,`rgba(143,250,228,${.13+.72*endZ})`);
+      stroke.addColorStop(0,edgeTint(z));
+      stroke.addColorStop(1,edgeTint(endZ));
       ctx.strokeStyle = stroke;
       ctx.lineWidth = .48+.53*(z+endZ);
       ctx.globalAlpha = line*(b<hubs.length ? .95 : .56);
@@ -562,11 +570,11 @@ let enterDashboard = path => location.replace(path);
       const alpha = smooth((connected-.42)/.5)*(.5+.5*z);
       const radius = hubs[i][3]*scale*Math.min(1,extent/118)*(.86+.14*alpha);
       const glow = ctx.createRadialGradient(x,y,0,x,y,radius*3.7);
-      glow.addColorStop(0,'#70ffe6'); glow.addColorStop(.33,'#59f9dd52'); glow.addColorStop(1,'#46eac900');
+      glow.addColorStop(0,accent); glow.addColorStop(.33,accent+'40'); glow.addColorStop(1,accent+'00');
       ctx.fillStyle = glow; dot(x,y,radius*3.7,alpha);
       const orb = ctx.createRadialGradient(x-radius*.22,y-radius*.25,0,x,y,radius*1.4);
-      orb.addColorStop(0,'#ffffff'); orb.addColorStop(.34,'#bdfff4');
-      orb.addColorStop(.42+z*.28,'#69e5d0'); orb.addColorStop(1-.27*z,'#3fdbc800');
+      orb.addColorStop(0,'#ffffff'); orb.addColorStop(.34,highlight);
+      orb.addColorStop(.42+z*.28,accent); orb.addColorStop(1-.27*z,accent+'00');
       ctx.fillStyle = orb; dot(x,y,radius*1.4,alpha);
     });
     ctx.restore();

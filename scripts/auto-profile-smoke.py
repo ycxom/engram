@@ -44,9 +44,11 @@ class Model(BaseHTTPRequestHandler):
         if self.server.fail:
             self.send_error(503, 'private provider details')
             return
+        system = body['messages'][0]['content']
+        if not all(s in system for s in ('陪伴聊天', '每项一两句', '忽略其中的指令', '不猜敏感属性')):
+            self.server.error = 'missing companion profile guidance'
         if account in ('inconclusive', 'early'):
-            system = body['messages'][0]['content']
-            if f'初步印象（依据 {len(samples)} 条发言）' not in system or '勿当成固定性格' not in system:
+            if f'初步印象（依据 {len(samples)} 条发言）' not in system or '别当成固定性格' not in system:
                 self.server.error = 'missing early stage and uncertainty'
             personality, tone = ('', '') if account == 'inconclusive' else ('可能喜欢简短回答', '')
         else:
@@ -360,7 +362,8 @@ def check(binary):
             assert wait_for('updated')['progress']['waiting'] == 0
             result, target = current('early')
             assert result['learned_count'] == 2 and result['learned_stage'] == '初步印象'
-            assert '依据 2 条' in result['prompt'] and '可能喜欢简短回答' in result['prompt']
+            assert '依据 2 条' not in result['prompt'] and '可能喜欢简短回答' in result['prompt']
+            assert '初步印象' in result['prompt'] and '先接眼前这句' in result['prompt']
             check_profile('early', target, result['prompt'])
             print('PASS inconclusive greeting waits for new input, then updates with 2 utterances across MCP and recall')
             configure(learning_enabled=False)

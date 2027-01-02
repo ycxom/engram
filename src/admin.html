@@ -285,8 +285,7 @@
     white-space: nowrap;
     transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.08s ease;
   }
-  .btn:hover:not(:disabled) { background: var(--surface-2); }
-  .btn:active:not(:disabled) { transform: translateY(0.5px); }
+  .btn:hover:not(:disabled) { background-color: var(--surface-2); }
   .btn.primary {
     background: var(--accent);
     border-color: var(--accent);
@@ -294,7 +293,7 @@
     font-weight: 600;
     box-shadow: var(--shadow-sm);
   }
-  .btn.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .btn.primary:hover:not(:disabled) { background-color: var(--accent-hover); border-color: var(--accent-hover); }
   .btn.ghost {
     background: transparent;
     border-color: transparent;
@@ -307,7 +306,7 @@
     color: var(--accent);
     font-weight: 600;
   }
-  .btn.soft:hover:not(:disabled) { background: var(--accent-border); }
+  .btn.soft:hover:not(:disabled) { background-color: var(--accent-border); }
   .btn.danger {
     color: var(--danger);
     border-color: var(--danger-border);
@@ -320,7 +319,7 @@
     color: var(--accent-ink);
     font-weight: 600;
   }
-  .btn.danger-solid:hover:not(:disabled) { background: var(--danger-hover); }
+  .btn.danger-solid:hover:not(:disabled) { background-color: var(--danger-hover); }
   .btn.sm { height: 28px; padding: 0 9px; font-size: 12px; border-radius: 7px; }
   .btn.icon { width: 32px; padding: 0; }
   .btn.icon.sm { width: 28px; height: 28px; }
@@ -379,7 +378,7 @@
     font-size: 14px;
     font-weight: 500;
     text-align: left;
-    transition: background 0.14s ease, color 0.14s ease;
+    transition: background-color .28s ease, color .14s ease;
   }
   .nav button:hover { background: var(--surface-2); color: var(--ink); }
   .nav button.active {
@@ -407,8 +406,18 @@
     color: var(--accent-ink);
   }
 
-  .sidebar-spacer { flex:1; position:relative; overflow:hidden; }
-  .sidebar-spacer svg { width:100%; position:absolute; bottom:0; color:var(--accent); }
+  .sidebar-spacer { flex:1; min-height:44px; position:relative; overflow:hidden; }
+  .sidebar-spacer svg { width:100%; max-height:100%; position:absolute; bottom:0; color:var(--accent); }
+  @media (max-height:844px) {
+    .sidebar { gap:clamp(6px,12dvh - 85px,16px); }
+    .sidebar #new-memory { margin-top:0; }
+    .nav-group-label { padding-top:clamp(4px,14dvh - 104px,14px); }
+  }
+  @media (max-height:760px) {
+    .nav { gap:1px; }
+    .sidebar-foot { padding-top:4px; gap:0; }
+    .sidebar-meta { padding-block:5px; }
+  }
 
   .sidebar-meta {
     padding: 10px 10px;
@@ -935,10 +944,20 @@
   #nebula-zoom { width:5ch; text-align:center; }
   .sky-tools .btn { min-width:34px; background:transparent; border-color:transparent; color:inherit; padding:0 8px; }
   .sky-tools > div { display:flex; align-items:center; gap:4px; }
-  .sky-tools .btn[aria-pressed=true], .sky-tools .btn[aria-pressed=true]:hover:not(:disabled) { color:var(--sky-control); background:var(--sky-fact); font-weight:600; }
-  @media (any-pointer:coarse) { .sky-tools .btn { min-width:44px; min-height:44px; } }
+  #nebula-gestures { display:flex; flex-wrap:wrap; gap:4px 14px; font-size:12px; }
+  #nebula-gestures span { white-space:nowrap; }
+  #nebula-gestures b { font-weight:600; color:#edf3ff; margin-right:4px; }
+  #nebula-turn { border-right:1px solid var(--sky-line); padding-right:4px; }
+  #nebula-help summary { cursor:pointer; color:var(--sky-fact); padding:6px 0; }
+  #nebula-help[open] { max-height:42%; overflow:auto; }
+  #nebula-help p { margin:4px 0 8px; }
+  @media (any-pointer:coarse) {
+    .sky-tools .btn, #nebula-help summary { min-width:44px; min-height:44px; }
+    #nebula-help summary { padding-block:11px; }
+  }
   .sky-tools .btn:hover:not(:disabled), #nebula-links button:hover, #nebula-focus:hover { background:#293958; }
   .nebula-grid :focus-visible { outline:2px solid var(--sky-fact); }
+  #nebula-canvas.pointer-focus:focus-visible { outline:none; }
   #nebula-tip { position:absolute; pointer-events:none; max-width:min(260px,85%); max-height:60%; overflow:hidden; overflow-wrap:anywhere; background:#0a132bf5; padding:9px 12px; border:1px solid #526082; border-radius:8px; font-size:13px; }
   .nebula-info { min-width:0; min-height:0; display:flex; flex-direction:column; gap:12px; padding:16px 18px; border-left:1px solid var(--sky-line); background:linear-gradient(165deg,#15203a,#0d1428 75%); overflow-wrap:anywhere; overflow:auto; }
   .nebula-info > * { flex-shrink:0; }
@@ -975,7 +994,8 @@
     .sky-footer { padding:0 12px 12px; }
   }
   @media(max-width:660px) {
-    .sky-footer > span { display:none; }
+    #nebula-gestures { width:100%; justify-content:center; gap:4px 10px; }
+    #nebula-help[open] { max-height:none; }
     .sky-tools { margin:auto; }
     #view-nebula .page-head { gap:10px; }
     #view-nebula .head-actions { width:100%; }
@@ -992,7 +1012,8 @@
     .sky-toggle { flex-shrink:0; }
   }
   @media(max-width:360px) {
-    .sky-tools { gap:1px; }
+    .sky-tools, .sky-tools > div { gap:1px; }
+    #nebula-turn { padding-right:1px; }
     .sky-footer { padding-inline:4px; }
     .sky-header { padding-inline:12px; }
     .sky-legend { column-gap:10px; }
@@ -1981,8 +2002,15 @@
   .dash-charts { grid-template-columns:minmax(0,1.55fr) minmax(325px,1fr); }
   .composition { display:flex; align-items:center; gap:clamp(12px,1.6vw,28px); margin:auto 0; }
   .kind-ring { flex:none; display:grid; place-items:center; width:39%; max-width:160px; aspect-ratio:1; border-radius:50%; background:var(--surface-3); }
-  .kind-ring.filled { background:conic-gradient(var(--fact-dot) var(--facts),var(--summary-dot) var(--facts) var(--written),var(--message-dot) var(--written)); }
-  .kind-ring span { width:74%; aspect-ratio:1; border-radius:50%; background:var(--surface); display:grid; place-content:center; text-align:center; color:var(--ink-2); font-size:12px; }
+  .kind-ring, .learn-meter { position:relative; }
+  .fill-grains { position:absolute; pointer-events:none; z-index:1; inset:-10px 0; width:100%; height:calc(100% + 20px); }
+  .kind-ring .fill-grains { left:-12px; top:-12px; width:calc(100% + 24px); height:calc(100% + 24px); }
+  .fill-grains[hidden] { display:none; }
+  .kind-ring.filled::before {
+    content:''; position:absolute; inset:0; border-radius:inherit;
+    background:conic-gradient(var(--fact-dot) var(--facts),var(--summary-dot) var(--facts) var(--written),var(--message-dot) var(--written));
+  }
+  .kind-ring span { position:relative; z-index:1; width:74%; aspect-ratio:1; border-radius:50%; background:var(--surface); display:grid; place-content:center; text-align:center; color:var(--ink-2); font-size:12px; }
   .kind-ring strong { color:var(--ink); font-size:clamp(15px,1.5vw,22px); line-height:1.3; white-space:nowrap; }
   .dash-legend { display:grid; flex:1; min-width:0; gap:14px; }
   .dash-legend .dash-pair { font-size:13px; gap:2px 6px; }
@@ -1996,7 +2024,7 @@
   #trend-total { display:block; font-size:14px; color:var(--accent); font-weight:600; }
   #trend-chart { min-height:138px; flex:1; display:flex; border-bottom:1px solid var(--border-strong); background:linear-gradient(to bottom,var(--border) 1px, transparent 1px) 0 0/100% 33.333%; }
   .trend-day { flex:1; min-width:0; display:flex; justify-content:center; align-items:flex-end; position:relative; }
-  .trend-day i { background:color-mix(in srgb,var(--fact-dot) 55%,var(--surface)); border-radius:4px 4px 0 0; width:64%; max-width:42px; height:100%; transform-origin:bottom; transform:scaleY(var(--ratio)); }
+  .trend-day i { background:color-mix(in srgb,var(--fact-dot) 68%,var(--surface)); border-radius:4px 4px 0 0; width:64%; max-width:42px; height:calc(100% * var(--ratio)); }
   .trend-day.selected i { background:var(--accent); }
   .trend-day.selected::after { content:''; width:6px; height:6px; position:absolute; bottom:-4px; border-radius:50%; background:var(--accent); box-shadow:0 0 0 2px var(--surface); }
   #trend-control { position:relative; flex:1; display:flex; }
@@ -2088,18 +2116,59 @@
     .nav button, .sidebar-foot button, #new-memory, .mobile-bar .btn, .config-tabs button, #menu-close, #view-config .cfg-input { min-height:44px; }
     #menu-close, #menu-toggle { min-width:44px; }
   }
+  /* Keep the selection particles local to their control, under the navigation text. */
+  .config-tabs, .segmented, .subtabs { position:relative; }
+  .selection-grains { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+  .nav button > *, .nav-group-label { position:relative; z-index:1; }
+  /* Keep grain inside the coloured fill. Text, empty tracks and focus outlines stay solid. */
+  @media (forced-colors:none) and (prefers-contrast:no-preference) {
+    .trend-day i, .kind-ring.filled::before, .dist-seg, .weight-bar > *, .meter-fill,
+    .learn-meter::after, .mem-card::before, .nav::before, .subtabs button.active::after {
+      mask-image:var(--dot-grain,none),var(--dot-grain,none); mask-size:128px 96px, 107px 83px;
+      mask-position:var(--grain-offset,0px) 0, 23px 11px;
+    }
+    #learning-panel progress::-webkit-progress-value { mask-image:var(--dot-grain,none); mask-size:128px 96px; }
+    #learning-panel progress::-moz-progress-bar { mask-image:var(--dot-grain,none); mask-size:128px 96px; }
+    .brand-mark, .btn:is(.primary,.danger-solid,.soft),
+    .nav button.active .nav-badge, .person-row[aria-current=true],
+    [aria-current=true] .person-avatar, #person-profile .person-avatar, .tag:not(.neutral), .search-banner,
+    .dirty-pill, #profile-suggestion, #toast.ok, #toast.error {
+      background-image:var(--surface-grain,none); background-size:128px 96px;
+    }
+    @media (prefers-reduced-motion:reduce) {
+      .nav button.active, .config-tabs button[aria-pressed=true] { background-image:var(--surface-grain,none); background-size:128px 96px; }
+    }
+    @media (prefers-reduced-motion:no-preference) {
+      /* A few pixels of local drift, with a gentle turn at either end. */
+      @keyframes grain-current {
+        to { mask-position:calc(var(--grain-offset,0px) + 3px) -1px, 21px 12px; }
+      }
+      @keyframes grain-rise {
+        to { mask-position:var(--grain-offset,0px) -3px, 25px 10px; }
+      }
+      @keyframes grain-drift { to { background-position:2px -1px; } }
+      .kind-ring.filled::before, .dist-seg, .weight-bar > *, .meter-fill, .learn-meter::after,
+      .mem-card::before, .nav::before, .subtabs button.active::after {
+        animation:grain-current 5s ease-in-out infinite alternate;
+      }
+      #learning-panel progress::-webkit-progress-value { animation:grain-current 5s ease-in-out infinite alternate; }
+      #learning-panel progress::-moz-progress-bar { animation:grain-current 5s ease-in-out infinite alternate; }
+      .brand-mark, .btn:is(.primary,.danger-solid,.soft), .nav button.active .nav-badge,
+      .person-row[aria-current=true], [aria-current=true] .person-avatar, #person-profile .person-avatar,
+      .tag:not(.neutral), .search-banner, .dirty-pill, #profile-suggestion {
+        animation:grain-drift 6s ease-in-out infinite alternate;
+      }
+    }
+  }
   /* Keep entrances on individual panels so fixed drawers retain the viewport as their containing block. */
-  @property --ring-angle { syntax:'<angle>'; inherits:false; initial-value:360deg; }
   @media (prefers-reduced-motion:no-preference) {
     :root { --arrive:cubic-bezier(.2,.8,.2,1); --settle:cubic-bezier(.2,1.45,.4,1); }
     @keyframes reveal { from { opacity:0; } }
     @keyframes lift { from { opacity:.25; transform:translateY(9px); } }
-    @keyframes open-dialog { from { opacity:0; transform:translateY(12px) scale(.975); } }
     @keyframes inspect { from { opacity:.4; transform:translateX(24px); } }
     @keyframes trace { from { stroke-dashoffset:1; } to { stroke-dashoffset:0; } }
     @keyframes connect { from { transform:scale(.3); opacity:0; } 65% { transform:scale(1.45); } }
-    @keyframes sweep { from { --ring-angle:0deg; } to { --ring-angle:360deg; } }
-    @keyframes grow { from { transform:scaleY(0); } }
+    @keyframes grow { from { height:0; } }
     @keyframes acknowledge { from { transform:scale(.93); } }
     @keyframes spin { to { transform:rotate(1turn); } }
     @keyframes theme-wave {
@@ -2111,15 +2180,11 @@
 
     .sidebar-spacer path { stroke-dasharray:1; animation:trace 1.1s var(--arrive) both; }
     .sidebar-spacer circle { transform-box:fill-box; transform-origin:center; animation:connect .5s .15s both; }
-    .sidebar-spacer svg > circle { animation-delay:.36s; }
-    .sidebar-spacer svg > circle:last-child { animation-delay:.49s; }
+    .sidebar-spacer .hub { animation-delay:.36s; }
     .nav::before { transition:transform .32s var(--arrive); }
     .nav svg, #new-memory svg, .dash-metric svg, .person-avatar { transition:transform .24s var(--settle); }
     .nav button.active svg { transform:scale(1.1); }
-    .btn:active:not(:disabled) { transform:scale(.97); }
     .config-tabs button { transition:color .14s, background-color .14s; }
-    .config-tabs button[aria-pressed=true], .segmented button.active { animation:acknowledge .22s var(--settle); }
-    .subtabs button.active::after { animation:reveal .18s; }
     .view:not([hidden]) > .page-head, .dash-cards, .kpi-grid, #view-config [data-section]:not([hidden]),
     #learn-help[open] p, #learn-details[open] .sample-tools { animation:lift .26s var(--arrive) backwards; }
     .dash-charts > section, #dashboard-learning { animation:lift .34s var(--arrive) .04s backwards; }
@@ -2130,18 +2195,15 @@
     .mem-card:nth-child(n+5) { animation-delay:70ms; }
     .inspector.drawer-open { animation:inspect .23s var(--arrive); }
     #person-profile, .inspector-shell, .audit-pane, #learn-error, #dash-error { animation:reveal .2s; }
-    dialog[open] { animation:open-dialog .22s var(--arrive); }
+    dialog[open] { animation:reveal .22s var(--arrive); }
     dialog[open]::backdrop, .sidebar-backdrop.show { animation:reveal .16s; }
 
-    .trend-day i { animation:grow .46s var(--arrive) var(--delay) backwards; transition:background-color .12s, transform .34s var(--arrive); }
+    .trend-day i { animation:grow .46s var(--arrive) var(--delay) backwards, grain-rise 5.5s ease-in-out infinite alternate; transition:background-color .12s, height .34s var(--arrive); }
     .trend-day.selected::after { animation:acknowledge .18s var(--settle); }
-    .kind-ring.filled { position:relative; }
-    .kind-ring.filled::before {
+    .kind-ring.filling::after {
       content:''; position:absolute; inset:0; border-radius:inherit;
-      background:conic-gradient(transparent var(--ring-angle,360deg),var(--surface-3) 0);
-      animation:sweep .74s .08s var(--arrive) backwards;
+      background:conic-gradient(transparent calc(var(--front) * 1turn),var(--surface-3) 0);
     }
-    .kind-ring span { position:relative; }
     .dash-legend .dash-pair { transition:color .16s; }
     .dash-legend b::before { transition:transform .24s var(--settle); }
     #learn-start[aria-busy=true] svg { display:none; }
@@ -2150,9 +2212,9 @@
       border-radius:50%; animation:spin .8s linear infinite;
     }
     @media (forced-colors:none) {
-      .learn-meter { position:relative; border-radius:10px; background:var(--surface-3); margin:10px 0 14px; }
+      .learn-meter { border-radius:10px; background:var(--surface-3); margin:10px 0 14px; }
       #learning-panel #learn-progress { margin:0; opacity:0; }
-      .learn-meter::after { content:''; position:absolute; inset:0; background:var(--fact-dot); border-radius:inherit; transform-origin:left; transform:scaleX(var(--coverage,0)); transition:transform .55s var(--arrive); }
+      .learn-meter::after { content:''; position:absolute; inset:0 auto 0 0; width:calc(100% * var(--front,var(--coverage,0))); background:var(--fact-dot); border-radius:inherit; }
     }
     @media (hover:hover) and (pointer:fine) {
       #new-memory:hover svg { transform:rotate(90deg); }
@@ -2162,18 +2224,70 @@
     }
     @media (max-width:860px) {
       .sidebar { transition:transform .17s ease-in, visibility 0s .17s; }
+      .sidebar.transferring:not(.open) { transition-delay:.18s,.35s; }
       .sidebar:not(.open) { pointer-events:none; }
       .sidebar.open { transition:transform .28s var(--arrive), visibility 0s; }
     }
   }
   @media(prefers-reduced-motion:reduce) {
     *, *::before, *::after { transition:none !important; animation:none !important; scroll-behavior:auto !important; }
-    .btn:active:not(:disabled), .kpi-card.clickable:hover { transform:none; }
+    .kpi-card.clickable:hover { transform:none; }
   }
 </style>
 </head>
 <body>
 <script>
+// Reuse the same two textures in motion, without generating new noise each frame.
+(() => {
+  const tile = document.createElement('canvas');
+  tile.width = 256; tile.height = 192;
+  const ctx = tile.getContext('2d');
+  if (!ctx) return;
+  ctx.scale(2,2);
+  for (const data of [true,false]) {
+    ctx.clearRect(0,0,128,96);
+    if (data) {
+      ctx.fillStyle = 'rgba(0,0,0,.25)';
+      ctx.fillRect(0,0,128,96);
+    }
+    for (let i=0; i<(data ? 4200 : 3700); i++) {
+      ctx.fillStyle = data || Math.random()<.5 ? '#000' : '#fff';
+      ctx.globalAlpha = data ? .65+Math.random()*.35 : .04+Math.random()*.085;
+      ctx.beginPath();
+      ctx.arc(Math.random()*128,Math.random()*96,.48+Math.random()*.52,0,2*Math.PI);
+      ctx.fill();
+    }
+    document.documentElement.style.setProperty(data ? '--dot-grain' : '--surface-grain',`url(${tile.toDataURL()})`);
+  }
+})();
+
+// Sample visible panel borders for the one-time arrival from the login page.
+function memoryOutline(panels, spacing) {
+  const targets = [];
+  for (const el of panels) {
+    const box = el.getBoundingClientRect();
+    const {width:w,height:h} = box;
+    if (!w || !h || box.right<=0 || box.left>=innerWidth || box.top>=innerHeight || box.bottom<=0) continue;
+    const ring = el.classList.contains('kind-ring');
+    const length = ring ? w*Math.PI : (w+h)*2;
+    const steps = Math.ceil(length/spacing);
+    for (let i=0; i<steps; i++) {
+      const d = length*i/steps, angle = i/steps*2*Math.PI;
+      let x,y;
+      if (ring) {
+        x=w*(.5+.45*Math.cos(angle)); y=h*(.5+.45*Math.sin(angle));
+      } else if (d<w) { x=d; y=0; }
+      else if (d<w+h) { x=w; y=d-w; }
+      else if (d<length-h) { x=length-h-d; y=h; }
+      else { x=0; y=length-d; }
+      const u=x/w, v=y/h;
+      x+=box.left; y+=box.top;
+      if (x>0 && x<innerWidth && y>0 && y<innerHeight) targets.push({el,u,v,x,y});
+    }
+  }
+  return targets;
+}
+
 // Continue the login burst once, before the dashboard's first paint.
 (() => {
   let cloud;
@@ -2196,6 +2310,7 @@
   const scale = Math.min(devicePixelRatio,2,Math.sqrt(4000000/(w*h)));
   canvas.width = Math.round(w*scale); canvas.height = Math.round(h*scale);
   ctx.setTransform(canvas.width/w,0,0,canvas.height/h,0,0);
+  canvas.id = 'dashboard-arrival';
   canvas.setAttribute('aria-hidden','true');
   canvas.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;z-index:1000;pointer-events:none';
   const style = getComputedStyle(document.documentElement);
@@ -2236,28 +2351,9 @@
       if (animation.animationName==='lift') animation.finish();
     }
     // Measure visible panels only, including the compact navigation on phones.
-    const targets = [];
     const selector = '.brand-mark, #new-memory, .nav button, .mobile-bar, #view-dashboard .page-head, .dash-metric, .dash-box, .kind-ring';
     const panels = [...document.querySelectorAll(selector)];
-    for (const el of panels) {
-      const box = el.getBoundingClientRect();
-      if (!box.width || !box.height || box.right<=0 || box.top>=h || box.bottom<=0) continue;
-      const ring = el.classList.contains('kind-ring');
-      const length = ring ? box.width*Math.PI : (box.width+box.height)*2;
-      const steps = Math.ceil(length/5);
-      for (let i=0; i<steps; i++) {
-        const d = length*i/steps, angle = i/steps*2*Math.PI;
-        let x,y;
-        if (ring) {
-          x = box.width*(.5+.45*Math.cos(angle)); y = box.height*(.5+.45*Math.sin(angle));
-        } else if (d<box.width) { x=d; y=0; }
-        else if (d<box.width+box.height) { x=box.width; y=d-box.width; }
-        else if (d<length-box.height) { x=length-box.height-d; y=box.height; }
-        else { x=0; y=length-d; }
-        x+=box.left; y+=box.top;
-        if (x>0 && x<w && y>0 && y<h) targets.push({el,u:(x-box.left)/box.width,v:(y-box.top)/box.height,y});
-      }
-    }
+    const targets = memoryOutline(panels,5);
     if (!targets.length) return finish();
     particles.forEach((p,i) => {
       const target = targets[Math.floor(i*targets.length/particles.length)];
@@ -2359,11 +2455,7 @@
     </nav>
 
     <div class="sidebar-spacer" aria-hidden="true">
-      <svg viewBox="0 0 200 108" fill="currentColor">
-        <path pathLength="1" fill="none" stroke="currentColor" opacity=".22" d="M0 79 32 49 62 66 97 44 119 78 152 56 200 69M32 49 45 98 62 66 119 78 180 96 152 56 176 23 97 44 66 12 32 49M66 12 62 66 152 56 133 19 97 44"/>
-        <g opacity=".55"><circle cx="32" cy="49" r="3"/><circle cx="62" cy="66" r="4"/><circle cx="119" cy="78" r="2.5"/><circle cx="176" cy="23" r="2"/><circle cx="66" cy="12" r="1.5"/><circle cx="133" cy="19" r="1.5"/><circle cx="45" cy="98" r="2"/><circle cx="180" cy="96" r="1.5"/></g>
-        <circle cx="97" cy="44" r="4"/><circle cx="152" cy="56" r="3"/>
-      </svg>
+      <svg viewBox="0 0 200 108" fill="currentColor"></svg>
     </div>
 
     <div class="sidebar-meta">
@@ -2438,7 +2530,7 @@
         <section class="dash-box" aria-labelledby="kinds-title">
           <div class="dash-header"><h2 id="kinds-title">记忆分布</h2><span class="dash-note" id="dash-chars">—</span></div>
           <div class="composition">
-            <div class="kind-ring" aria-hidden="true"><span><strong id="kind-total">—</strong>条记忆</span></div>
+            <div class="kind-ring" aria-hidden="true"><canvas class="fill-grains" hidden></canvas><span><strong id="kind-total">—</strong>条记忆</span></div>
             <div class="dash-legend">
               <div class="dash-pair"><b>事实</b><span id="dash-fact">—</span></div>
               <div class="dash-pair"><b class="summary">摘要</b><span id="dash-summary">—</span></div>
@@ -2464,7 +2556,7 @@
           <div class="dash-grid">
             <div>
               <div class="dash-pair"><div class="inline-row"><span class="dash-note">学习覆盖率</span><strong id="learn-percent">—</strong></div><span id="learn-ratio" class="dash-note">正在统计符合条件的账号和绑定…</span></div>
-              <div class="learn-meter"><progress id="learn-progress" aria-label="画像学习覆盖率" value="0" max="1"></progress></div>
+              <div class="learn-meter"><progress id="learn-progress" aria-label="画像学习覆盖率" value="0" max="1"></progress><canvas class="fill-grains" aria-hidden="true" hidden></canvas></div>
               <dl class="learn-stats">
                 <div><dt>待学习</dt><dd id="learn-pending">—</dd></div>
                 <div><dt>学习中</dt><dd id="learn-running">—</dd></div>
@@ -2776,16 +2868,14 @@
             <label class="sky-toggle" title="显示本次载入的全部关系"><input type="checkbox" id="nebula-all">全部关系</label>
           </div>
           <div class="sky-map">
-            <canvas id="nebula-canvas" tabindex="0" role="img" aria-label="记忆星云图，可通过当前节点选择框逐个浏览节点和关联" aria-describedby="nebula-help"></canvas>
+            <canvas id="nebula-canvas" tabindex="0" role="img" aria-label="记忆星云图，可通过当前节点选择框逐个浏览节点和关联" aria-describedby="nebula-gestures nebula-keys"></canvas>
             <canvas id="sky-lights" aria-hidden="true"></canvas>
             <div id="nebula-tip" hidden></div>
           </div>
           <div class="sky-footer">
             <span id="nebula-gestures"></span>
             <div class="sky-tools" role="group" aria-label="视图控制">
-              <div id="nebula-drag" role="group" aria-label="三维拖动方式">
-              <button class="btn" id="nebula-pan" aria-pressed="true" title="拖动平移">平移</button>
-              <button class="btn" id="nebula-rotate" aria-pressed="false" title="拖动旋转，也可按住 Shift 拖动">旋转</button>
+              <div id="nebula-turn" role="group" aria-label="分步旋转">
               <button class="btn" id="nebula-left" aria-label="向左旋转" title="向左旋转"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13 3 9l5-4M3 9h10a6 6 0 0 1 0 12h-3"/></svg></button>
               <button class="btn" id="nebula-right" aria-label="向右旋转" title="向右旋转"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m16 13 5-4-5-4m5 4H11a6 6 0 0 0 0 12h3"/></svg></button>
               </div>
@@ -2804,7 +2894,12 @@
           <button class="btn" id="nebula-open">查看完整记忆 <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></button>
           <div id="nebula-link-count"></div>
           <div id="nebula-links"></div>
-          <p id="nebula-help"></p>
+          <details id="nebula-help">
+            <summary>操作与图例说明</summary>
+            <p id="nebula-keys"></p>
+            <p id="nebula-guide"></p>
+            <p>实时调用会点亮命中的星点，流光沿已有关系传播。「图外」表示记忆未载入。</p>
+          </details>
         </aside>
       </div>
     </section>
@@ -3405,13 +3500,102 @@
   // ---- Mobile Sidebar & Inspector Backdrop ----
   const narrowMenu = window.matchMedia('(max-width:860px)');
   const nav = $('.nav');
+  function sidebarNetwork() {
+    const svg = $('.sidebar-spacer svg');
+    // Original silhouette, with a depth and a radius per node. The last two points
+    // carry the two connections that extend to the edge of the illustration.
+    const nodes = [
+      [32,49,-24,3], [62,66,35,3.6], [97,44,46,4], [119,78,-15,2.5], [152,56,17,3],
+      [176,23,-28,2], [66,12,-21,1.8], [133,19,26,1.7], [45,94,-12,2], [180,91,-34,1.8],
+      [5,79,3,1.4], [195,69,-8,1.4]
+    ];
+    const links = [[10,0],[0,1],[1,2],[2,3],[3,4],[4,11],[0,8],[8,1],[1,3],[3,9],
+      [9,4],[4,5],[5,2],[2,6],[6,0],[6,1],[1,4],[4,7],[7,2]];
+    svg.innerHTML = links.map(() => '<path pathLength="1" stroke="currentColor"/>').join('') +
+      nodes.map(n => `<circle class="${n[3]>=3.5 ? 'hub' : ''}"/>`).join('');
+    const paths = $$('path',svg), circles = $$('circle',svg);
+    let yaw = 0, pitch = 0, turn, frame, visible = false, last = 0;
+    function project(time) {
+      const cy = Math.cos(yaw), sy = Math.sin(yaw);
+      const tilt = pitch+Math.sin(time*.00042)*.017;
+      const cp = Math.cos(tilt), sp = Math.sin(tilt);
+      let top = -50, bottom = 50, halfWidth = 97;
+      const points = nodes.map(([u,v,z,r]) => {
+        const x = u-100, y = v-54, depth = z*cy-x*sy;
+        const distance = depth*cp+y*sp, scale = 330/(330-distance);
+        const px = (x*cy+z*sy)*scale, py = (y*cp-depth*sp)*scale;
+        const light = Math.max(0,Math.min(1,.5+distance/160));
+        const radius = r*scale*(.79+.41*light);
+        top = Math.min(top,py-radius);
+        bottom = Math.max(bottom,py+radius);
+        halfWidth = Math.max(halfWidth,Math.abs(px)+radius);
+        return {x:px, y:py, radius, light};
+      });
+      // Frame the entire graph even when an outer node swings towards us.
+      const fit = Math.min(97/halfWidth,100/(bottom-top));
+      points.forEach((p,i) => {
+        p.x = 100+p.x*fit;
+        p.y = 54+(p.y-(bottom+top)/2)*fit;
+        const dot = circles[i];
+        dot.setAttribute('cx',p.x); dot.setAttribute('cy',p.y);
+        dot.setAttribute('r',p.radius*fit);
+        dot.setAttribute('opacity',.3+.7*p.light);
+      });
+      links.forEach(([a,b],i) => {
+        const p = points[a], q = points[b], path = paths[i];
+        path.setAttribute('d',`M${p.x} ${p.y}L${q.x} ${q.y}`);
+        path.setAttribute('opacity',.06+.18*(p.light+q.light));
+      });
+    }
+    function draw(now) {
+      frame = requestAnimationFrame(draw);
+      if (!turn && now-last<64) return;
+      last = now;
+      if (turn) {
+        const t = Math.min(1,Math.max(0,(now-turn.start)/turn.duration));
+        const ease = 1-(1-t)**3;
+        yaw = turn.yaw+turn.angle*ease;
+        pitch = turn.pitch*(1-ease)+turn.tilt*ease+Math.sin(t*Math.PI)*turn.lift;
+        if (t===1) turn = null;
+      }
+      project(now);
+    }
+    function update() {
+      cancelAnimationFrame(frame);
+      if (!visible || reducedMotion.matches || document.hidden) {
+        turn = null;
+        project(0);
+      } else frame = requestAnimationFrame(draw);
+    }
+    new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting && entry.intersectionRect.height>0 && entry.intersectionRect.width>0;
+      update();
+    }, {threshold:.01}).observe(svg);
+    reducedMotion.addEventListener('change',update);
+    document.addEventListener('visibilitychange',update);
+    // Read the old selection before the button switches views. Retarget from the
+    // last rendered pose, including on rapid clicks and keyboard activation.
+    const buttons = $$('button',nav);
+    $('#sidebar').addEventListener('click',event => {
+      if (!visible || reducedMotion.matches || document.hidden) return;
+      const index = buttons.indexOf(event.target.closest('button'));
+      const step = index<0 ? 0 : index-buttons.indexOf($('.active',nav));
+      const direction = Math.sign(step) || (event.detail && event.clientX<svg.getBoundingClientRect().left+svg.clientWidth/2 ? -1 : 1);
+      const distance = Math.min(5,Math.abs(step));
+      turn = {yaw,pitch,start:performance.now(),duration:narrowMenu.matches && index>=0 ? 260 : 620+distance*38,
+        angle:direction*(.76+distance*.15),tilt:index<0 ? 0 : (index-3)*.037,lift:direction*.14};
+    },true);
+    project(0);
+  }
+  sidebarNetwork();
   function positionNavMarker() {
     const selected = $('button.active', nav);
     nav.style.setProperty('--nav-position', `${selected.offsetTop + selected.offsetHeight / 2}px`);
   }
   if (window.ResizeObserver) new ResizeObserver(positionNavMarker).observe(nav);
-  function setSidebarOpen(open) {
+  function setSidebarOpen(open, transferring=false) {
     const wasOpen = $('#sidebar').classList.contains('open');
+    $('#sidebar').classList.toggle('transferring', wasOpen && transferring && narrowMenu.matches);
     $('#sidebar').inert = !open && narrowMenu.matches;
     $('#sidebar').classList.toggle('open', open);
     $('#sidebar-backdrop').classList.toggle('show', open);
@@ -3500,6 +3684,90 @@
     trendSlider.value = Math.floor((e.clientX - r.left) / r.width * trend.length);
     inspectDay();
   };
+  // The CSS fill owns the exact final value. Only the travelling edge needs a canvas.
+  const grainMotion = matchMedia('(prefers-reduced-motion:no-preference) and (forced-colors:none) and (prefers-contrast:no-preference)');
+  function particleFill(track) {
+    const ring = track.classList.contains('kind-ring');
+    const canvas = $('.fill-grains',track), ctx = canvas.getContext('2d');
+    let target = 0, front = 0, visible = false, frame;
+    function finish() {
+      cancelAnimationFrame(frame);
+      front = target;
+      canvas.hidden = true;
+      track.classList.remove('filling');
+      track.style.removeProperty('--front');
+    }
+    function paint() {
+      cancelAnimationFrame(frame);
+      if (!ctx || !grainMotion.matches || document.hidden || target <= front) return finish();
+      if (!visible) return;
+      const base = front, delta = target-base;
+      const style = getComputedStyle(track);
+      const colors = ['fact','summary','message'].map(k => style.getPropertyValue(`--${k}-dot`).trim());
+      const facts = parseFloat(style.getPropertyValue('--facts'))/100;
+      const written = parseFloat(style.getPropertyValue('--written'))/100;
+      const w = track.clientWidth, h = track.clientHeight, scale = Math.min(devicePixelRatio,2);
+      const width = ring ? w+24 : w, height = ring ? h+24 : h+20;
+      canvas.width = Math.round(width*scale); canvas.height = Math.round(height*scale);
+      ctx.scale(scale,scale);
+      const area = ring ? Math.PI*w*w*.113 : delta*w*h;
+      const dots = Array.from({length:Math.min(2200,Math.ceil(area*.32))}, () => ({
+        u:Math.random(), v:Math.random()-.5, spread:Math.random(), r:.48+Math.random()**2*1.04
+      }));
+      const arrival = $('#dashboard-arrival'), duration = ring ? 1160 : 380+540*Math.sqrt(delta);
+      let start;
+      canvas.hidden = false;
+      track.style.setProperty('--front',base);
+      track.classList.add('filling');
+      function draw(now) {
+        // Let the login particles finish assembling the dashboard first.
+        if (arrival?.isConnected) { frame = requestAnimationFrame(draw); return; }
+        start ??= now;
+        const t = (now-start)/duration;
+        if (t>=1) return finish();
+        // Gradually lock each dot into the same colour and position as the texture beneath it.
+        const edge = (t*t*(3-2*t))*1.09;
+        front = base+delta*Math.min(1,edge);
+        track.style.setProperty('--front',front);
+        ctx.clearRect(0,0,width,height);
+        for (const p of dots) {
+          const gap = p.u-edge;
+          if (gap<-.09 || gap>.29) continue;
+          const flight = Math.max(0,gap/.29), scatter = flight*flight*(.4+.6*p.spread);
+          const pos = base+delta*p.u;
+          let x,y;
+          if (ring) {
+            const angle = pos*2*Math.PI-Math.PI/2-scatter*.65;
+            const radius = w*(.435+.13*p.v)+scatter*14;
+            x = width/2+Math.cos(angle)*radius; y = height/2+Math.sin(angle)*radius;
+          } else {
+            x = w*(pos-scatter*delta*.18);
+            y = height/2+p.v*(h+22*scatter);
+          }
+          ctx.fillStyle = !ring || pos<facts ? colors[0] : pos<written ? colors[1] : colors[2];
+          ctx.globalAlpha = Math.min(1,1+gap/.09)*(1-flight*flight);
+          ctx.beginPath(); ctx.arc(x,y,p.r,0,Math.PI*2); ctx.fill();
+        }
+        frame = requestAnimationFrame(draw);
+      }
+      frame = requestAnimationFrame(draw);
+    }
+    // Wait for the first scroll into view on compact screens. Polls never replay a settled fill.
+    new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting;
+      if (visible) paint();
+      else if (!canvas.hidden) finish();
+    }, {rootMargin:'32px 0px'}).observe(track);
+    grainMotion.addEventListener('change',finish);
+    document.addEventListener('visibilitychange',finish);
+    return value => {
+      if (target===value) return;
+      target = value;
+      paint();
+    };
+  }
+  const fillRing = particleFill($('.kind-ring')), fillLearning = particleFill($('.learn-meter'));
+
   function showDashboard(data) {
     const s = data.stats;
     $('#namespace').textContent = s.namespace;
@@ -3523,6 +3791,7 @@
     ring.classList.toggle('filled', s.memories > 0);
     ring.style.setProperty('--facts', `${100 * s.facts / (s.memories || 1)}%`);
     ring.style.setProperty('--written', `${100 * (s.facts + s.summaries) / (s.memories || 1)}%`);
+    fillRing(s.memories ? 1 : 0);
     $('#kind-total').textContent = s.memories < 1000000 ? fmtNum(s.memories) :
       s.memories.toLocaleString('zh-CN', { notation:'compact', maximumSignificantDigits:3 });
     allDays = data.trend;
@@ -3545,6 +3814,7 @@
         const day = document.createElement('div');
         day.className = 'trend-day';
         day.style.setProperty('--delay', `${i * 18}ms`);
+        day.style.setProperty('--grain-offset', `${i * 37}px`);
         day.append(document.createElement('i'));
         return day;
       }));
@@ -3676,6 +3946,7 @@
     bar.max = p.total || 1;
     bar.value = p.learned;
     bar.parentElement.style.setProperty('--coverage', bar.position);
+    fillLearning(bar.position);
     bar.setAttribute('aria-valuetext', ratio);
     $('#learn-pending').textContent = fmtNum(p.pending);
     $('#learn-running').textContent = fmtNum(p.in_flight);
@@ -5134,7 +5405,8 @@
   function drawConnections(ctx, highlight) {
     for (const e of edges) {
       const {a,b} = e, active = focused && (a === selectedStar || b === selectedStar);
-      if (highlight !== active || (!active && !allLinks.checked && !e.overview)) continue;
+      const hover = hoverStar===a || hoverStar===b;
+      if (highlight !== (active || hover) || (!highlight && !allLinks.checked && !e.overview)) continue;
       const bridge = a.group !== b.group;
       ctx.beginPath();
       ctx.moveTo(a.px,a.py);
@@ -5143,9 +5415,9 @@
         const bend = ((a.id+b.id)%2 ? -.15 : .15);
         ctx.quadraticCurveTo(a.px+dx/2-dy*bend,a.py+dy/2+dx*bend,b.px,b.py);
       } else ctx.lineTo(b.px,b.py);
-      ctx.lineWidth = active ? 1.7 : bridge ? 1.1 : .9;
-      ctx.strokeStyle = active ? '#fff1bf' : bridge ? '#c7c1ff' : '#98c3ff';
-      ctx.globalAlpha = active ? .88 : (focused ? .22 : 1) * (e.overview ? (bridge ? .42 : .38) : .13);
+      ctx.lineWidth = active ? 1.7 : hover ? 1.4 : bridge ? 1.1 : .9;
+      ctx.strokeStyle = active ? '#fff1bf' : hover ? '#b6eaff' : bridge ? '#c7c1ff' : '#98c3ff';
+      ctx.globalAlpha = active ? .88 : hover ? .8 : (focused ? .22 : 1) * (e.overview ? (bridge ? .42 : .38) : .13);
       if (e.origin === 'vector') ctx.setLineDash([4,4]);
       ctx.stroke();
       if (e.origin === 'vector') ctx.setLineDash([]);
@@ -5156,8 +5428,8 @@
   function drawNode(ctx,n) {
     const {px:x,py:y,r,color} = n;
     const current = n === selectedStar, hub = n === n.group.hub && n.group.members.length>1;
-    const lit = !focused || current || neighbors.has(n);
-    ctx.globalAlpha = lit ? Math.min(1,.36+.6*n.depth) : .25;
+    const lit = !focused || current || neighbors.has(n) || hoverStar===n;
+    ctx.globalAlpha = current || hoverStar===n ? 1 : lit ? Math.min(1,.96+1.5*(n.depth-1)) : .25;
     if (mode === '3d' || current || hub) {
       const halo = r*(hub ? 6.8 : 3.8);
       const glow = ctx.createRadialGradient(x,y,0,x,y,halo);
@@ -5240,16 +5512,45 @@
     }
     return tile;
   }
-  const cloud=cloudTexture();
-  function drawGroups(ctx,w,h) {
+  // 星尘只作远景。两层纹理随镜头错位，静止时不需要动画循环。
+  function dustTexture() {
+    const tile=document.createElement('canvas'); tile.width=tile.height=512;
+    const ctx=tile.getContext('2d');
+    for (let i=1;i<=310;i++) {
+      const x=512*((i*.754877666)%1), y=512*((i*.569840296)%1);
+      ctx.fillStyle=i%4 ? '#b6cdff' : '#c3afff';
+      ctx.globalAlpha=.08+.36*(i%13)/12;
+      ctx.beginPath(); ctx.arc(x,y,.3+.55*(i%7)/6,0,Math.PI*2); ctx.fill();
+    }
+    return tile;
+  }
+  const cloud=cloudTexture(), dust=dustTexture();
+  function drawDust(ctx,w,h) {
+    ctx.save();
+    for (const layer of [1,2]) {
+      const speed = reducedMotion.matches ? 0 : layer;
+      const x = speed*(panX*.045+yaw*512/(2*Math.PI)), y = speed*(panY*.045-pitch*512/(2*Math.PI));
+      ctx.globalAlpha=layer===1 ? .55 : .92;
+      for (let i=(x+layer*177)%512-512;i<w;i+=512) {
+        for (let j=y%512-512;j<h;j+=512) ctx.drawImage(dust,i,j);
+      }
+    }
+    ctx.restore();
+  }
+  function skyProjector(w,h) {
     const ca = Math.cos(yaw), sa = Math.sin(yaw), cb = Math.cos(pitch), sb = Math.sin(pitch);
     const camera = Math.max(w,h)*2.1;
-    const nodes = [...stars.values()];
-    for (const n of nodes) {
+    return n => {
       const x = ca*n.sx+sa*n.sz, z = ca*n.sz-sa*n.sx;
       n.depth = camera/(camera-(sb*n.sy+cb*z));
       n.x = x*n.depth;
       n.y = (cb*n.sy-sb*z)*n.depth;
+    };
+  }
+  function drawGroups(ctx,w,h) {
+    const nodes = [...stars.values()], project = skyProjector(w,h);
+    for (const n of nodes) {
+      project(n);
       n.r = Math.max(1.25,n.radius*n.depth*Math.min(2.3,Math.sqrt(zoom)));
     }
     if (centerPending) { panX = -selectedStar.x*zoom; panY = -selectedStar.y*zoom; }
@@ -5258,24 +5559,46 @@
       n.py = h/2 + panY + n.y*zoom;
     }
     if (mode==='3d') {
+      drawDust(ctx,w,h);
       ctx.save();ctx.globalCompositeOperation='lighter';
-      ctx.globalAlpha=(focused ? .22 : .58)*Math.min(1,w*h/410000*zoom);
+      ctx.globalAlpha=(focused ? .3 : .7)*Math.min(1,.48+w*h/650000*zoom);
       for (const g of groups) {
         if (!g.hub || g.members.length<4) continue;
-        const {px,py,depth}=g.hub, r=Math.min(280,(44+12*Math.sqrt(g.members.length))*depth*Math.sqrt(zoom));
-        ctx.drawImage(cloud,px-r,py-.78*r,2*r,1.56*r);
+        const {px,py,depth}=g.hub, r=Math.min(340,(88+19*Math.sqrt(g.members.length))*depth*Math.sqrt(zoom));
+        ctx.save(); ctx.translate(px,py); ctx.rotate(-.48+.35*Math.sin(yaw));
+        const ry=r*(.65+.2*Math.sin(pitch));
+        ctx.drawImage(cloud,-r,-ry,2*r,2*ry); ctx.restore();
       }
       ctx.restore();
     }
     drawConnections(ctx,false);
-    if (focused) drawConnections(ctx,true);
+    if (focused || hoverStar) drawConnections(ctx,true);
     nodes.sort((a,b) => a.depth-b.depth);
     for (const n of nodes) {
       if (n === selectedStar || n.px < -36 || n.py < -36 || n.px>w+36 || n.py>h+36) continue;
       drawNode(ctx,n);
     }
     drawNode(ctx,selectedStar);
+    drawSkySelection(ctx);
     drawLabels(ctx,w,h);
+  }
+
+  let selectionTime = -Infinity;
+  function drawSkySelection(ctx) {
+    const t = (performance.now()-selectionTime)/420;
+    ctx.save();
+    if (t<1 && !reducedMotion.matches) {
+      const {px,py,r}=selectedStar;
+      ctx.strokeStyle='#ffe1a0'; ctx.lineWidth=2-t; ctx.globalAlpha=1-t;
+      ctx.beginPath(); ctx.arc(px,py,r+7+26*(1-(1-t)**3),0,2*Math.PI); ctx.stroke();
+      redraw();
+    }
+    if (hoverStar) {
+      const {px,py,r}=hoverStar;
+      ctx.globalAlpha=1; ctx.strokeStyle='#b6eaff'; ctx.lineWidth=1.6;
+      ctx.setLineDash([4,3]); ctx.beginPath(); ctx.arc(px,py,r+11,0,2*Math.PI); ctx.stroke();
+    }
+    ctx.restore();
   }
 
   let centerPending = false;
@@ -5283,7 +5606,9 @@
     frame = null;
     const w = sky.clientWidth, h = sky.clientHeight;
     if (!w || !h || !selectedStar) return;
-    if (wheelZoom) advanceSkyZoom(performance.now());
+    const now = performance.now();
+    if (wheelZoom) advanceSkyZoom(now);
+    if (skyMotion) advanceSkyMotion(now);
     const dpi = Math.min(devicePixelRatio, 2);
     if (sky.width !== Math.round(w*dpi)) sky.width = Math.round(w*dpi);
     if (sky.height !== Math.round(h*dpi)) sky.height = Math.round(h*dpi);
@@ -5317,8 +5642,9 @@
       ctx.moveTo(a.px, a.py);
       ctx.lineTo(b.px, b.py);
       ctx.setLineDash(edge.manual ? [] : [4, 4]);
-      ctx.strokeStyle = active ? '#e5f4ff' : '#91adf3';
-      ctx.globalAlpha = active ? 0.9 : 0.17;
+      const hover = hoverStar===a || hoverStar===b;
+      ctx.strokeStyle = active ? '#fff1bf' : hover ? '#b6eaff' : '#91adf3';
+      ctx.globalAlpha = active ? .9 : hover ? .8 : .17;
       ctx.lineWidth = active ? 1.45 : 1;
       ctx.stroke();
     }
@@ -5360,6 +5686,7 @@
       ctx.restore();
     }
     ctx.globalAlpha = 1;
+    drawSkySelection(ctx);
     const {px:x,py:y,r,id} = selectedStar;
     if (x<0 || y<0 || x>w || y>h) return;
     ctx.strokeStyle = '#f6fbff';
@@ -5388,10 +5715,14 @@
     ctx.fillText(label,left+8,top+15);
   }
   function redraw() {
-    tip.hidden = true;
     if (!frame) frame = requestAnimationFrame(drawSky);
   }
-  new ResizeObserver(() => { layoutDirty = true; redraw(); }).observe(sky);
+  new ResizeObserver(() => {
+    cancelSkyMotion();
+    layoutDirty = true;
+    if (focused) centerPending = true;
+    redraw();
+  }).observe(sky);
 
   function openSkyMemory(id, scoped = mode!=='semantic' && skyScope.value) {
     if (scoped) {
@@ -5445,10 +5776,15 @@
   }
 
   function selectStar(node, center = false, highlight = true) {
-    wheelZoom = null;
+    cancelSkyMotion();
+    selectionTime = highlight && !reducedMotion.matches ? performance.now() : -Infinity;
     selectedStar = node;
     nodePicker.value = node.id;
-    centerPending = center;
+    centerPending = center && layoutDirty;
+    if (center && !layoutDirty) {
+      const x = mode==='semantic' ? node.sx : node.x, y = mode==='semantic' ? node.sy : node.y;
+      moveSky({x:-x*zoom,y:-y*zoom},320);
+    }
     focused = highlight && mode !== 'semantic';
     neighbors = new Set(node.links.map(e => e.a === node ? e.b : e.a));
     $('#nebula-focus').textContent = focused ? '取消聚焦' : '聚焦节点';
@@ -5482,25 +5818,75 @@
     return hit;
   }
   const skyPointers = new Map();
-  let rotateDrag = false, wheelZoom = null;
-  function setSkyDrag(rotate) {
-    rotateDrag = rotate;
-    $('#nebula-pan').setAttribute('aria-pressed', !rotate);
-    $('#nebula-rotate').setAttribute('aria-pressed', rotate);
-    $('#nebula-gestures').textContent = mode !== '3d' ? '点选节点 · 拖动平移 · 滚轮缩放'
-      : rotate ? '拖动旋转 · Shift + 拖动平移 · 滚轮缩放' : '拖动平移 · Shift + 拖动旋转 · 滚轮缩放';
+  let wheelZoom = null, skyMotion = null, hoverStar = null;
+  const touchSky = matchMedia('(pointer:coarse)');
+  function describeSky() {
+    const spatial = mode==='3d';
+    $('#nebula-turn').hidden = !spatial;
+    const hints = touchSky.matches ? [['单指',spatial?'旋转':'平移'],['双指','平移 / 缩放'],['双击','居中']]
+      : [['左键','平移'],...(spatial ? [['右键','旋转']] : []),['滚轮','缩放'],['双击','居中']];
+    $('#nebula-gestures').replaceChildren(...hints.map(([key,action]) => {
+      const item=document.createElement('span'), name=document.createElement('b');
+      name.textContent=key; item.append(name,action); return item;
+    }));
+    $('#nebula-keys').textContent = '点击画布后，方向键平移，+/− 缩放，Enter 居中，0 复位。' +
+      (spatial ? '右键拖动、Shift + 左键拖动或 Shift + 方向键旋转。触屏单指旋转。' : '触屏单指平移。') +
+      '双指平移或捏合缩放。按 1、2、3 切换星系、关系和语义投影。' + (mode==='semantic' ? '' : 'A 切换全部关系，/ 搜索。');
   }
-  $('#nebula-pan').onclick = () => setSkyDrag(false);
-  $('#nebula-rotate').onclick = () => setSkyDrag(true);
+  touchSky.addEventListener('change',describeSky);
+  function cancelSkyMotion() {
+    skyMotion = wheelZoom = null;
+    tip.hidden = true;
+    if (hoverStar) { hoverStar = null; redraw(); }
+  }
+  // 每次旋转都补偿焦点的投影位移，连续的指针事件不必等待重绘。
+  function turnSky(dx,dy) {
+    const n = selectedStar, pivot = focused && !layoutDirty;
+    const x = n.x, y = n.y;
+    yaw += dx; pitch += dy;
+    if (pivot) {
+      skyProjector(sky.clientWidth,sky.clientHeight)(n);
+      panX += (x-n.x)*zoom; panY += (y-n.y)*zoom;
+    }
+  }
+  // 拖动始终直接跟手。松手、居中和复位共用可打断的缓出，空闲时不绘制。
+  function moveSky({x=panX,y=panY,az=yaw,el=pitch,scale=zoom,orbit=false},duration) {
+    cancelSkyMotion();
+    skyMotion = {start:performance.now(),duration,orbit,from:{x:panX,y:panY,az:yaw,el:pitch,scale:zoom},x,y,az,el,scale};
+    if (!duration || reducedMotion.matches) advanceSkyMotion(skyMotion.start+duration);
+    redraw();
+  }
+  function advanceSkyMotion(now) {
+    const m=skyMotion, t=m.duration && !reducedMotion.matches ? Math.min(1,(now-m.start)/m.duration) : 1;
+    const mix=k=>t===1 ? m[k] : m[k]+(m.from[k]-m[k])*(1-t)**3;
+    if (m.orbit) turnSky(mix('az')-yaw,mix('el')-pitch);
+    else {
+      if (zoom!==m.scale) setSkyZoom(mix('scale'));
+      panX=mix('x'); panY=mix('y'); yaw=mix('az'); pitch=mix('el');
+    }
+    if (t===1) skyMotion=null;
+    else redraw();
+  }
+  function clearSkyInput() {
+    cancelSkyMotion();
+    for (const id of skyPointers.keys()) if (sky.hasPointerCapture(id)) sky.releasePointerCapture(id);
+    skyPointers.clear(); sky.style.cursor='grab';
+  }
+  window.addEventListener('blur',clearSkyInput);
+  document.addEventListener('visibilitychange',()=>{ if (document.hidden) clearSkyInput(); });
+  sky.oncontextmenu = e => { if (mode==='3d' && e.button===2) e.preventDefault(); };
+  sky.onblur = () => sky.classList.remove('pointer-focus');
   sky.onpointerdown = e => {
-    if (e.button !== 0 || skyPointers.size>=2) return;
-    wheelZoom = null;
+    const right = e.button===2 && mode==='3d';
+    if ((e.button!==0 && !right) || skyPointers.size>=2) return;
+    cancelSkyMotion();
+    sky.classList.add('pointer-focus');
+    sky.focus({preventScroll:true});
     sky.setPointerCapture(e.pointerId);
     skyPointers.set(e.pointerId,{x:e.offsetX,y:e.offsetY,moved:false,threshold:e.pointerType==='touch' ? 8 : 4,
-      pan:mode!=='3d' || rotateDrag===e.shiftKey, hit:hitStar(e.offsetX,e.offsetY)});
+      right,last:e.timeStamp,vx:0,vy:0,hit:hitStar(e.offsetX,e.offsetY)});
     // 双指操作结束后，剩余手指只平移，不触发旋转或点选。
-    if (skyPointers.size===2) for (const p of skyPointers.values()) p.moved = p.pan = true;
-    tip.hidden = true;
+    if (skyPointers.size===2) for (const p of skyPointers.values()) p.moved = p.pinch = true;
   };
   sky.onpointermove = e => {
     const drag = skyPointers.get(e.pointerId);
@@ -5515,18 +5901,23 @@
         // 围绕旧中点缩放，再把该点移到新中点。达到缩放边界时仍能平移。
         if (before>4 && after>4) setSkyZoom(zoom*after/before, (drag.x+other.x-sky.clientWidth)/2, (drag.y+other.y-sky.clientHeight)/2);
         panX += dx/2; panY += dy/2;
-      } else if (drag.pan) {
-        panX += dx; panY += dy;
       } else {
-        yaw += dx*.008; pitch -= dy*.008;
+        const orbit = mode==='3d' && !drag.pinch && (drag.right || e.shiftKey || e.pointerType==='touch');
+        if (orbit) turnSky(dx*.008,-dy*.008);
+        else { panX += dx; panY += dy; }
+        const dt=Math.max(8,e.timeStamp-drag.last);
+        const keep=drag.orbit===orbit ? Math.exp(-dt/22) : 0;
+        drag.vx=drag.vx*keep+dx/dt*(1-keep); drag.vy=drag.vy*keep+dy/dt*(1-keep);
+        drag.last=e.timeStamp; drag.orbit=orbit;
       }
       drag.x = e.offsetX; drag.y = e.offsetY;
       sky.style.cursor = 'grabbing';
       redraw();
       return;
     }
-    if (e.pointerType === 'touch' || skyPointers.size || wheelZoom) return;
+    if (e.pointerType === 'touch' || skyPointers.size || wheelZoom || skyMotion) return;
     const node = hitStar(e.offsetX,e.offsetY);
+    if (node !== hoverStar) { hoverStar=node; redraw(); }
     sky.style.cursor = node ? 'pointer' : 'grab';
     tip.hidden = !node;
     if (!node) return;
@@ -5538,14 +5929,29 @@
     const drag = skyPointers.get(e.pointerId);
     skyPointers.delete(e.pointerId);
     if (!skyPointers.size) sky.style.cursor = 'grab';
-    if (!drag || drag.moved || Math.hypot(e.offsetX-drag.x,e.offsetY-drag.y)>=drag.threshold) return;
+    if (!drag) return;
+    if (drag.moved) {
+      const speed=Math.hypot(drag.vx,drag.vy);
+      if (!drag.pinch && !reducedMotion.matches && e.timeStamp-drag.last<65 && speed>.12) {
+        const distance=Math.min(70,82/speed), dx=drag.vx*distance, dy=drag.vy*distance;
+        moveSky(drag.orbit ? {az:yaw+dx*.008,el:pitch-dy*.008,orbit:true} : {x:panX+dx,y:panY+dy},210);
+      }
+      return;
+    }
+    if (drag.right || Math.hypot(e.offsetX-drag.x,e.offsetY-drag.y)>=drag.threshold) return;
     const hit = hitStar(e.offsetX,e.offsetY);
     if (hit !== drag.hit) return;
     if (hit) selectStar(hit);
     else if (focused) selectStar(selectedStar,false,false);
   };
-  sky.onpointercancel = sky.onlostpointercapture = e => { skyPointers.delete(e.pointerId); sky.style.cursor = 'grab'; };
-  sky.onpointerleave = () => { tip.hidden = true; };
+  sky.ondblclick = e => {
+    const hit=hitStar(e.offsetX,e.offsetY);
+    if (hit && hit===selectedStar) selectStar(hit,true);
+  };
+  sky.onpointercancel = sky.onlostpointercapture = e => {
+    if (skyPointers.delete(e.pointerId) && !skyPointers.size) sky.style.cursor='grab';
+  };
+  sky.onpointerleave = () => { tip.hidden=true; if (hoverStar) { hoverStar=null; redraw(); } };
   const limitSkyZoom = value => Math.max(.5, Math.min(12,value));
   function setSkyZoom(value, x = 0, y = 0) {
     const next = limitSkyZoom(value);
@@ -5557,7 +5963,7 @@
     $('#nebula-in').disabled = zoom === 12;
   }
   function scaleSky(factor) {
-    wheelZoom = null;
+    cancelSkyMotion();
     const x = selectedStar.px - sky.clientWidth/2, y = selectedStar.py - sky.clientHeight/2;
     if (focused && Math.abs(x)<sky.clientWidth/2 && Math.abs(y)<sky.clientHeight/2) setSkyZoom(zoom*factor,x,y);
     else setSkyZoom(zoom*factor);
@@ -5579,6 +5985,7 @@
     if (e.ctrlKey || e.metaKey || !e.deltaY) return;
     e.preventDefault();
     if (skyPointers.size) return;
+    if (!wheelZoom) cancelSkyMotion();
     const unit = e.deltaMode===1 ? 16 : e.deltaMode===2 ? sky.clientHeight : 1;
     const delta = Math.max(-240,Math.min(240,e.deltaY*unit));
     const target = limitSkyZoom((wheelZoom?.target ?? zoom)*Math.exp(-delta*.0018));
@@ -5591,32 +5998,38 @@
   }, {passive:false});
   $('#nebula-in').onclick = () => scaleSky(1.4);
   $('#nebula-out').onclick = () => scaleSky(1/1.4);
-  $('#nebula-left').onclick = () => { yaw -= Math.PI/8; redraw(); };
-  $('#nebula-right').onclick = () => { yaw += Math.PI/8; redraw(); };
-  function resetSky() {
-    wheelZoom = null;
-    setSkyDrag(false);
-    panX = panY = yaw = pitch = 0;
+  $('#nebula-left').onclick = () => moveSky({az:yaw-Math.PI/8,orbit:true},220);
+  $('#nebula-right').onclick = () => moveSky({az:yaw+Math.PI/8,orbit:true},220);
+  function resetSky(animate=true) {
+    clearSkyInput();
+    // 复位沿最短弧返回，转过多圈也不会快速倒转。
+    yaw %= 2*Math.PI; pitch %= 2*Math.PI;
+    if (Math.abs(yaw)>Math.PI) yaw-=Math.sign(yaw)*2*Math.PI;
+    if (Math.abs(pitch)>Math.PI) pitch-=Math.sign(pitch)*2*Math.PI;
     centerPending = focused = false;
     $('#nebula-focus').textContent = '聚焦节点';
-    setSkyZoom(1);
-    redraw();
+    moveSky({x:0,y:0,az:0,el:0,scale:1},animate ? 320 : 0);
   }
-  $('#nebula-reset').onclick = resetSky;
+  $('#nebula-reset').onclick = () => resetSky();
   $('#nebula-focus').onclick = () => focused ? resetSky() : selectStar(selectedStar,true);
   allLinks.onchange = redraw;
   sky.onkeydown = e => {
-    if (e.ctrlKey || e.altKey || e.metaKey) return;
+    // Shift 也用于鼠标旋转，单独按下时保留当前的指针操作状态。
+    if (e.key!=='Shift') sky.classList.remove('pointer-focus');
+    if (e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return;
     const dx = Number(e.key==='ArrowRight') - Number(e.key==='ArrowLeft');
     const dy = Number(e.key==='ArrowDown') - Number(e.key==='ArrowUp');
     if (dx || dy) {
-      if (e.shiftKey && mode==='3d') { yaw += dx*.2; pitch -= dy*.2; }
+      cancelSkyMotion();
+      if (e.shiftKey && mode==='3d') turnSky(dx*.2,-dy*.2);
       else { panX += dx*32; panY += dy*32; }
       redraw();
     } else if (e.key==='+' || e.key==='=') scaleSky(1.25);
     else if (e.key==='-') scaleSky(.8);
     else if (['0','Home','Escape'].includes(e.key)) resetSky();
     else if (e.key==='Enter') selectStar(selectedStar,true);
+    else if (e.key.toLowerCase()==='a' && mode!=='semantic') allLinks.click();
+    else if (['1','2','3'].includes(e.key)) $$('#nebula-modes button')[Number(e.key)-1].click();
     else return;
     e.preventDefault();
   };
@@ -5650,8 +6063,12 @@
         }
       }
       skySearch.parentElement.hidden = $('#nebula-find').hidden = allLinks.parentElement.hidden = semantic;
-      $('#nebula-drag').hidden = mode!=='3d';
-      loadNebula().catch(fail);
+      const restoreFocus = document.activeElement===sky;
+      loadNebula().then(() => {
+        if (restoreFocus && currentView==='nebula' && document.activeElement===document.body) {
+          ($('#nebula-grid').hidden ? button : sky).focus({preventScroll:true});
+        }
+      }).catch(fail);
     };
   }
   async function loadNebula() {
@@ -5665,9 +6082,7 @@
     if (q) params.set('q',q);
     const status = $('#nebula-stats'), grid = $('#nebula-grid');
     grid.hidden = true;
-    wheelZoom = null;
-    sky.style.cursor = 'grab';
-    skyPointers.clear();
+    clearSkyInput();
     $('#nebula-refresh').disabled = $('#nebula-find').disabled = true;
     status.textContent = '正在读取记忆关联…';
     try {
@@ -5729,7 +6144,7 @@
         options.append(new Option(`${skyTypes[n.kind]}${id} · ${n.label}`, n.id));
       }
       nodePicker.replaceChildren(options);
-      const help = $('#nebula-help');
+      const help = $('#nebula-guide');
       if (semantic) {
         status.textContent = `${nodes.length} 条记忆 · ${edges.length} 条关联 · ` + (data.model ? data.model + ' 向量投影' : '无向量投影');
         help.textContent = '按权重展示最多 500 条记忆。星点越大，权重越高。' +
@@ -5741,16 +6156,14 @@
           (q || kind ? ' · 含相邻节点' : '');
         help.textContent = edges.length ? '点选节点可突出直接关联。曲线跨星系，虚线为相似推断。' : '当前节点之间没有已知关联。';
         if (edges.length) help.textContent += '「全部关系」显示已载入的所有连线。';
-        if (mode==='3d') help.textContent += '切换平移或旋转，按住 Shift 拖动可临时切换，Shift + 方向键旋转。';
       }
-      help.textContent += '双指平移或捏合缩放。画布上用方向键平移，+/− 缩放，0 复位。';
+      describeSky();
       layoutDirty = true;
       grid.hidden = false;
-      resetSky();
+      resetSky(false);
       // 后端把符合筛选的中心排在最前面，匹配词也可能在标签截断的正文部分。
       const target = q || kind ? first : stars.get(previous) || nodes[0];
       selectStar(target,Boolean(q),Boolean(q));
-      help.textContent += ' 实时调用会点亮命中的星点，流光表示已有关系。图外为本次未载入的记忆。';
       watchLights();
     } catch (error) {
       if (request === graphRequest) status.textContent = '星云图加载失败，请刷新重试。' + error.message;
@@ -7231,10 +7644,14 @@
 
   function switchView(viewName) {
     themeTransition?.skipTransition();
-    if (currentView === 'nebula' && viewName !== currentView) stopLights();
+    if (viewName !== currentView) {
+      fillRing(0);
+      fillLearning(0);
+    }
+    if (currentView === 'nebula' && viewName !== currentView) { clearSkyInput(); stopLights(); }
     if (currentView === 'memories' && viewName !== currentView && activeDetail) closeInspector();
+    setSidebarOpen(false, viewName !== currentView);
     currentView = viewName;
-    setSidebarOpen(false);
     $$('.nav button').forEach(b => {
       const active = b.dataset.view === viewName;
       b.classList.toggle('active', active);
@@ -7247,6 +7664,9 @@
     });
     if (viewName === 'dashboard' || viewName === 'people') {
       $('#' + viewName + '-learning').append($('#learning-panel'));
+      // On re-entry the previous data is already visible while the next request runs.
+      if (viewName === 'dashboard' && $('.kind-ring.filled')) fillRing(1);
+      fillLearning($('#learn-progress').position);
     }
     if (viewName !== 'people') syncMonitor();
     const loader = VIEWS[viewName];
@@ -7258,6 +7678,88 @@
     }
   }
   $$('.nav button').forEach(btn => { btn.onclick = () => switchView(btn.dataset.view); });
+
+  // Each group owns one cloud. Follow the selected button, including keyboard and
+  // programmatic changes. A second selection starts from the last painted positions.
+  function selectionGrains(group) {
+    const sidebar = group === nav, solid = group.id === 'config-tabs';
+    const canvas = document.createElement('canvas');
+    const ink = canvas.getContext('2d');
+    if (!ink) return;
+    canvas.className = 'selection-grains';
+    canvas.setAttribute('aria-hidden','true');
+    group.append(canvas);
+    const dots = Array.from({length:sidebar ? 570 : 180}, () => ({
+      u:Math.random(), v:Math.random(), phase:Math.random()*Math.PI*2,
+      speed:1.1+Math.random()*1.8, r:.5+Math.random()**2*.96,
+      lag:Math.random()*.28, bend:Math.random()-.5
+    }));
+    let visible = false, frame, target, start, duration, last = 0, tint, highlight;
+    function update() {
+      cancelAnimationFrame(frame);
+      const button = group.querySelector('button.active, button[aria-pressed=true]');
+      if (!visible || document.hidden || !grainMotion.matches || !button) {
+        target = null;
+        ink.clearRect(0,0,canvas.width,canvas.height);
+        return;
+      }
+      const scale = Math.min(devicePixelRatio,2);
+      const w = group.clientWidth, h = group.clientHeight;
+      if (!w || !h) { target = null; return; }
+      const style = getComputedStyle(group);
+      tint = style.getPropertyValue('--accent').trim();
+      highlight = style.getPropertyValue(solid ? '--accent-ink' : '--message-dot').trim();
+      if (canvas.width !== Math.round(w*scale) || canvas.height !== Math.round(h*scale)) {
+        canvas.width = Math.round(w*scale); canvas.height = Math.round(h*scale);
+        ink.setTransform(scale,0,0,scale,0,0);
+        target = null;
+      }
+      const moving = target && target.button !== button;
+      if (moving) {
+        for (const p of dots) { p.fromX = p.x; p.fromY = p.y; }
+        start = performance.now();
+        duration = sidebar && narrowMenu.matches ? 225 : 390+Math.min(230,Math.hypot(button.offsetLeft-target.x,button.offsetTop-target.y)*.8);
+      } else if (!target) duration = 0;
+      target = {button, x:button.offsetLeft, y:button.offsetTop, w:button.offsetWidth, h:button.offsetHeight};
+      draw(performance.now(),true);
+    }
+    function draw(now, force=false) {
+      const progress = duration ? Math.min(1,Math.max(0,(now-start)/duration)) : 1;
+      frame = requestAnimationFrame(draw);
+      if (!force && progress===1 && now-last<33) return;
+      last = now;
+      ink.clearRect(0,0,canvas.width,canvas.height);
+      const {x,y,w,h} = target;
+      ink.save();
+      if (progress===1) {
+        ink.beginPath(); ink.roundRect(x,y,w,h,8); ink.clip();
+      }
+      for (const p of dots) {
+        const phase = now*.0003*p.speed+p.phase;
+        const tx = x+w*p.u+Math.sin(phase)*1.2+Math.cos(phase*.68)*.4;
+        const ty = y+h*p.v+Math.cos(phase*1.14);
+        const t = Math.min(1,Math.max(0,(progress-p.lag)/.72));
+        const ease = t*t*(3-2*t), arc = 4*ease*(1-ease);
+        // The sidebar stream curves towards the free space beside the labels.
+        // In horizontal tabs it lifts along the long edge of the control.
+        p.x = t===1 ? tx : p.fromX+(tx-p.fromX)*ease+arc*(sidebar ? (.68-p.u)*w*.48+p.bend*44 : p.bend*16);
+        p.y = t===1 ? ty : p.fromY+(ty-p.fromY)*ease+arc*p.bend*(sidebar ? 29 : 24);
+        ink.fillStyle = solid && arc<.3 || p.speed>2.55 ? highlight : tint;
+        ink.globalAlpha = (sidebar ? .23 : .16)+.02*Math.sin(phase)+arc*.38;
+        ink.beginPath(); ink.arc(p.x,p.y,p.r*(1+arc*.34),0,Math.PI*2); ink.fill();
+      }
+      ink.restore();
+    }
+    new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; update(); }).observe(group);
+    new ResizeObserver(update).observe(group);
+    const selection = new MutationObserver(update);
+    for (const button of group.querySelectorAll('button')) {
+      selection.observe(button,{attributes:true,attributeFilter:['class','aria-pressed']});
+    }
+    selection.observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
+    for (const preference of [grainMotion,systemDark]) preference.addEventListener('change',update);
+    document.addEventListener('visibilitychange',update);
+  }
 
   // ---- Global Keyboard Shortcuts ----
   document.addEventListener('keydown', event => {
@@ -7276,6 +7778,7 @@
       event.preventDefault();
       if (currentView === 'dashboard') switchView('memories');
       if (currentView === 'memories') $('#search').focus();
+      else if (currentView === 'nebula' && mode!=='semantic') skySearch.focus();
       else if (currentView === 'people') $('#people-search').focus();
       else if (currentView === 'batches') $('#batch-filter').focus();
     } else if (event.key === 'n' || event.key === 'N') {
@@ -7287,6 +7790,7 @@
   // ---- Boot ----
   syncSearchAffordances();
   switchView('dashboard');
+  $$('.nav, .config-tabs, .segmented:not(#reflection-filters), .subtabs').forEach(selectionGrains);
 })();
 </script>
 </body>

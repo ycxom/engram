@@ -190,10 +190,14 @@ fn first_impressions_grow_roll_and_retract_with_their_sources() -> Result<()> {
         let saved = profile(&s)?;
         assert_eq!(saved["learned_stage"], label);
         let prompt = s.actor_profile(&actor(), NS)?.unwrap();
-        assert!(prompt.contains(label) && prompt.contains(&format!("依据 {count} 条")));
+        let draft = guidance(count).unwrap();
+        assert!(draft.contains(label) && draft.contains(&format!("依据 {count} 条")));
+        assert!(!prompt.contains("依据 ") && !prompt.contains("条发言"));
+        assert!(prompt.contains("先接眼前这句") && prompt.contains("别透露画像"));
+        assert_eq!(prompt.contains("初步印象"), i <= 2);
         assert!(prompt.contains(&format!("第{i}次判断")) && !prompt.contains("发言1"));
         if i <= 2 {
-            assert!(prompt.contains("推测") && prompt.contains("勿当成固定性格"));
+            assert!(draft.contains("好像") && draft.contains("别当成固定性格"));
         }
         assert_eq!(add(i)?, ObservationResult::Stored(false));
         assert!(cursor.next(&s)?.is_none(), "no inference without a change");
@@ -230,7 +234,7 @@ fn reconfiguring_the_window_preserves_evidence_and_respects_provider_backoff() -
     assert!(s.finish_profile_learning(job, learned())?);
     let prompt = s.profile_prompt(&target().target_id)?.unwrap();
     assert!(prompt.contains("手写偏好") && prompt.contains("初步印象"));
-    assert!(prompt.contains("低优先级"));
+    assert!(prompt.contains("手写偏好为准"));
     write(&s, NS, "two", "摘要二", &["换成茶了"], Some(actor()))?;
     s.settings.profiles.max_messages = 96;
     assert!(
@@ -986,7 +990,7 @@ fn opts_in_per_endpoint_and_persists_only_valid_guidance() -> Result<()> {
     assert!(p["learned_at"].as_i64().unwrap() > 0);
     let prompt = s.profile_prompt(&target().target_id)?.unwrap();
     assert_eq!(prompt, p["prompt"].as_str().unwrap());
-    assert!(prompt.chars().count() <= 4_600 && prompt.contains("低优先级"));
+    assert!(prompt.chars().count() <= 4_600 && prompt.contains("手写偏好为准"));
     assert!(prompt.contains(&"文".repeat(2_000)) && prompt.contains(&"语".repeat(2_000)));
     assert!(prompt.contains("偏偏") && prompt.contains("调调") && !prompt.contains("🌻"));
     for limit in [512, 1200, 4600] {
@@ -1016,7 +1020,7 @@ fn opts_in_per_endpoint_and_persists_only_valid_guidance() -> Result<()> {
     assert_eq!(p["learning"], false);
     assert_eq!(p["learning_status"], "已关闭");
     assert_eq!(p["learned_count"], 3);
-    assert!(p["prompt"].as_str().unwrap().contains("低优先级"));
+    assert!(p["prompt"].as_str().unwrap().contains("手写偏好为准"));
     write(&s, NS, "paused", "暂停时发言", &["新消息"], Some(actor()))?;
     assert!(s.next_profile_learning()?.is_none());
     assert_eq!(s.profile_progress()?["pending"], 0);

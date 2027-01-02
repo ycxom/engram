@@ -202,11 +202,21 @@
   }
   .pw-dust { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
   @media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
+    #login-password {
+      caret-color:var(--ink);
+      -webkit-text-fill-color:currentColor;
+      transition: border-color .15s ease, box-shadow .15s ease, background .15s ease, color .26s ease-in-out;
+    }
     #login-password[type=password].grain-mask {
       color:transparent;
-      -webkit-text-fill-color:transparent;
-      caret-color:var(--ink);
+      transition-duration:.15s,.15s,.15s,.32s;
     }
+    #login-password.grain-mask:-webkit-autofill { -webkit-text-fill-color:transparent; }
+    @keyframes show-password { from { color:transparent; } to { color:var(--ink); } }
+    #login-password[type=text].from-echo { animation:show-password .26s ease-in-out; }
+    #login-password.native-echo { transition-duration:.15s,.15s,.15s,.1s; }
+    .pw-dust { transition:opacity .32s ease-in-out; }
+    #login-password.native-echo ~ .pw-dust { opacity:0; transition-duration:.1s; }
     #login-password.grain-mask::selection { background:var(--accent-ring); color:transparent; }
   }
   input::-ms-reveal { display:none; }
@@ -589,6 +599,7 @@ let enterDashboard = path => location.replace(path);
   const mask = document.querySelector('.pw-dust');
   const ink = mask.getContext('2d');
   const contrast = matchMedia('(forced-colors: active)');
+  const touch = matchMedia('(any-pointer: coarse)');
   const maskEnabled = () => ink && !motion.matches && !contrast.matches;
   // One small canvas keeps the password moving independently of the sleeping background.
   // Stable grain seeds and a single reversible clock keep interrupted trips continuous.
@@ -596,6 +607,7 @@ let enterDashboard = path => location.replace(path);
     const perDot = 32;
     let width, height, inset, edge, pitch, eyeX, eyeY, color;
     let flight = 0, phase = 0, last = 0, pending = 0, offset = 0;
+    let echoTimer = 0;
     function sizeMask() {
       const box = mask.getBoundingClientRect(), button = eye.getBoundingClientRect();
       const style = getComputedStyle(password);
@@ -661,14 +673,36 @@ let enterDashboard = path => location.replace(path);
     }
     function refresh() {
       cancelAnimationFrame(pending);
-      password.classList.toggle('grain-mask', !!(maskEnabled() && pitch && password.value.length && password.type==='password'));
+      const masked = maskEnabled() && pitch && password.value.length && password.type==='password';
+      if (!masked || document.hidden || !touch.matches || document.activeElement!==password) {
+        clearTimeout(echoTimer);
+        echoTimer = 0;
+      }
+      password.classList.toggle('native-echo', !!echoTimer);
+      password.classList.toggle('grain-mask', !!masked && !echoTimer);
       drawMask(performance.now(),true);
     }
-    eye.addEventListener('click',() => {
-      for (let i=edits.length-1; i>=0; i--) if (edits[i].input===password) edits.splice(i,1);
+    // Let the OS decide whether to briefly echo the last key. Never draw it or
+    // change the input type for this. Only the eye button can reveal all text.
+    password.addEventListener('input',event => {
+      clearTimeout(echoTimer);
+      echoTimer = 0;
+      if (touch.matches && password.type==='password' && event.isTrusted &&
+          (event.inputType==='insertText' || event.inputType==='insertCompositionText')) {
+        flight = 0;
+        echoTimer = setTimeout(() => { echoTimer = 0; refresh(); },1650);
+      }
       refresh();
     });
-    for (const name of ['input','change','focus','scroll']) password.addEventListener(name,refresh);
+    eye.addEventListener('click',() => {
+      for (let i=edits.length-1; i>=0; i--) if (edits[i].input===password) edits.splice(i,1);
+      const fromEcho = !!echoTimer && password.type==='text';
+      password.classList.toggle('from-echo',fromEcho);
+      if (fromEcho) flight = 1;
+      refresh();
+    });
+    for (const name of ['change','focus','blur','scroll']) password.addEventListener(name,refresh);
+    touch.addEventListener('change',refresh);
     document.addEventListener('visibilitychange',refresh);
     window.addEventListener('pageshow',refresh);
     motion.addEventListener('change',refresh);
@@ -762,7 +796,7 @@ let enterDashboard = path => location.replace(path);
     function update() {
       if (composing) return;
       const after = visible();
-      if (!motion.matches && (input===username || (maskEnabled() && input.type==='password')) &&
+      if (!motion.matches && (input===username || (maskEnabled() && input.type==='password' && !touch.matches)) &&
           input===document.activeElement && (after!==before || cursor!==selectionEnd)) {
         let start = 0, tail = 0;
         const stop = Math.min(cursor,input.selectionStart,before.length,after.length);

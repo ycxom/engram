@@ -34,13 +34,13 @@ class HistorySchemaTests(unittest.TestCase):
                     apply(args)
                 migration = Path(__file__).resolve().parents[1] / 'src/database/migrations/legacy/v09.sql'
                 db.executescript(migration.read_text(encoding='utf-8'))
-                for version in (9, 27, 28, 29):
+                for version in (9, 27, 28, 29, 30):
                     db.execute(f'PRAGMA user_version={version}')
                     apply(args)
                     rollback(args)
-                db.execute('PRAGMA user_version=30')
+                db.execute('PRAGMA user_version=31')
                 for command in (preview, apply, rollback):
-                    with self.assertRaisesRegex(ValueError, 'v29'):
+                    with self.assertRaisesRegex(ValueError, 'v30'):
                         command(args)
 
 

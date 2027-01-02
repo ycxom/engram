@@ -6,7 +6,7 @@
 <meta name="robots" content="noindex, nofollow">
 <meta name="referrer" content="no-referrer">
 <title>登录 · Engram</title>
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234f46e5'/%3E%3Cg fill='none' stroke='%23fff' stroke-width='2.3' stroke-linecap='round'%3E%3Ccircle cx='16' cy='8.5' r='2.6'/%3E%3Ccircle cx='9' cy='22' r='2.6'/%3E%3Ccircle cx='23' cy='22' r='2.6'/%3E%3Cpath d='M14.5 10.9 10.4 19.6M17.5 10.9l4.1 8.7M11.6 22h8.8'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230d766a'/%3E%3Cg fill='none' stroke='%23fff' stroke-width='2.3' stroke-linecap='round'%3E%3Ccircle cx='16' cy='8.5' r='2.6'/%3E%3Ccircle cx='9' cy='22' r='2.6'/%3E%3Ccircle cx='23' cy='22' r='2.6'/%3E%3Cpath d='M14.5 10.9 10.4 19.6M17.5 10.9l4.1 8.7M11.6 22h8.8'/%3E%3C/g%3E%3C/svg%3E">
 <script>
 (function () {
   try {
@@ -18,45 +18,39 @@
 <style>
   :root {
     color-scheme: light dark;
-    --bg: #f6f5f1;
-    --bg-glow-1: rgba(79, 70, 229, 0.11);
-    --bg-glow-2: rgba(14, 165, 233, 0.08);
+    --bg: #f3f6f7;
     --surface: #ffffff;
-    --surface-2: #f2f1ec;
-    --border: rgba(24, 24, 27, 0.1);
-    --border-strong: rgba(24, 24, 27, 0.2);
-    --ink: #18181b;
-    --ink-2: #52525b;
-    --muted: #71717a;
-    --accent: #4f46e5;
-    --accent-hover: #4338ca;
-    --accent-soft: rgba(79, 70, 229, 0.1);
-    --accent-ring: rgba(79, 70, 229, 0.28);
+    --surface-2: #edf3f4;
+    --border: rgba(17, 48, 62, 0.1);
+    --border-strong: #809198;
+    --ink: #122b35;
+    --ink-2: #465f69;
+    --muted: #56707a;
+    --accent: #08736a;
+    --accent-hover: #045e58;
+    --accent-ring: rgba(8, 115, 106, 0.28);
     --accent-ink: #ffffff;
     --danger: #dc2626;
     --danger-soft: rgba(220, 38, 38, 0.08);
     --danger-border: rgba(220, 38, 38, 0.22);
-    --shadow: 0 24px 64px -20px rgba(24, 24, 27, 0.16), 0 4px 16px -4px rgba(24, 24, 27, 0.06);
+    --shadow: 0 24px 64px -20px rgba(17, 48, 62, 0.16), 0 4px 16px -4px rgba(17, 48, 62, 0.06);
     --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", Roboto, sans-serif;
     --font-mono: ui-monospace, "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
   }
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) {
-      --bg: #0c0e13;
-      --bg-glow-1: rgba(129, 140, 248, 0.14);
-      --bg-glow-2: rgba(56, 189, 248, 0.08);
-      --surface: #14171f;
-      --surface-2: #1c202b;
+      --bg: #0c171f;
+      --surface: #14252e;
+      --surface-2: #1d333e;
       --border: rgba(255, 255, 255, 0.09);
-      --border-strong: rgba(255, 255, 255, 0.18);
-      --ink: #f4f4f5;
-      --ink-2: #a1a1aa;
-      --muted: #71717a;
-      --accent: #6366f1;
-      --accent-hover: #818cf8;
-      --accent-soft: rgba(99, 102, 241, 0.16);
-      --accent-ring: rgba(129, 140, 248, 0.36);
-      --accent-ink: #ffffff;
+      --border-strong: #718891;
+      --ink: #f0f7f8;
+      --ink-2: #bed0d6;
+      --muted: #a4bbc5;
+      --accent: #65d9c3;
+      --accent-hover: #94ebd8;
+      --accent-ring: rgba(81, 217, 193, 0.36);
+      --accent-ink: #092c2c;
       --danger: #f87171;
       --danger-soft: rgba(248, 113, 113, 0.12);
       --danger-border: rgba(248, 113, 113, 0.28);
@@ -65,21 +59,18 @@
   }
   :root[data-theme="dark"] {
     color-scheme: dark;
-    --bg: #0c0e13;
-    --bg-glow-1: rgba(129, 140, 248, 0.14);
-    --bg-glow-2: rgba(56, 189, 248, 0.08);
-    --surface: #14171f;
-    --surface-2: #1c202b;
+    --bg: #0c171f;
+    --surface: #14252e;
+    --surface-2: #1d333e;
     --border: rgba(255, 255, 255, 0.09);
-    --border-strong: rgba(255, 255, 255, 0.18);
-    --ink: #f4f4f5;
-    --ink-2: #a1a1aa;
-    --muted: #71717a;
-    --accent: #6366f1;
-    --accent-hover: #818cf8;
-    --accent-soft: rgba(99, 102, 241, 0.16);
-    --accent-ring: rgba(129, 140, 248, 0.36);
-    --accent-ink: #ffffff;
+    --border-strong: #718891;
+    --ink: #f0f7f8;
+    --ink-2: #bed0d6;
+    --muted: #a4bbc5;
+    --accent: #65d9c3;
+    --accent-hover: #94ebd8;
+    --accent-ring: rgba(81, 217, 193, 0.36);
+    --accent-ink: #092c2c;
     --danger: #f87171;
     --danger-soft: rgba(248, 113, 113, 0.12);
     --danger-border: rgba(248, 113, 113, 0.28);
@@ -95,32 +86,31 @@
     margin: 0;
     min-height: 100vh;
     min-height: 100dvh;
-    background:
-      radial-gradient(640px circle at 18% 15%, var(--bg-glow-1), transparent 60%),
-      radial-gradient(560px circle at 84% 85%, var(--bg-glow-2), transparent 60%),
-      var(--bg);
-    background-attachment: fixed;
+    background:var(--bg);
     color: var(--ink);
     font: 14px/1.55 var(--font-sans);
     -webkit-font-smoothing: antialiased;
   }
 
   .stage {
+    position: relative;
     min-height: 100vh;
     min-height: 100dvh;
     width: 100%;
     display: flex;
     flex-direction: column;
-    padding: 24px;
+    padding: clamp(14px,4vw,24px);
   }
 
   .card {
     margin: auto;
-    width: min(100%, 412px);
+    width: min(100%, 426px);
+    --inset:clamp(20px,6vw,36px);
     background: var(--surface);
     border: 1px solid var(--border);
-    border-radius: 20px;
-    padding: clamp(26px, 6vw, 38px);
+    border-radius: 16px;
+    padding: var(--inset);
+    overflow:hidden;
     box-shadow: var(--shadow);
   }
 
@@ -128,28 +118,33 @@
     display: flex;
     align-items: center;
     gap: 12px;
-    margin-bottom: 24px;
+    background:#102733;
+    color:#f1fafb;
+    margin:calc(-1 * var(--inset)) calc(-1 * var(--inset)) 26px;
+    padding:24px var(--inset);
+    position:relative;
+    isolation:isolate;
   }
+  .network { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
   .brand-mark {
     width: 40px;
     height: 40px;
     border-radius: 12px;
-    background: linear-gradient(135deg, var(--accent), #7c3aed);
-    color: #fff;
+    background: #8fecdb;
+    color: #0d302f;
     display: grid;
     place-items: center;
     flex-shrink: 0;
-    box-shadow: 0 8px 20px -6px rgba(79, 70, 229, 0.5);
   }
   .brand-name {
-    font-size: 16px;
+    font-size: 21px;
     font-weight: 700;
     letter-spacing: -0.01em;
     line-height: 1.2;
   }
   .brand-sub {
     font-size: 12px;
-    color: var(--muted);
+    color: #c5d5dc;
     margin-top: 2px;
   }
 
@@ -188,18 +183,29 @@
   }
   input {
     width: 100%;
-    height: 42px;
+    height: 46px;
     padding: 0 13px;
     border-radius: 10px;
     border: 1px solid var(--border-strong);
     background: var(--surface);
     color: var(--ink);
-    font: 15px/1.4 var(--font-sans);
+    font: 18px/1.4 var(--font-sans);
     transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
   }
   input[name="password"] {
-    padding-right: 42px;
+    padding-right: 48px;
+    font-family: var(--font-mono);
   }
+  .pw-dust { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+  @media (prefers-reduced-motion:no-preference) and (forced-colors:none) {
+    #login-password[type=password].grain-mask {
+      color:transparent;
+      -webkit-text-fill-color:transparent;
+      caret-color:var(--ink);
+    }
+    #login-password.grain-mask::selection { background:var(--accent-ring); color:transparent; }
+  }
+  input::-ms-reveal { display:none; }
   input:hover {
     border-color: var(--muted);
   }
@@ -210,9 +216,9 @@
   }
   .toggle-pw {
     position: absolute;
-    right: 6px;
-    width: 30px;
-    height: 30px;
+    right: 1px;
+    width: 44px;
+    height: 44px;
     border: 0;
     border-radius: 7px;
     background: transparent;
@@ -234,7 +240,7 @@
 
   button[type="submit"] {
     margin-top: 4px;
-    height: 42px;
+    height: 46px;
     border: 0;
     border-radius: 10px;
     background: var(--accent);
@@ -246,7 +252,6 @@
     justify-content: center;
     gap: 8px;
     transition: background 0.15s ease, transform 0.1s ease, box-shadow 0.15s ease;
-    box-shadow: 0 6px 18px -6px rgba(79, 70, 229, 0.55);
   }
   button[type="submit"]:hover:not(:disabled) {
     background: var(--accent-hover);
@@ -278,6 +283,8 @@
   }
 
   .foot-note {
+    flex-wrap:wrap;
+    gap:6px;
     margin: 22px 0 0;
     padding-top: 16px;
     border-top: 1px solid var(--border);
@@ -293,6 +300,24 @@
     padding: 3px 6px;
     border-radius: 5px;
     color: var(--ink-2);
+  }
+  @media(prefers-reduced-motion:no-preference) {
+    @keyframes enter { from { opacity:.35; transform:translateY(12px); } }
+    @keyframes node { from { transform:scale(0); } 65% { transform:scale(1.4); } }
+    @keyframes spin { to { transform:rotate(1turn); } }
+    .stage { animation:enter .38s cubic-bezier(.2,.8,.2,1); }
+    .field label { transition:color .15s; }
+    .field:focus-within label { color:var(--accent); }
+    .toggle-pw svg { animation:node .2s; }
+    #login-error:not(:empty) { animation:enter .2s ease-out; }
+    #login-submit:disabled::before {
+      content:''; width:13px; height:13px; border-radius:50%; border:2px solid currentColor;
+      border-right-color:transparent; animation:spin .8s linear infinite;
+    }
+  }
+  @media(prefers-reduced-motion:reduce) {
+    input, button[type=submit], .toggle-pw { transition:none; }
+    button[type=submit]:active:not(:disabled) { transform:none; }
   }
 </style>
 </head>
@@ -321,20 +346,21 @@
     <div class="field">
       <label for="login-username">用户名</label>
       <div class="input-wrap">
-        <input id="login-username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="128" required autofocus>
+        <input id="login-username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="128" required>
       </div>
     </div>
 
     <div class="field">
       <label for="login-password">密码</label>
       <div class="input-wrap">
-        <input id="login-password" name="password" type="password" autocomplete="current-password" maxlength="1024" required>
+        <input id="login-password" name="password" type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" maxlength="1024" required>
         <button type="button" class="toggle-pw" id="toggle-pw" aria-label="显示密码" aria-pressed="false">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
             <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/>
             <circle cx="12" cy="12" r="3"/>
           </svg>
         </button>
+        <canvas class="pw-dust" aria-hidden="true"></canvas>
       </div>
     </div>
 
@@ -348,8 +374,10 @@
     <code>http.admin_login</code>
   </div>
 </main>
+<canvas class="network" aria-hidden="true"></canvas>
 </div>
 <script>
+let enterDashboard = path => location.replace(path);
 (function () {
   'use strict';
   const form = document.querySelector('#login-form');
@@ -360,9 +388,15 @@
 
   if (location.hash) history.replaceState(null, '', location.pathname + location.search);
 
+  togglePw.addEventListener('mousedown', event => {
+    if (document.activeElement===pwInput) event.preventDefault();
+  });
   togglePw.addEventListener('click', () => {
     const shown = pwInput.type === 'text';
+    const {selectionStart,selectionEnd,selectionDirection,scrollLeft} = pwInput;
     pwInput.type = shown ? 'password' : 'text';
+    pwInput.setSelectionRange(selectionStart,selectionEnd,selectionDirection);
+    pwInput.scrollLeft = scrollLeft;
     togglePw.setAttribute('aria-pressed', String(!shown));
     togglePw.setAttribute('aria-label', shown ? '显示密码' : '隐藏密码');
     togglePw.innerHTML = shown
@@ -372,6 +406,7 @@
 
   form.addEventListener('submit', async event => {
     event.preventDefault();
+    if (submit.disabled) return;
     error.textContent = '';
     submit.disabled = true;
     submit.textContent = '验证中…';
@@ -382,7 +417,7 @@
         body: JSON.stringify(Object.fromEntries(new FormData(form))),
       });
       if (response.ok) {
-        location.replace('/');
+        enterDashboard('/');
         return;
       }
       error.textContent = response.status === 401
@@ -390,11 +425,484 @@
         : '登录失败（HTTP ' + response.status + '），请稍后重试。';
     } catch {
       error.textContent = '无法连接到 Engram 服务，请确认服务正在运行。';
-    } finally {
-      submit.disabled = false;
-      submit.textContent = '进入控制台';
     }
+    submit.disabled = false;
+    submit.textContent = '进入控制台';
   });
+})();
+</script>
+<script>
+// Project the header network and input effects onto one pointer-transparent layer.
+(() => {
+  const canvas = document.querySelector('.network');
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const header = document.querySelector('.brand-row');
+  const motion = matchMedia('(prefers-reduced-motion: reduce)');
+  const tau = Math.PI * 2;
+  const clamp = n => Math.max(0, Math.min(1, n));
+  const smooth = n => { const t = clamp(n); return t*t*(3-2*t); };
+  const mix = (a,b,t) => a + (b-a)*t;
+  // First five points are the hubs in the original 188 × 96 header illustration.
+  // x, y, z, radius. Focus changes bring a different part of the graph forward.
+  const hubs = [[49,48,-24,3.6],[116,29,36,4.2],[161,54,-10,3.3],[88,68,13,4],[136,88,-42,3.1]];
+  const alternate = [[45,35,15],[108,46,-28],[151,31,25],[79,66,38],[149,78,-16]];
+  const boundary = [[-28,108,-48],[31,-18,18],[20,112,-16],[92,-28,-38],[188,-17,8],[230,37,-54],[204,99,30]];
+  const links = [[0,1],[0,3],[1,3],[1,2],[3,2],[3,4],[4,2],
+    [0,5],[0,6],[0,7],[1,8],[1,9],[2,9],[2,10],[2,11]];
+  const dust = Array.from({length:1800}, () => ({
+    u:Math.random(), v:Math.random(), phase:Math.random()*tau, size:.58+Math.random()**3*1.45
+  }));
+  let w, h, left, top, right, bottom, extent, height, accent, surface;
+  let connected = 0, layout = 0, target = 0, field = 0;
+  let aimX = 0, aimY = 0, pan = 0, tilt = 0;
+  let frame, previous, until, elapsed = 0;
+  const edits = [];
+
+  function measure() {
+    const rect = canvas.getBoundingClientRect(), bar = header.getBoundingClientRect();
+    w = rect.width; h = rect.height;
+    const scale = Math.min(devicePixelRatio, 2, Math.sqrt(4000000/(w*h)));
+    canvas.width = Math.round(w*scale); canvas.height = Math.round(h*scale);
+    ctx.setTransform(canvas.width/w,0,0,canvas.height/h,0,0);
+    left = bar.left-rect.left; top = bar.top-rect.top; right = bar.right-rect.left;
+    bottom = header.parentElement.getBoundingClientRect().bottom-rect.top;
+    height = bar.height;
+    extent = Math.max(0, Math.min(188, bar.right-header.lastElementChild.getBoundingClientRect().right-8));
+    const style = getComputedStyle(canvas);
+    accent = style.getPropertyValue('--accent').trim();
+    surface = style.getPropertyValue('--surface').trim();
+    edits.length = 0;
+    wake();
+  }
+
+  function dot(x,y,r,opacity) {
+    ctx.globalAlpha = opacity;
+    ctx.beginPath(); ctx.arc(x,y,r,0,tau); ctx.fill();
+  }
+
+  function projectGraph(time) {
+    const yaw = pan*.27 + Math.sin(time*.84)*.14;
+    const pitch = tilt*.16 + Math.sin(time*1.07)*.08;
+    const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+    function project([x,y,z],i) {
+      x -= 94; y -= 48;
+      const depth = z*cy-x*sy;
+      const rotatedZ = depth*cp+y*sp;
+      const scale = 210/(210-rotatedZ);
+      return [right-extent/2+(x*cy+z*sy)*scale*extent/188,
+        top+height/2+(y*cp-depth*sp)*scale*height/96,
+        clamp((rotatedZ+55)/100),scale,i];
+    }
+    const nodes = hubs.map(([x,y,z],i) => {
+      const [u,v,d] = alternate[i];
+      return [mix(x,u,layout),mix(y,v,layout),mix(z,d,layout)];
+    });
+    return nodes.concat(boundary).map(project);
+  }
+
+  function paint(time) {
+    ctx.clearRect(0,0,w,h);
+    const screen = projectGraph(time);
+    const x0 = right-extent;
+    const inHeader = (x,y) => x >= left && x <= right && y >= top && y <= top+height;
+    const count = Math.min(dust.length, 360+Math.round(w*h/850));
+    for (let i=0; i<count; i++) {
+      const {u,v,phase,size} = dust[i];
+      // Local sparks and nearby background grains travel along arcs into the same edges.
+      let x = u*w, y = v*h, opacity = .16+.12*size, radius = size;
+      if (i<300) {
+        if (i<105) {
+          x = x0+u*extent; y = top+v*height;
+        } else if (i%2) {
+          y = v*top;
+        } else {
+          x = right+u*(w-right);
+        }
+        const [a,b] = links[i%links.length];
+        const [ax,ay,az] = screen[a], [bx,by,bz] = screen[b];
+        const t = smooth((connected-.20*v)/.8), bend = Math.sin(t*Math.PI);
+        const position = phase/tau;
+        x = mix(x,mix(ax,bx,position),t) + bend*(i<105 ? 24*Math.cos(phase) : 75);
+        y = mix(y,mix(ay,by,position),t) + bend*(i<105 ? 32*Math.sin(phase) : -65);
+        const depth = mix(az,bz,position);
+        radius *= mix(1,.46+.74*depth,t);
+        opacity = (.32+.45*u)*mix(1,.055+.25*depth,t);
+      }
+      const drift = i<300 ? 1-connected : 1;
+      x += Math.sin(phase+time*.7)*9*drift;
+      y += Math.cos(phase+time*.56)*6*drift;
+      const inside = inHeader(x,y);
+      if (inside) {
+        if (x<x0 || (x>right-15 && y<top+15 && Math.hypot(x-right+15,y-top-15)>15)) continue;
+      } else if (x>left-2 && x<right+2 && y>top-2 && y<bottom+2) continue;
+      ctx.fillStyle = inside ? '#9bffed' : accent;
+      dot(x,y,radius*(inside ? 1 : .86),opacity*(.80+.2*Math.sin(phase+time*1.5)));
+    }
+    if (!connected || extent<=0) return;
+    ctx.save();
+    ctx.beginPath(); ctx.roundRect(x0,top,extent,height,[0,15,0,0]); ctx.clip();
+    ctx.fillStyle = '#b7fff1';
+    links.forEach(([a,b],i) => {
+      const line = smooth((connected-.46-i*.012)/.37);
+      if (!line) return;
+      const [x,y,z] = screen[a], [endX,endY,endZ] = screen[b];
+      const stroke = ctx.createLinearGradient(x,y,endX,endY);
+      stroke.addColorStop(0,`rgba(143,250,228,${.13+.72*z})`);
+      stroke.addColorStop(1,`rgba(143,250,228,${.13+.72*endZ})`);
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = .48+.53*(z+endZ);
+      ctx.globalAlpha = line*(b<hubs.length ? .95 : .56);
+      ctx.beginPath(); ctx.moveTo(x,y); ctx.lineTo(mix(x,endX,line),mix(y,endY,line)); ctx.stroke();
+      const p = (time*.52+i*.37)%1, depth = mix(z,endZ,p);
+      dot(mix(x,endX,p),mix(y,endY,p),.65+depth*1.4,line*(.34+.66*depth)*Math.sin(Math.PI*p));
+    });
+    // Back-to-front. Far nodes dissolve into soft discs, near ones retain a sharp rim.
+    screen.slice(0,hubs.length).sort((a,b) => a[2]-b[2]).forEach(([x,y,z,scale,i]) => {
+      const alpha = smooth((connected-.42)/.5)*(.5+.5*z);
+      const radius = hubs[i][3]*scale*Math.min(1,extent/118)*(.86+.14*alpha);
+      const glow = ctx.createRadialGradient(x,y,0,x,y,radius*3.7);
+      glow.addColorStop(0,'#70ffe6'); glow.addColorStop(.33,'#59f9dd52'); glow.addColorStop(1,'#46eac900');
+      ctx.fillStyle = glow; dot(x,y,radius*3.7,alpha);
+      const orb = ctx.createRadialGradient(x-radius*.22,y-radius*.25,0,x,y,radius*1.4);
+      orb.addColorStop(0,'#ffffff'); orb.addColorStop(.34,'#bdfff4');
+      orb.addColorStop(.42+z*.28,'#69e5d0'); orb.addColorStop(1-.27*z,'#3fdbc800');
+      ctx.fillStyle = orb; dot(x,y,radius*1.4,alpha);
+    });
+    ctx.restore();
+  }
+
+  // Rasterize just the visible edit, never the whole field. Passwords contribute
+  // only a count, including when their native visibility toggle is enabled.
+  const glyph = document.createElement('canvas').getContext('2d', {willReadFrequently:true});
+  const username = document.querySelector('#login-username');
+  const password = document.querySelector('#login-password');
+  const eye = document.querySelector('#toggle-pw');
+  const mask = document.querySelector('.pw-dust');
+  const ink = mask.getContext('2d');
+  const contrast = matchMedia('(forced-colors: active)');
+  const maskEnabled = () => ink && !motion.matches && !contrast.matches;
+  // One small canvas keeps the password moving independently of the sleeping background.
+  // Stable grain seeds and a single reversible clock keep interrupted trips continuous.
+  function animateMask() {
+    const perDot = 32;
+    let width, height, inset, edge, pitch, eyeX, eyeY, color;
+    let flight = 0, phase = 0, last = 0, pending = 0, offset = 0;
+    function sizeMask() {
+      const box = mask.getBoundingClientRect(), button = eye.getBoundingClientRect();
+      const style = getComputedStyle(password);
+      width = box.width; height = box.height;
+      if (!width || !height) return;
+      mask.width = Math.round(width*Math.min(devicePixelRatio,3));
+      mask.height = Math.round(height*Math.min(devicePixelRatio,3));
+      ink.setTransform(mask.width/width,0,0,mask.height/height,0,0);
+      ink.font = `${style.fontSize} ${style.fontFamily}`;
+      pitch = ink.measureText('•').width;
+      inset = parseFloat(style.paddingLeft)+parseFloat(style.borderLeftWidth);
+      edge = width-parseFloat(style.paddingRight)-parseFloat(style.borderRightWidth);
+      eyeX = button.left-box.left+button.width/2;
+      eyeY = button.top-box.top+button.height/2;
+      color = style.getPropertyValue('--accent').trim();
+      refresh();
+    }
+    function drawMask(now, immediate=false) {
+      pending = 0;
+      const shown = password.type==='text', count = password.value.length;
+      const dt = immediate ? 0 : Math.min(48,Math.max(0,now-last));
+      if (!immediate && !shown && !flight && dt<32) {
+        pending = requestAnimationFrame(drawMask);
+        return;
+      }
+      last = now;
+      ink.clearRect(0,0,width,height);
+      if (!pitch || !count || !maskEnabled() || document.hidden || leaving) {
+        password.classList.remove('grain-mask');
+        flight = Number(shown);
+        return;
+      }
+      if (!shown) offset = password.scrollLeft;
+      if (shown || flight>0) flight = clamp(flight+(shown ? dt : -dt)/520);
+      else phase += dt/1000;
+      if (shown && flight===1) return;
+      const first = Math.max(0,Math.floor(offset/pitch));
+      const end = Math.min(count,Math.ceil((edge-inset+offset)/pitch));
+      ink.save();
+      ink.beginPath();
+      ink.rect(inset,1,(flight ? width-1 : edge)-inset,height-2);
+      ink.clip();
+      ink.fillStyle = color;
+      for (let i=first; i<end; i++) {
+        const home = inset+(i+.5)*pitch-offset;
+        const distance = (eyeX-home)/width;
+        for (let j=0; j<perDot; j++) {
+          const seed = dust[(i*perDot+j)%dust.length];
+          const angle = seed.phase+phase*(1.5+seed.u*3)*(j%2 ? 1 : -1);
+          const radius = (j<24 ? 2.95 : 4.55)*Math.sqrt(((j%8)+seed.v)/8)*(.93+.15*Math.sin(angle*1.4));
+          const x = home+Math.cos(angle)*radius, y = height/2+Math.sin(angle)*radius;
+          const t = smooth((flight-.16*distance-.19*seed.u)/.65);
+          const arc = Math.sin(Math.PI*t)*(seed.v-.5)*32;
+          const alpha = (j<24 ? .98 : .58)*(.84+.16*Math.sin(angle*2));
+          ink.globalAlpha = alpha*(1-smooth((t-.89)/.11));
+          ink.beginPath();
+          ink.arc(mix(x,eyeX,t),mix(y,eyeY,t)+arc,.49+.22*seed.size,0,tau);
+          ink.fill();
+        }
+      }
+      ink.restore();
+      pending = requestAnimationFrame(drawMask);
+    }
+    function refresh() {
+      cancelAnimationFrame(pending);
+      password.classList.toggle('grain-mask', !!(maskEnabled() && pitch && password.value.length && password.type==='password'));
+      drawMask(performance.now(),true);
+    }
+    eye.addEventListener('click',() => {
+      for (let i=edits.length-1; i>=0; i--) if (edits[i].input===password) edits.splice(i,1);
+      refresh();
+    });
+    for (const name of ['input','change','focus','scroll']) password.addEventListener(name,refresh);
+    document.addEventListener('visibilitychange',refresh);
+    window.addEventListener('pageshow',refresh);
+    motion.addEventListener('change',refresh);
+    contrast.addEventListener('change',refresh);
+    matchMedia('(prefers-color-scheme: dark)').addEventListener('change',sizeMask);
+    new ResizeObserver(sizeMask).observe(password);
+    sizeMask();
+  }
+  function scatter(input, text, start, end, scroll, deleting) {
+    const box = input.getBoundingClientRect(), stage = canvas.getBoundingClientRect();
+    const style = getComputedStyle(input);
+    const font = `${style.fontSize} ${style.fontFamily}`;
+    glyph.font = font;
+    const inset = parseFloat(style.paddingLeft)+parseFloat(style.borderLeftWidth);
+    const limit = box.width-inset-parseFloat(style.paddingRight)-parseFloat(style.borderRightWidth);
+    const width = n => glyph.measureText(text.slice(0,n)).width-scroll;
+    const from = Math.max(0,Math.floor(width(start))), to = Math.min(limit,Math.ceil(width(end)));
+    if (to<=from) return;
+    const x = box.left-stage.left+inset+from, y = box.top-stage.top+box.height/2;
+    const size = Math.ceil(parseFloat(style.fontSize)*1.6);
+    glyph.canvas.width = Math.ceil((to-from)*2); glyph.canvas.height = size*2;
+    glyph.scale(2,2);
+    glyph.font = font;
+    glyph.textBaseline = 'middle';
+    if (input===password) {
+      const advance = glyph.measureText('•').width;
+      for (let i=Math.max(start,Math.floor((scroll+from)/advance)); i<end; i++) {
+        const cx = (i+.5)*advance-scroll-from;
+        if (cx>to-from+advance) break;
+        glyph.beginPath();
+        glyph.arc(cx,size/2,3.5,0,tau);
+        glyph.fill();
+      }
+    } else {
+      glyph.fillText(text.slice(start,end),width(start)-from,size/2);
+    }
+    const {width:cols,height:rows} = glyph.canvas;
+    const pixels = glyph.getImageData(0,0,cols,rows).data;
+    const grains = [];
+    for (let j=0; j<rows; j+=2) for (let i=0; i<cols; i+=2) {
+      if (pixels[(j*cols+i)*4+3]<66) continue;
+      const source = dust[Math.floor(Math.random()*dust.length)];
+      const angle = source.phase, speed = 24+Math.random()*90;
+      grains.push({tx:x+i/2, ty:y+(j-rows/2)/2, delay:Math.random()*.12+i/cols*.1,
+        dx:deleting ? speed*Math.cos(angle) : source.u*w,
+        dy:deleting ? speed*Math.sin(angle) : source.v*h,
+        bend:Math.sin(angle)*65, r:.48+Math.random()*.38});
+    }
+    // Bound work for long paste operations and key repeat.
+    const stride = Math.ceil(grains.length/(input===password ? 1100 : 500)) || 1;
+    edits.push({input, x, y, span:to-from, size, deleting, start:performance.now(),
+      grains:grains.filter((_,i) => i%stride===0)});
+    if (edits.length>9) edits.shift();
+  }
+
+  function paintEdits(now) {
+    for (const edit of edits) {
+      const {input,x,y,span,size,deleting,grains} = edit;
+      const age = (now-edit.start)/1000;
+      const fade = 1-smooth((age-.78)/.32);
+      if (!deleting && input===username && input.selectionStart===input.selectionEnd) {
+        // Keep the native caret and selection, blending only the new glyphs.
+        ctx.fillStyle = surface;
+        ctx.globalAlpha = .42*fade;
+        ctx.fillRect(x,y-size/2,Math.max(0,span-1),size);
+      }
+      ctx.fillStyle = accent;
+      for (const {tx,ty,dx,dy,delay,bend,r} of grains) {
+        if (deleting) {
+          const t = clamp(age/(.52+delay));
+          const distance = 1-(1-t)**3;
+          dot(tx+dx*distance,ty+dy*distance+32*t*t,r*(1.85-t),.95*(1-t)**1.5);
+        } else {
+          const t = clamp((age-delay)/.54);
+          if (!t) continue;
+          const a = 1-(1-t)**3, arc = Math.sin(a*Math.PI)*bend;
+          dot(mix(dx,tx,a)+arc,mix(dy,ty,a)-arc,r*(1.65-.65*a),smooth(t*2)*fade);
+        }
+      }
+    }
+    while (edits.length && now-edits[0].start>1100) edits.shift();
+  }
+
+  for (const input of [username,password]) {
+    const visible = () => input===password ? '•'.repeat(input.value.length) : input.value;
+    let before = '', scroll = 0, composing = false, cursor = 0, selectionEnd = 0;
+    function snapshot() {
+      before = visible(); scroll = input.scrollLeft; cursor = input.selectionStart;
+      selectionEnd = input.selectionEnd;
+    }
+    function update() {
+      if (composing) return;
+      const after = visible();
+      if (!motion.matches && (input===username || (maskEnabled() && input.type==='password')) &&
+          input===document.activeElement && (after!==before || cursor!==selectionEnd)) {
+        let start = 0, tail = 0;
+        const stop = Math.min(cursor,input.selectionStart,before.length,after.length);
+        while (start<stop && before[start]===after[start]) start++;
+        const suffix = Math.min(before.length-Math.max(start,selectionEnd),after.length-start);
+        while (tail<suffix &&
+               before[before.length-tail-1]===after[after.length-tail-1]) tail++;
+        const erased = before.length-tail, inserted = after.length-tail;
+        if (start<before.length || input.scrollLeft!==scroll) {
+          for (let i=edits.length-1; i>=0; i--) {
+            if (edits[i].input===input && !edits[i].deleting) edits.splice(i,1);
+          }
+        }
+        if (erased>start) scatter(input,before,start,erased,scroll,true);
+        if (inserted>start) scatter(input,after,start,inserted,input.scrollLeft,false);
+        wake();
+      }
+      snapshot();
+    }
+    input.addEventListener('focus',snapshot);
+    input.addEventListener('beforeinput',() => { if (!composing) snapshot(); });
+    input.addEventListener('compositionstart',() => { snapshot(); composing = true; });
+    input.addEventListener('compositionend',() => { composing = false; update(); });
+    input.addEventListener('input',update);
+    input.addEventListener('blur',() => { edits.length = 0; composing = false; before = ''; });
+  }
+
+  function draw(now) {
+    frame = 0;
+    if (document.hidden) return;
+    const dt = Math.max(0,now-previous);
+    if (dt >= (edits.length || connected!==target || layout!==field ? 15 : 32) || !previous || motion.matches) {
+      elapsed += Math.min(dt,50)/1000;
+      previous = now;
+      const step = (n,to,ms) => n+Math.sign(to-n)*Math.min(Math.abs(to-n),dt/ms);
+      connected = motion.matches ? target : step(connected,target,target ? 800 : 540);
+      layout = motion.matches ? field : step(layout,field,420);
+      const follow = 1-Math.exp(-dt/145);
+      pan = motion.matches ? 0 : mix(pan,aimX,follow);
+      tilt = motion.matches ? 0 : mix(tilt,aimY,follow);
+      paint(motion.matches ? 0 : elapsed);
+      if (motion.matches) edits.length = 0;
+      else if (edits.length) paintEdits(now);
+    }
+    if (!motion.matches && (now<until || connected!==target || layout!==field)) frame = requestAnimationFrame(draw);
+  }
+  function wake() {
+    if (leaving) return;
+    until = performance.now()+4200;
+    if (frame) return;
+    previous = performance.now();
+    frame = requestAnimationFrame(draw);
+  }
+  function focusChanged() {
+    const active = document.activeElement;
+    target = Number(active.matches('#login-username,#login-password,#toggle-pw'));
+    if (target) field = Number(active.id !== 'login-username');
+    wake();
+  }
+  document.addEventListener('focusin',focusChanged);
+  document.addEventListener('focusout',() => queueMicrotask(focusChanged));
+  document.addEventListener('pointermove',event => {
+    if (motion.matches || !target || event.pointerType!=='mouse') return;
+    aimX = Math.tanh((event.clientX-innerWidth/2)/240);
+    aimY = Math.tanh((event.clientY-innerHeight/2)/210);
+    wake();
+  },{passive:true});
+  document.addEventListener('pointerleave',() => {
+    aimX = aimY = 0;
+    if (target && !motion.matches) wake();
+  });
+  document.addEventListener('visibilitychange',wake);
+  motion.addEventListener('change',wake);
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change',measure);
+  const resize = new ResizeObserver(measure);
+  resize.observe(canvas); resize.observe(header.parentElement);
+  let leaving = false;
+  measure();
+  if (ink) animateMask();
+
+  // Keep the authenticated navigation intact. Only random positions cross documents.
+  enterDashboard = path => {
+    if (leaving) return;
+    if (motion.matches || document.hidden) return location.replace(path);
+    const card = header.parentElement;
+    const points = dust.slice(0,Math.min(dust.length,760+Math.round(w*h/900)))
+      .map(({u,v}) => [Math.round(u*10000),Math.round(v*10000)]);
+    try {
+      sessionStorage.setItem('engram.arrival',JSON.stringify({at:Date.now(),points}));
+    } catch { return location.replace(path); }
+
+    leaving = true;
+    cancelAnimationFrame(frame);
+    resize.disconnect();
+    card.inert = true;
+    const begin = performance.now();
+    let done = false;
+    function navigate() {
+      if (done) return;
+      done = true;
+      clearTimeout(deadline);
+      location.replace(path);
+    }
+    // Never wait for an animation frame in a suspended tab.
+    const deadline = setTimeout(navigate, 950);
+    document.addEventListener('visibilitychange',navigate,{once:true});
+    const shapes = [card,header,username,password,document.querySelector('#login-submit'),
+      document.querySelector('.brand-mark'),document.querySelector('h1')].map(el => el.getBoundingClientRect());
+    const origin = canvas.getBoundingClientRect();
+    const cx = (left+right)/2, cy = (top+bottom)/2;
+    const fragments = points.map(([u,v],i) => {
+      const endX = u*w/10000, endY = v*h/10000;
+      // Some motes already belong to the background. The rest trace the real
+      // geometry of the card and controls, without reading or capturing text.
+      if (i%4===0) return {x:endX,y:endY,endX,endY,kick:0,angle:0,delay:0};
+      const part = [0,1,2,3,4,0,1,4,5,6][i%10], rect = shapes[part];
+      let a = Math.random(), b = Math.random();
+      if (part===0 || part===2 || part===3) {
+        if (Math.random() < rect.width/(rect.width+rect.height)) b = Math.round(b);
+        else a = Math.round(a);
+      }
+      const x = rect.left-origin.left+a*rect.width, y = rect.top-origin.top+b*rect.height;
+      return {x,y,endX,endY,angle:Math.atan2(y-cy,x-cx)+(Math.random()-.5)*1.5,
+        kick:(.08+.21*Math.random())*Math.min(w,h,800),delay:Math.random()*.11};
+    });
+
+    function burst(now) {
+      if (done) return;
+      if (motion.matches) return navigate();
+      const progress = clamp((now-begin)/710);
+      card.style.opacity = 1-smooth(progress/.26);
+      ctx.clearRect(0,0,w,h);
+      ctx.fillStyle = accent;
+      fragments.forEach(({x,y,endX,endY,angle,kick,delay},i) => {
+        const t = clamp((progress-delay)/(1-delay));
+        const travel = smooth((t-.09)/.91);
+        const distance = kick*5*t*(1-t)**2;
+        const px = mix(x,endX,travel)+distance*Math.cos(angle);
+        const py = mix(y,endY,travel)+distance*Math.sin(angle);
+        const glow = (1-travel)*smooth(progress/.14);
+        const r = .75+i%5*.23;
+        dot(px,py,r+glow*.92,kick ? smooth(progress/.11)*(.42+.48*glow) : .42);
+      });
+      if (progress===1) navigate();
+      else requestAnimationFrame(burst);
+    }
+    requestAnimationFrame(burst);
+  };
 })();
 </script>
 </body>

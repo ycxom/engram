@@ -29,7 +29,7 @@ SOURCES = ("AstrBot-current", "NapCat-legacy")
 RELATIONS = {"mentioned_in": ("person", "fact"), "describes": ("topic", "fact"),
              "co_occurs_with": ("person", "person")}
 FORMAT = "engram-livingmemory-1"
-MIN_SCHEMA, MAX_SCHEMA = 10, 29
+MIN_SCHEMA, MAX_SCHEMA = 10, 30
 SUPPORTED_SCHEMA = f"v{MIN_SCHEMA}–v{MAX_SCHEMA}"
 
 

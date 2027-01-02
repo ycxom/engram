@@ -6,7 +6,7 @@
 <meta name="robots" content="noindex, nofollow">
 <meta name="referrer" content="no-referrer">
 <title>Engram 记忆管理控制台</title>
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234f46e5'/%3E%3Cg fill='none' stroke='%23fff' stroke-width='2.3' stroke-linecap='round'%3E%3Ccircle cx='16' cy='8.5' r='2.6'/%3E%3Ccircle cx='9' cy='22' r='2.6'/%3E%3Ccircle cx='23' cy='22' r='2.6'/%3E%3Cpath d='M14.5 10.9 10.4 19.6M17.5 10.9l4.1 8.7M11.6 22h8.8'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230d766a'/%3E%3Cg fill='none' stroke='%23fff' stroke-width='2.3' stroke-linecap='round'%3E%3Ccircle cx='16' cy='8.5' r='2.6'/%3E%3Ccircle cx='9' cy='22' r='2.6'/%3E%3Ccircle cx='23' cy='22' r='2.6'/%3E%3Cpath d='M14.5 10.9 10.4 19.6M17.5 10.9l4.1 8.7M11.6 22h8.8'/%3E%3C/g%3E%3C/svg%3E">
 <script>
 (function () {
   try {
@@ -18,35 +18,35 @@
 <style>
   :root {
     color-scheme: light dark;
-    --bg: #f6f5f1;
-    --sidebar: #fbfaf7;
+    --bg: #f3f6f7;
+    --sidebar: #f4f8f8;
     --surface: #ffffff;
-    --surface-2: #f2f1ec;
-    --surface-3: #e9e7df;
-    --border: rgba(24, 24, 27, 0.09);
-    --border-strong: rgba(24, 24, 27, 0.18);
-    --ink: #18181b;
-    --ink-2: #52525b;
-    --muted: #71717a;
+    --surface-2: #edf3f4;
+    --surface-3: #e1eaec;
+    --border: rgba(17, 48, 62, 0.09);
+    --border-strong: rgba(17, 48, 62, 0.18);
+    --ink: #122b35;
+    --ink-2: #465f69;
+    --muted: #56707a;
 
-    --accent: #4f46e5;
-    --accent-hover: #4338ca;
-    --accent-soft: rgba(79, 70, 229, 0.09);
-    --accent-border: rgba(79, 70, 229, 0.28);
-    --accent-ring: rgba(79, 70, 229, 0.25);
+    --accent: #08736a;
+    --accent-hover: #045e58;
+    --accent-soft: rgba(8, 115, 106, 0.09);
+    --accent-border: rgba(8, 115, 106, 0.28);
+    --accent-ring: rgba(8, 115, 106, 0.25);
     --accent-ink: #ffffff;
 
-    --fact-bg: #eef2ff;
-    --fact-fg: #3730a3;
-    --fact-dot: #4f46e5;
+    --fact-bg: #def4ef;
+    --fact-fg: #075e55;
+    --fact-dot: #08736a;
 
     --summary-bg: #fef3c7;
     --summary-fg: #92400e;
-    --summary-dot: #d97706;
+    --summary-dot: #cf8321;
 
-    --message-bg: #d1fae5;
-    --message-fg: #065f46;
-    --message-dot: #059669;
+    --message-bg: #e6efff;
+    --message-fg: #275295;
+    --message-dot: #527ecf;
 
     --trigger-bg: #f5f3ff;
     --trigger-fg: #5b21b6;
@@ -65,48 +65,48 @@
     --diff-del-bg: rgba(220, 38, 38, 0.11);
     --diff-del-fg: #991b1b;
 
-    --shadow-sm: 0 1px 2px rgba(24, 24, 27, 0.05);
-    --shadow-md: 0 10px 28px -10px rgba(24, 24, 27, 0.12), 0 2px 6px rgba(24, 24, 27, 0.04);
-    --shadow-lg: 0 24px 60px -16px rgba(24, 24, 27, 0.22), 0 4px 16px -4px rgba(24, 24, 27, 0.08);
+    --shadow-sm: 0 1px 2px rgba(17, 48, 62, 0.05);
+    --shadow-md: 0 10px 28px -10px rgba(17, 48, 62, 0.12), 0 2px 6px rgba(17, 48, 62, 0.04);
+    --shadow-lg: 0 24px 60px -16px rgba(17, 48, 62, 0.22), 0 4px 16px -4px rgba(17, 48, 62, 0.08);
 
     --radius-sm: 8px;
     --radius: 12px;
     --radius-lg: 16px;
-    --sidebar-w: 244px;
+    --sidebar-w: 228px;
     --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", Roboto, sans-serif;
     --font-mono: ui-monospace, "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
   }
 
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) {
-      --bg: #0c0e13;
-      --sidebar: #11141c;
-      --surface: #151922;
-      --surface-2: #1c212d;
-      --surface-3: #252b3b;
+      --bg: #0c171f;
+      --sidebar: #14252f;
+      --surface: #14252e;
+      --surface-2: #1d333e;
+      --surface-3: #2a424d;
       --border: rgba(255, 255, 255, 0.08);
       --border-strong: rgba(255, 255, 255, 0.16);
-      --ink: #f4f4f5;
-      --ink-2: #a1a1aa;
-      --muted: #71717a;
+      --ink: #f0f7f8;
+      --ink-2: #bed0d6;
+      --muted: #a4bbc5;
 
-      --accent: #6366f1;
-      --accent-hover: #818cf8;
-      --accent-soft: rgba(99, 102, 241, 0.16);
-      --accent-border: rgba(129, 140, 248, 0.36);
-      --accent-ring: rgba(129, 140, 248, 0.32);
+      --accent: #65d9c3; --accent-ink: #092c2c;
+      --accent-hover: #94ebd8;
+      --accent-soft: rgba(81, 217, 193, 0.16);
+      --accent-border: rgba(81, 217, 193, 0.36);
+      --accent-ring: rgba(81, 217, 193, 0.32);
 
-      --fact-bg: rgba(99, 102, 241, 0.18);
-      --fact-fg: #c7d2fe;
-      --fact-dot: #818cf8;
+      --fact-bg: rgba(81, 217, 193, 0.18);
+      --fact-fg: #92edd8;
+      --fact-dot: #94ebd8;
 
       --summary-bg: rgba(245, 158, 11, 0.16);
       --summary-fg: #fde68a;
       --summary-dot: #fbbf24;
 
-      --message-bg: rgba(16, 185, 129, 0.16);
-      --message-fg: #a7f3d0;
-      --message-dot: #34d399;
+      --message-bg: rgba(102, 150, 245, 0.16);
+      --message-fg: #c0d6ff;
+      --message-dot: #89adff;
 
       --trigger-bg: rgba(139, 92, 246, 0.14);
       --trigger-fg: #ddd6fe;
@@ -132,34 +132,34 @@
   }
   :root[data-theme="dark"] {
     color-scheme: dark;
-    --bg: #0c0e13;
-    --sidebar: #11141c;
-    --surface: #151922;
-    --surface-2: #1c212d;
-    --surface-3: #252b3b;
+    --bg: #0c171f;
+    --sidebar: #14252f;
+    --surface: #14252e;
+    --surface-2: #1d333e;
+    --surface-3: #2a424d;
     --border: rgba(255, 255, 255, 0.08);
     --border-strong: rgba(255, 255, 255, 0.16);
-    --ink: #f4f4f5;
-    --ink-2: #a1a1aa;
-    --muted: #71717a;
+    --ink: #f0f7f8;
+    --ink-2: #bed0d6;
+    --muted: #a4bbc5;
 
-    --accent: #6366f1;
-    --accent-hover: #818cf8;
-    --accent-soft: rgba(99, 102, 241, 0.16);
-    --accent-border: rgba(129, 140, 248, 0.36);
-    --accent-ring: rgba(129, 140, 248, 0.32);
+    --accent: #65d9c3; --accent-ink: #092c2c;
+    --accent-hover: #94ebd8;
+    --accent-soft: rgba(81, 217, 193, 0.16);
+    --accent-border: rgba(81, 217, 193, 0.36);
+    --accent-ring: rgba(81, 217, 193, 0.32);
 
-    --fact-bg: rgba(99, 102, 241, 0.18);
-    --fact-fg: #c7d2fe;
-    --fact-dot: #818cf8;
+    --fact-bg: rgba(81, 217, 193, 0.18);
+    --fact-fg: #92edd8;
+    --fact-dot: #94ebd8;
 
     --summary-bg: rgba(245, 158, 11, 0.16);
     --summary-fg: #fde68a;
     --summary-dot: #fbbf24;
 
-    --message-bg: rgba(16, 185, 129, 0.16);
-    --message-fg: #a7f3d0;
-    --message-dot: #34d399;
+    --message-bg: rgba(102, 150, 245, 0.16);
+    --message-fg: #c0d6ff;
+    --message-dot: #89adff;
 
     --trigger-bg: rgba(139, 92, 246, 0.14);
     --trigger-fg: #ddd6fe;
@@ -211,6 +211,7 @@
 
   /* ---- Sidebar ---- */
   .sidebar {
+    color: var(--ink);
     position: sticky;
     top: 0;
     height: 100vh;
@@ -218,8 +219,8 @@
     border-right: 1px solid var(--border);
     display: flex;
     flex-direction: column;
-    padding: 18px 14px 16px;
-    gap: 14px;
+    padding: 24px 16px max(16px, env(safe-area-inset-bottom));
+    gap: 16px;
     z-index: 20;
     overflow-y: auto;
   }
@@ -234,15 +235,14 @@
     width: 34px;
     height: 34px;
     border-radius: 10px;
-    background: linear-gradient(135deg, var(--accent), #7c3aed);
-    color: #fff;
+    background: var(--accent);
+    color: var(--accent-ink);
     display: grid;
     place-items: center;
     flex-shrink: 0;
-    box-shadow: 0 6px 16px -6px rgba(79, 70, 229, 0.55);
   }
   .brand-title {
-    font-size: 16px;
+    font-size: 21px;
     font-weight: 700;
     letter-spacing: -0.02em;
     line-height: 1.2;
@@ -252,7 +252,7 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    font: 11.5px/1.2 var(--font-mono);
+    font: 12px/1.3 var(--font-mono);
     color: var(--ink-2);
     max-width: 160px;
     overflow: hidden;
@@ -266,6 +266,8 @@
     background: var(--ok);
     flex-shrink: 0;
   }
+  #namespace { overflow:hidden; text-overflow:ellipsis; }
+  #menu-close { display:none; margin-left:auto; flex-shrink:0; }
 
   .btn {
     display: inline-flex;
@@ -290,7 +292,7 @@
     border-color: var(--accent);
     color: var(--accent-ink);
     font-weight: 600;
-    box-shadow: 0 4px 12px -4px rgba(79, 70, 229, 0.5);
+    box-shadow: var(--shadow-sm);
   }
   .btn.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
   .btn.ghost {
@@ -315,7 +317,7 @@
   .btn.danger-solid {
     background: var(--danger);
     border-color: var(--danger);
-    color: #fff;
+    color: var(--accent-ink);
     font-weight: 600;
   }
   .btn.danger-solid:hover:not(:disabled) { background: var(--danger-hover); }
@@ -324,8 +326,9 @@
   .btn.icon.sm { width: 28px; height: 28px; }
 
   #new-memory {
+    margin-top: 6px;
     width: 100%;
-    height: 38px;
+    min-height: 40px;
     justify-content: space-between;
     padding: 0 12px;
   }
@@ -349,22 +352,23 @@
   }
 
   .nav-group-label {
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 600;
     letter-spacing: 0.04em;
     text-transform: uppercase;
     color: var(--muted);
-    padding: 6px 10px 2px;
+    padding: 14px 12px 5px;
   }
   .nav {
+    position: relative;
     display: flex;
     flex-direction: column;
     gap: 3px;
   }
   .nav button {
     width: 100%;
-    height: 36px;
-    padding: 0 10px;
+    min-height: 41px;
+    padding: 0 12px;
     border: 0;
     border-radius: 9px;
     background: transparent;
@@ -372,7 +376,7 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    font-size: 13.5px;
+    font-size: 14px;
     font-weight: 500;
     text-align: left;
     transition: background 0.14s ease, color 0.14s ease;
@@ -383,26 +387,33 @@
     color: var(--accent);
     font-weight: 620;
   }
+  .nav::before {
+    content:''; position:absolute; left:0; top:-12px; z-index:1; pointer-events:none;
+    width:3px; height:24px; border-radius:4px; background:var(--accent);
+    transform:translateY(var(--nav-position));
+  }
   .nav .nav-label { flex: 1; }
+  .nav svg { width:18px; height:18px; }
   .nav .nav-badge {
     font: 600 11.5px/1 var(--font-mono);
     font-variant-numeric: tabular-nums;
     padding: 3px 7px;
     border-radius: 999px;
     background: var(--surface-2);
-    color: var(--muted);
+    color: var(--ink-2);
   }
   .nav button.active .nav-badge {
     background: var(--accent);
     color: var(--accent-ink);
   }
 
-  .sidebar-spacer { flex: 1; }
+  .sidebar-spacer { flex:1; position:relative; overflow:hidden; }
+  .sidebar-spacer svg { width:100%; position:absolute; bottom:0; color:var(--accent); }
 
   .sidebar-meta {
     padding: 10px 10px;
     border-radius: 10px;
-    background: var(--surface-2);
+    border:1px solid var(--border);
     font-size: 12px;
     color: var(--ink-2);
     display: flex;
@@ -499,7 +510,7 @@
   }
   .page-head h1 {
     margin: 0;
-    font-size: 22px;
+    font-size: 25px;
     font-weight: 700;
     letter-spacing: -0.02em;
     line-height: 1.2;
@@ -742,12 +753,13 @@
   .mem-card[data-kind="summary"]::before { background: var(--summary-dot); }
   .mem-card[data-kind="message"]::before { background: var(--message-dot); }
   .mem-card:hover {
-    border-color: var(--border-strong);
-    box-shadow: var(--shadow-md);
+    border-color: var(--accent-border);
+    box-shadow: var(--shadow-sm);
   }
   .mem-card.selected {
     border-color: var(--accent);
-    box-shadow: 0 0 0 1px var(--accent), var(--shadow-md);
+    background:color-mix(in srgb,var(--accent) 5%,var(--surface));
+    box-shadow: 0 0 0 1px var(--accent);
   }
   .mem-card-head {
     display: flex;
@@ -1378,8 +1390,9 @@
     gap: 2px;
     min-width: 0;
   }
-  .cfg-label strong { font-size: 13px; font-weight: 560; color: var(--ink); }
-  .cfg-label span { font-size: 11.5px; color: var(--muted); }
+  .cfg-label strong { font-size: 14px; font-weight: 600; color: var(--ink); }
+  .cfg-label span { font-size: 12px; color: var(--muted); }
+  .cfg-input:not(:disabled):hover { border-color:var(--muted); }
   .cfg-input {
     width: 100%;
     height: 34px;
@@ -1832,7 +1845,7 @@
   .config-tabs { display:flex; gap:5px; flex-wrap:wrap; padding:6px; border-radius:var(--radius); background:var(--surface); border:1px solid var(--border); }
   .config-tabs button { border:0; background:transparent; color:var(--ink-2); padding:9px 13px; border-radius:8px; font:inherit; font-size:13px; cursor:pointer; }
   .config-tabs button:hover { background:var(--surface-2); }
-  .config-tabs button[aria-pressed=true] { background:var(--accent-soft); color:var(--accent); font-weight:650; }
+  .config-tabs button[aria-pressed=true] { background:var(--accent); color:var(--accent-ink); font-weight:650; }
   #advanced-settings { grid-template-columns:minmax(0,1fr); }
   #advanced-settings .cfg-label span { color:var(--ink-2); font-size:12.5px; line-height:1.55; }
   #advanced-settings .config-card-head { flex-wrap:wrap; }
@@ -1897,6 +1910,10 @@
   }
   @media(max-width:860px) {
     .sidebar:not(.open) { visibility:hidden; }
+    #menu-close { display:inline-flex; }
+    .sidebar { padding-top:max(14px,env(safe-area-inset-top)); }
+    .brand .ns-pill { max-width:128px; }
+    .view { scroll-margin-top:60px; }
     body:has(.sidebar.open) { overflow:hidden; }
     .view { gap:12px; padding:14px; }
     .page-head p, .shortcut-hint, .search-slash { display:none; }
@@ -1944,36 +1961,51 @@
   }
 
   /* ---- Dashboard and shared profile monitor ---- */
+  .dash-grid { display:grid; gap:16px; grid-template-columns:minmax(0,1.65fr) minmax(300px,1fr); }
   #view-dashboard, #learning-panel { font-variant-numeric:tabular-nums; }
-  .dash-grid, .dash-cards { display:grid; gap:16px; grid-template-columns:minmax(0,1.65fr) minmax(300px,1fr); }
-  .dash-cards { grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; }
-  .dash-box, .dash-metric { background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); box-shadow:var(--shadow-sm); min-width:0; padding:20px; }
-  .dash-box { display:flex; flex-direction:column; gap:16px; }
+  .dash-cards, .dash-box { background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); box-shadow:var(--shadow-sm); min-width:0; }
+  .dash-cards { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:1px; overflow:hidden; background:var(--border); }
+  .dash-box { display:flex; flex-direction:column; gap:16px; padding:20px; }
   .dash-box h2 { font-size:16px; line-height:1.4; margin:0; }
   .dash-header, .dash-pair, .learning-tools { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; }
-  .dash-metric { display:grid; gap:5px; padding:16px 18px; text-align:left; overflow-wrap:anywhere; }
-  .dash-metric:hover { border-color:var(--accent-border); background:var(--sidebar); }
-  .dash-metric strong { font-size:26px; line-height:1.3; font-weight:650; letter-spacing:-.02em; }
+  .dash-metric { display:grid; align-content:start; gap:4px; min-width:0; border:0; background:var(--surface); padding:16px 20px; text-align:left; overflow-wrap:anywhere; transition:background .16s; }
+  .dash-metric:hover { background:var(--sidebar); }
+  .dash-metric:focus-visible { outline-offset:-4px; }
+  .dash-metric strong { font-size:30px; line-height:1.3; font-weight:650; letter-spacing:-.025em; }
   .dash-metric .dash-pair { color:var(--ink-2); font-size:13px; font-weight:500; }
-  .dash-metric svg { color:var(--fact-dot); }
+  .dash-metric svg { color:var(--accent); }
+  #dash-count, #learn-percent { color:var(--accent); }
+  #dash-time { margin-top:4px; }
   .dash-note, .dash-metric small, .learning-tools { font-size:13px; color:var(--ink-2); overflow-wrap:anywhere; }
   .dash-error { margin:0; color:var(--danger); font-size:13px; overflow-wrap:anywhere; }
-  .dash-legend { display:grid; gap:14px; margin:auto 0; }
-  .dash-legend .dash-pair { font-size:13px; margin-bottom:5px; }
-  .dash-legend .dash-pair span { color:var(--ink-2); }
-  .dash-legend b { font-weight:600; }
-  .dash-track { background:var(--surface-2); height:7px; overflow:hidden; border-radius:8px; }
-  .dash-track i { display:block; width:0; height:100%; background:var(--fact-dot); border-radius:inherit; }
-  #dash-summary-bar { background:var(--summary-dot); }
-  #dash-message-bar { background:var(--message-dot); }
-  #trend-chart { min-height:146px; flex:1; display:flex; gap:clamp(3px,.7vw,12px); border-bottom:1px solid var(--border-strong); background:linear-gradient(to bottom,var(--border) 1px, transparent 1px) 0 0/100% 33.333%; }
-  .trend-day { flex:1; min-width:0; display:flex; justify-content:center; align-items:flex-end; }
-  .trend-day i { background:var(--accent-border); border-radius:5px 5px 0 0; width:100%; max-width:42px; }
-  .trend-day.selected i { background:var(--fact-dot); }
+  .dash-charts { grid-template-columns:minmax(0,1.55fr) minmax(325px,1fr); }
+  .composition { display:flex; align-items:center; gap:clamp(12px,1.6vw,28px); margin:auto 0; }
+  .kind-ring { flex:none; display:grid; place-items:center; width:39%; max-width:160px; aspect-ratio:1; border-radius:50%; background:var(--surface-3); }
+  .kind-ring.filled { background:conic-gradient(var(--fact-dot) var(--facts),var(--summary-dot) var(--facts) var(--written),var(--message-dot) var(--written)); }
+  .kind-ring span { width:74%; aspect-ratio:1; border-radius:50%; background:var(--surface); display:grid; place-content:center; text-align:center; color:var(--ink-2); font-size:12px; }
+  .kind-ring strong { color:var(--ink); font-size:clamp(15px,1.5vw,22px); line-height:1.3; white-space:nowrap; }
+  .dash-legend { display:grid; flex:1; min-width:0; gap:14px; }
+  .dash-legend .dash-pair { font-size:13px; gap:2px 6px; }
+  .dash-legend span { color:var(--ink-2); overflow-wrap:anywhere; }
+  .dash-legend b { font-weight:600; display:flex; align-items:center; gap:7px; }
+  .dash-legend b::before { content:''; width:9px; height:9px; border-radius:3px; background:var(--fact-dot); }
+  .dash-legend .summary::before { background:var(--summary-dot); }
+  .dash-legend .message::before { background:var(--message-dot); }
+  #dash-model { border-top:1px solid var(--border); padding-top:12px; }
+  #trend-days { padding:4px 8px; min-height:34px; color:var(--ink-2); font-size:13px; background:var(--surface); border:1px solid var(--border-strong); border-radius:var(--radius-sm); cursor:pointer; }
+  #trend-total { display:block; font-size:14px; color:var(--accent); font-weight:600; }
+  #trend-chart { min-height:138px; flex:1; display:flex; border-bottom:1px solid var(--border-strong); background:linear-gradient(to bottom,var(--border) 1px, transparent 1px) 0 0/100% 33.333%; }
+  .trend-day { flex:1; min-width:0; display:flex; justify-content:center; align-items:flex-end; position:relative; }
+  .trend-day i { background:color-mix(in srgb,var(--fact-dot) 55%,var(--surface)); border-radius:4px 4px 0 0; width:64%; max-width:42px; height:100%; transform-origin:bottom; transform:scaleY(var(--ratio)); }
+  .trend-day.selected i { background:var(--accent); }
+  .trend-day.selected::after { content:''; width:6px; height:6px; position:absolute; bottom:-4px; border-radius:50%; background:var(--accent); box-shadow:0 0 0 2px var(--surface); }
   #trend-control { position:relative; flex:1; display:flex; }
   #trend-slider { cursor:crosshair; position:absolute; inset:0; width:100%; height:100%; opacity:0; margin:0; }
   #trend-control:focus-within { outline:2px solid var(--accent); outline-offset:4px; border-radius:4px; }
-  #trend-dates { font-size:12px; margin-top:-10px; }
+  #trend-dates { font-size:12px; margin-top:-8px; display:grid; gap:0; text-align:center; }
+  #trend-dates span { justify-self:center; white-space:nowrap; }
+  #trend-dates span:first-child { justify-self:start; }
+  #trend-dates span:last-child { justify-self:end; }
   #learning-panel { gap:14px; }
   #learning-panel .dash-grid { gap:24px; align-items:center; }
   #learning-panel progress { display:block; width:100%; height:12px; border:0; appearance:none; border-radius:10px; overflow:hidden; margin:10px 0 14px; background:var(--surface-3); accent-color:var(--fact-dot); }
@@ -1982,6 +2014,7 @@
   #learning-panel progress::-moz-progress-bar { background:var(--fact-dot); border-radius:10px; }
   #learn-percent { font-size:30px; font-weight:650; letter-spacing:-.03em; line-height:1.2; }
   .learn-stats { margin:0; display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; }
+  .learn-stats div + div { border-left:1px solid var(--border); padding-left:clamp(6px,1.2vw,18px); }
   .learn-stats dt { color:var(--ink-2); font-size:13px; }
   .learn-stats dd { margin:1px 0 0; font-size:18px; font-weight:600; overflow-wrap:anywhere; }
   #learn-criteria { margin-top:8px; }
@@ -2026,7 +2059,7 @@
     #learning-panel #sample-rows progress { flex:1; min-width:0; margin:0; }
   }
   @media(max-width:620px) {
-    .dash-cards, .dash-grid { gap:9px; }
+    .dash-grid { gap:12px; }
     .dash-metric { padding:12px; gap:3px; }
     .dash-metric strong { font-size:22px; }
     .dash-metric small { font-size:12px; }
@@ -2044,6 +2077,7 @@
     #sample-nav .inline-row { width:100%; }
   }
   @media(max-width:860px), (any-pointer:coarse) {
+    #trend-days { min-height:44px; }
     #view-dashboard .btn, #learning-panel .btn, .learning-tools label, #view-people .head-actions button { min-height:44px; }
     .learning-tools { grid-template-columns:1fr auto; gap:2px 8px; }
     #learn-saved { grid-column:1 / -1; }
@@ -2051,11 +2085,210 @@
     .learning-tools label { grid-row:2; }
     #learn-help summary { padding:12px 0; }
     .sample-tools .cfg-input { min-height:44px; font-size:16px; }
+    .nav button, .sidebar-foot button, #new-memory, .mobile-bar .btn, .config-tabs button, #menu-close, #view-config .cfg-input { min-height:44px; }
+    #menu-close, #menu-toggle { min-width:44px; }
   }
-  @media(prefers-reduced-motion:reduce) { #view-dashboard button, #learning-panel button { transition:none; transform:none; } }
+  /* Keep entrances on individual panels so fixed drawers retain the viewport as their containing block. */
+  @property --ring-angle { syntax:'<angle>'; inherits:false; initial-value:360deg; }
+  @media (prefers-reduced-motion:no-preference) {
+    :root { --arrive:cubic-bezier(.2,.8,.2,1); --settle:cubic-bezier(.2,1.45,.4,1); }
+    @keyframes reveal { from { opacity:0; } }
+    @keyframes lift { from { opacity:.25; transform:translateY(9px); } }
+    @keyframes open-dialog { from { opacity:0; transform:translateY(12px) scale(.975); } }
+    @keyframes inspect { from { opacity:.4; transform:translateX(24px); } }
+    @keyframes trace { from { stroke-dashoffset:1; } to { stroke-dashoffset:0; } }
+    @keyframes connect { from { transform:scale(.3); opacity:0; } 65% { transform:scale(1.45); } }
+    @keyframes sweep { from { --ring-angle:0deg; } to { --ring-angle:360deg; } }
+    @keyframes grow { from { transform:scaleY(0); } }
+    @keyframes acknowledge { from { transform:scale(.93); } }
+    @keyframes spin { to { transform:rotate(1turn); } }
+    @keyframes theme-wave {
+      from { clip-path:circle(0 at var(--wave-x) var(--wave-y)); }
+      to { clip-path:circle(145vmax at var(--wave-x) var(--wave-y)); }
+    }
+    ::view-transition-old(root), ::view-transition-new(root) { animation:none; mix-blend-mode:normal; }
+    ::view-transition-new(root) { animation:theme-wave .46s cubic-bezier(.35,0,.2,1); }
+
+    .sidebar-spacer path { stroke-dasharray:1; animation:trace 1.1s var(--arrive) both; }
+    .sidebar-spacer circle { transform-box:fill-box; transform-origin:center; animation:connect .5s .15s both; }
+    .sidebar-spacer svg > circle { animation-delay:.36s; }
+    .sidebar-spacer svg > circle:last-child { animation-delay:.49s; }
+    .nav::before { transition:transform .32s var(--arrive); }
+    .nav svg, #new-memory svg, .dash-metric svg, .person-avatar { transition:transform .24s var(--settle); }
+    .nav button.active svg { transform:scale(1.1); }
+    .btn:active:not(:disabled) { transform:scale(.97); }
+    .config-tabs button { transition:color .14s, background-color .14s; }
+    .config-tabs button[aria-pressed=true], .segmented button.active { animation:acknowledge .22s var(--settle); }
+    .subtabs button.active::after { animation:reveal .18s; }
+    .view:not([hidden]) > .page-head, .dash-cards, .kpi-grid, #view-config [data-section]:not([hidden]),
+    #learn-help[open] p, #learn-details[open] .sample-tools { animation:lift .26s var(--arrive) backwards; }
+    .dash-charts > section, #dashboard-learning { animation:lift .34s var(--arrive) .04s backwards; }
+    .dash-charts > section + section { animation-delay:.08s; }
+    #dashboard-learning { animation-delay:.12s; }
+    .mem-card:nth-child(-n+6) { animation:lift .24s var(--arrive) backwards; }
+    .mem-card:nth-child(n+3) { animation-delay:35ms; }
+    .mem-card:nth-child(n+5) { animation-delay:70ms; }
+    .inspector.drawer-open { animation:inspect .23s var(--arrive); }
+    #person-profile, .inspector-shell, .audit-pane, #learn-error, #dash-error { animation:reveal .2s; }
+    dialog[open] { animation:open-dialog .22s var(--arrive); }
+    dialog[open]::backdrop, .sidebar-backdrop.show { animation:reveal .16s; }
+
+    .trend-day i { animation:grow .46s var(--arrive) var(--delay) backwards; transition:background-color .12s, transform .34s var(--arrive); }
+    .trend-day.selected::after { animation:acknowledge .18s var(--settle); }
+    .kind-ring.filled { position:relative; }
+    .kind-ring.filled::before {
+      content:''; position:absolute; inset:0; border-radius:inherit;
+      background:conic-gradient(transparent var(--ring-angle,360deg),var(--surface-3) 0);
+      animation:sweep .74s .08s var(--arrive) backwards;
+    }
+    .kind-ring span { position:relative; }
+    .dash-legend .dash-pair { transition:color .16s; }
+    .dash-legend b::before { transition:transform .24s var(--settle); }
+    #learn-start[aria-busy=true] svg { display:none; }
+    #learn-start[aria-busy=true]::before {
+      content:''; width:12px; height:12px; border:2px solid currentColor; border-right-color:transparent;
+      border-radius:50%; animation:spin .8s linear infinite;
+    }
+    @media (forced-colors:none) {
+      .learn-meter { position:relative; border-radius:10px; background:var(--surface-3); margin:10px 0 14px; }
+      #learning-panel #learn-progress { margin:0; opacity:0; }
+      .learn-meter::after { content:''; position:absolute; inset:0; background:var(--fact-dot); border-radius:inherit; transform-origin:left; transform:scaleX(var(--coverage,0)); transition:transform .55s var(--arrive); }
+    }
+    @media (hover:hover) and (pointer:fine) {
+      #new-memory:hover svg { transform:rotate(90deg); }
+      .nav button:not(.active):hover svg { transform:translateX(2px); }
+      .dash-metric:hover svg, .person-row:hover .person-avatar, .dash-legend .dash-pair:hover b::before { transform:scale(1.16); }
+      .dash-legend .dash-pair:hover { color:var(--accent); }
+    }
+    @media (max-width:860px) {
+      .sidebar { transition:transform .17s ease-in, visibility 0s .17s; }
+      .sidebar:not(.open) { pointer-events:none; }
+      .sidebar.open { transition:transform .28s var(--arrive), visibility 0s; }
+    }
+  }
+  @media(prefers-reduced-motion:reduce) {
+    *, *::before, *::after { transition:none !important; animation:none !important; scroll-behavior:auto !important; }
+    .btn:active:not(:disabled), .kpi-card.clickable:hover { transform:none; }
+  }
 </style>
 </head>
 <body>
+<script>
+// Continue the login burst once, before the dashboard's first paint.
+(() => {
+  let cloud;
+  try {
+    const raw = sessionStorage.getItem('engram.arrival');
+    if (!raw) return;
+    sessionStorage.removeItem('engram.arrival');
+    cloud = JSON.parse(raw);
+  } catch { return; }
+  const motion = matchMedia('(prefers-reduced-motion: reduce)');
+  const age = Date.now()-cloud?.at;
+  if (!(age>=0 && age<6000) || motion.matches || document.hidden ||
+      !Array.isArray(cloud.points) || !cloud.points.length || cloud.points.length>1800 ||
+      !cloud.points.every(p => Array.isArray(p) && p.length===2 &&
+        p.every(n => Number.isInteger(n) && n>=0 && n<=10000))) return;
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const w = innerWidth, h = innerHeight;
+  const scale = Math.min(devicePixelRatio,2,Math.sqrt(4000000/(w*h)));
+  canvas.width = Math.round(w*scale); canvas.height = Math.round(h*scale);
+  ctx.setTransform(canvas.width/w,0,0,canvas.height/h,0,0);
+  canvas.setAttribute('aria-hidden','true');
+  canvas.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;z-index:1000;pointer-events:none';
+  const style = getComputedStyle(document.documentElement);
+  const bg = style.getPropertyValue('--bg').trim(), ink = style.getPropertyValue('--accent').trim();
+  const smooth = t => t<0 ? 0 : t>1 ? 1 : t*t*(3-2*t);
+  const particles = cloud.points.map(([u,v],i) => ({x:u*w/10000,y:v*h/10000,r:.75+i%5*.23}));
+  function paint(t) {
+    ctx.clearRect(0,0,w,h);
+    ctx.fillStyle = bg;
+    ctx.globalAlpha = 1-smooth((t-.57)/.33);
+    ctx.fillRect(0,0,w,h);
+    ctx.fillStyle = ink;
+    for (const {x,y,r,tx=x,ty=y,delay=0,bend=0} of particles) {
+      const travel = 1-(1-smooth((t-delay)/.56))**2;
+      const arc = Math.sin(travel*Math.PI)*bend;
+      ctx.globalAlpha = (.42+travel*.36)*(1-smooth((t-delay-.59)/.25));
+      ctx.beginPath();
+      ctx.arc(x+(tx-x)*travel+arc,y+(ty-y)*travel-arc,r*(1-.30*travel),0,Math.PI*2);
+      ctx.fill();
+    }
+  }
+  paint(0);
+  document.body.append(canvas);
+  const events = new AbortController();
+  const timeout = setTimeout(finish,2200);
+  function finish() {
+    clearTimeout(timeout);
+    events.abort();
+    canvas.remove();
+  }
+  for (const name of ['pointerdown','keydown','wheel','resize','pagehide']) {
+    window.addEventListener(name,finish,{capture:true,signal:events.signal});
+  }
+  motion.addEventListener('change',finish,{signal:events.signal});
+  document.addEventListener('DOMContentLoaded',() => {
+    // The particle outline replaces the dashboard's 9px lift on this visit only.
+    for (const animation of document.querySelector('#view-dashboard').getAnimations({subtree:true})) {
+      if (animation.animationName==='lift') animation.finish();
+    }
+    // Measure visible panels only, including the compact navigation on phones.
+    const targets = [];
+    const selector = '.brand-mark, #new-memory, .nav button, .mobile-bar, #view-dashboard .page-head, .dash-metric, .dash-box, .kind-ring';
+    const panels = [...document.querySelectorAll(selector)];
+    for (const el of panels) {
+      const box = el.getBoundingClientRect();
+      if (!box.width || !box.height || box.right<=0 || box.top>=h || box.bottom<=0) continue;
+      const ring = el.classList.contains('kind-ring');
+      const length = ring ? box.width*Math.PI : (box.width+box.height)*2;
+      const steps = Math.ceil(length/5);
+      for (let i=0; i<steps; i++) {
+        const d = length*i/steps, angle = i/steps*2*Math.PI;
+        let x,y;
+        if (ring) {
+          x = box.width*(.5+.45*Math.cos(angle)); y = box.height*(.5+.45*Math.sin(angle));
+        } else if (d<box.width) { x=d; y=0; }
+        else if (d<box.width+box.height) { x=box.width; y=d-box.width; }
+        else if (d<length-box.height) { x=length-box.height-d; y=box.height; }
+        else { x=0; y=length-d; }
+        x+=box.left; y+=box.top;
+        if (x>0 && x<w && y>0 && y<h) targets.push({el,u:(x-box.left)/box.width,v:(y-box.top)/box.height,y});
+      }
+    }
+    if (!targets.length) return finish();
+    particles.forEach((p,i) => {
+      const target = targets[Math.floor(i*targets.length/particles.length)];
+      p.target = target;
+      p.delay = .12*target.y/h+.07*Math.random();
+      p.bend = (Math.random()-.5)*Math.min(w*.2,135);
+    });
+    // Chart labels and statistics can resize adjacent panels after the first API reply.
+    function align() {
+      const boxes = new Map(panels.map(el => [el,el.getBoundingClientRect()]));
+      for (const p of particles) {
+        const {el,u,v} = p.target, box = boxes.get(el);
+        p.tx = box.left+u*box.width; p.ty = box.top+v*box.height;
+      }
+    }
+    align();
+    const observer = new ResizeObserver(align);
+    panels.forEach(el => observer.observe(el));
+    events.signal.addEventListener('abort',() => observer.disconnect(),{once:true});
+    const start = performance.now();
+    function gather(now) {
+      if (!canvas.isConnected) return;
+      const t = Math.max(0,(now-start)/900);
+      if (t>=1) return finish();
+      paint(t);
+      requestAnimationFrame(gather);
+    }
+    requestAnimationFrame(gather);
+  },{once:true,signal:events.signal});
+})();
+</script>
 <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
 <div class="sidebar-backdrop" id="inspector-backdrop"></div>
 
@@ -2077,6 +2310,9 @@
           <span id="namespace">…</span>
         </div>
       </div>
+      <button id="menu-close" type="button" class="btn ghost icon" aria-label="关闭导航">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m5 5 14 14M19 5 5 19"/></svg>
+      </button>
     </div>
 
     <button type="button" class="btn primary" id="new-memory">
@@ -2087,8 +2323,8 @@
       <span class="kbd">N</span>
     </button>
 
-    <div class="nav-group-label">工作区</div>
-    <nav class="nav">
+    <nav class="nav" aria-label="控制台页面">
+      <div class="nav-group-label">工作区</div>
       <button type="button" data-view="dashboard" class="active" aria-current="page">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><rect x="3" y="3" width="7" height="10" rx="1.5"/><rect x="14" y="3" width="7" height="6" rx="1.5"/><rect x="14" y="13" width="7" height="8" rx="1.5"/><rect x="3" y="17" width="7" height="4" rx="1.5"/></svg>
         <span class="nav-label">数据看板</span>
@@ -2111,6 +2347,7 @@
         <span class="nav-label">摘要批次</span>
         <span class="nav-badge" id="nav-count-batches">—</span>
       </button>
+      <div class="nav-group-label">系统</div>
       <button type="button" data-view="config">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         <span class="nav-label">服务配置</span>
@@ -2121,7 +2358,13 @@
       </button>
     </nav>
 
-    <div class="sidebar-spacer"></div>
+    <div class="sidebar-spacer" aria-hidden="true">
+      <svg viewBox="0 0 200 108" fill="currentColor">
+        <path pathLength="1" fill="none" stroke="currentColor" opacity=".22" d="M0 79 32 49 62 66 97 44 119 78 152 56 200 69M32 49 45 98 62 66 119 78 180 96 152 56 176 23 97 44 66 12 32 49M66 12 62 66 152 56 133 19 97 44"/>
+        <g opacity=".55"><circle cx="32" cy="49" r="3"/><circle cx="62" cy="66" r="4"/><circle cx="119" cy="78" r="2.5"/><circle cx="176" cy="23" r="2"/><circle cx="66" cy="12" r="1.5"/><circle cx="133" cy="19" r="1.5"/><circle cx="45" cy="98" r="2"/><circle cx="180" cy="96" r="1.5"/></g>
+        <circle cx="97" cy="44" r="4"/><circle cx="152" cy="56" r="3"/>
+      </svg>
+    </div>
 
     <div class="sidebar-meta">
       <div class="sidebar-meta-row">
@@ -2147,9 +2390,9 @@
     </div>
   </aside>
 
-  <div class="main">
+  <main class="main">
     <div class="mobile-bar">
-      <button type="button" class="btn icon ghost" id="menu-toggle" aria-label="打开导航">
+      <button type="button" class="btn icon ghost" id="menu-toggle" aria-label="打开导航" aria-expanded="false" aria-controls="sidebar">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
       </button>
       <span class="title">Engram</span>
@@ -2182,6 +2425,29 @@
           <strong id="dash-coverage">—</strong><small id="dash-vector">已有向量的记忆</small>
         </button>
       </div>
+      <div class="dash-grid dash-charts">
+        <section class="dash-box" aria-labelledby="trend-title">
+          <div class="dash-header">
+            <div class="dash-pair"><h2 id="trend-title">新增记忆</h2><span id="trend-total" role="status">—</span></div>
+            <select id="trend-days" aria-label="新增记忆统计区间" disabled><option value="7">近 7 天</option><option value="14" selected>近 14 天</option></select>
+          </div>
+          <div class="dash-pair"><strong id="trend-value">—</strong><span class="dash-note" id="trend-peak"></span></div>
+          <div id="trend-control"><div id="trend-chart" aria-hidden="true"></div><input id="trend-slider" type="range" min="0" max="13" step="1" value="13" aria-label="按日查看新增记忆" disabled></div>
+          <div id="trend-dates" class="dash-pair dash-note"></div>
+        </section>
+        <section class="dash-box" aria-labelledby="kinds-title">
+          <div class="dash-header"><h2 id="kinds-title">记忆分布</h2><span class="dash-note" id="dash-chars">—</span></div>
+          <div class="composition">
+            <div class="kind-ring" aria-hidden="true"><span><strong id="kind-total">—</strong>条记忆</span></div>
+            <div class="dash-legend">
+              <div class="dash-pair"><b>事实</b><span id="dash-fact">—</span></div>
+              <div class="dash-pair"><b class="summary">摘要</b><span id="dash-summary">—</span></div>
+              <div class="dash-pair"><b class="message">消息</b><span id="dash-message">—</span></div>
+            </div>
+          </div>
+          <div id="dash-model" class="dash-note"></div>
+        </section>
+      </div>
       <div id="dashboard-learning">
         <section class="dash-box" id="learning-panel" aria-labelledby="learn-title">
           <div class="dash-header">
@@ -2198,7 +2464,7 @@
           <div class="dash-grid">
             <div>
               <div class="dash-pair"><div class="inline-row"><span class="dash-note">学习覆盖率</span><strong id="learn-percent">—</strong></div><span id="learn-ratio" class="dash-note">正在统计符合条件的账号和绑定…</span></div>
-              <progress id="learn-progress" aria-label="画像学习覆盖率" value="0" max="1"></progress>
+              <div class="learn-meter"><progress id="learn-progress" aria-label="画像学习覆盖率" value="0" max="1"></progress></div>
               <dl class="learn-stats">
                 <div><dt>待学习</dt><dd id="learn-pending">—</dd></div>
                 <div><dt>学习中</dt><dd id="learn-running">—</dd></div>
@@ -2246,23 +2512,6 @@
             <p class="dash-error" role="alert" id="sample-error" hidden></p>
             <ul id="sample-rows" aria-label="各身份的画像依据、可选样本和学习状态"></ul>
           </details>
-        </section>
-      </div>
-      <div class="dash-grid">
-        <section class="dash-box" aria-labelledby="trend-title">
-          <div class="dash-header"><h2 id="trend-title">近 14 天新增记忆</h2><span class="dash-note" id="trend-total">—</span></div>
-          <div class="dash-pair"><strong id="trend-value">—</strong><span class="dash-note" id="trend-peak"></span></div>
-          <div id="trend-control"><div id="trend-chart" aria-hidden="true"></div><input id="trend-slider" type="range" min="0" max="13" step="1" value="13" aria-label="按日查看新增记忆" disabled></div>
-          <div id="trend-dates" class="dash-pair dash-note"></div>
-        </section>
-        <section class="dash-box" aria-labelledby="kinds-title">
-          <div class="dash-header"><h2 id="kinds-title">记忆分布</h2><span class="dash-note" id="dash-chars">—</span></div>
-          <div class="dash-legend">
-            <div><div class="dash-pair"><b>事实</b><span id="dash-fact">—</span></div><div class="dash-track"><i id="dash-fact-bar"></i></div></div>
-            <div><div class="dash-pair"><b>摘要</b><span id="dash-summary">—</span></div><div class="dash-track"><i id="dash-summary-bar"></i></div></div>
-            <div><div class="dash-pair"><b>消息</b><span id="dash-message">—</span></div><div class="dash-track"><i id="dash-message-bar"></i></div></div>
-          </div>
-          <div id="dash-model" class="dash-note"></div>
         </section>
       </div>
       <div class="dash-note">统计包含主库和会话中仍保存的记录，含已过期记录。新增按创建时间和浏览器当前时区计算。</div>
@@ -2793,7 +3042,7 @@
         <textarea class="json-editor" id="config-editor" spellcheck="false" aria-label="完整配置 JSON" aria-describedby="json-note"></textarea>
       </div>
     </section>
-  </div>
+  </main>
 </div>
 
 <!-- EDITOR DIALOG -->
@@ -3124,20 +3373,73 @@
       else localStorage.setItem('engram.theme', mode);
     } catch {}
   }
-  applyTheme(getTheme());
-  $('#theme-toggle').onclick = () => {
-    const next = THEMES[(THEMES.indexOf(getTheme()) + 1) % THEMES.length];
-    applyTheme(next);
+  let themeMode = getTheme();
+  applyTheme(themeMode);
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  const systemDark = matchMedia('(prefers-color-scheme: dark)');
+  const isDark = mode => mode === 'dark' || (mode === 'system' && systemDark.matches);
+  let themeTransition;
+  $('#theme-toggle').onclick = event => {
+    const mode = themeMode;
+    themeMode = THEMES[(THEMES.indexOf(mode) + 1) % THEMES.length];
+    themeTransition?.skipTransition();
+    if (reducedMotion.matches || !document.startViewTransition || isDark(mode) === isDark(themeMode)) {
+      applyTheme(themeMode);
+      return;
+    }
+    const button = event.currentTarget.getBoundingClientRect();
+    const style = document.documentElement.style;
+    style.setProperty('--wave-x', `${button.left + 20}px`);
+    style.setProperty('--wave-y', `${button.top + button.height / 2}px`);
+    const transition = document.startViewTransition(() => applyTheme(themeMode));
+    themeTransition = transition;
+    // A second click can cancel the snapshot before the transition becomes ready.
+    transition.ready.catch(error => {
+      if (error.name !== 'AbortError') throw error;
+    });
+    transition.finished.then(() => {
+      if (themeTransition === transition) themeTransition = null;
+    });
   };
 
   // ---- Mobile Sidebar & Inspector Backdrop ----
+  const narrowMenu = window.matchMedia('(max-width:860px)');
+  const nav = $('.nav');
+  function positionNavMarker() {
+    const selected = $('button.active', nav);
+    nav.style.setProperty('--nav-position', `${selected.offsetTop + selected.offsetHeight / 2}px`);
+  }
+  if (window.ResizeObserver) new ResizeObserver(positionNavMarker).observe(nav);
   function setSidebarOpen(open) {
+    const wasOpen = $('#sidebar').classList.contains('open');
+    $('#sidebar').inert = !open && narrowMenu.matches;
     $('#sidebar').classList.toggle('open', open);
     $('#sidebar-backdrop').classList.toggle('show', open);
+    $('#menu-toggle').setAttribute('aria-expanded', String(open));
+    $('.main').inert = open;
+    if (open) $('#menu-close').focus();
+    else if (wasOpen && narrowMenu.matches) $('#menu-toggle').focus();
   }
+  narrowMenu.addEventListener('change', () => setSidebarOpen(false));
+  $('#menu-close').onclick = () => setSidebarOpen(false);
   $('#menu-toggle').onclick = () => setSidebarOpen(true);
   $('#sidebar-backdrop').onclick = () => setSidebarOpen(false);
   $('#mobile-new').onclick = () => openEditor(null);
+
+  // A turn acknowledges a manual refresh. Polling never triggers this feedback.
+  const feedbackIcons = $$('#dashboard-refresh svg, #refresh-memories svg, #refresh-batches svg, #people-refresh svg, #theme-toggle svg');
+  feedbackIcons.forEach(icon => {
+    icon.closest('button').addEventListener('click', () => {
+      if (reducedMotion.matches || !icon.animate) return;
+      icon.getAnimations().forEach(animation => animation.cancel());
+      icon.animate([{transform:'rotate(0)'}, {transform:'rotate(1turn)'}], {duration:430, easing:'cubic-bezier(.2,.8,.2,1)'});
+    });
+  });
+  reducedMotion.addEventListener('change', () => {
+    if (!reducedMotion.matches) return;
+    themeTransition?.skipTransition();
+    for (const icon of feedbackIcons) icon.getAnimations?.().forEach(animation => animation.cancel());
+  });
 
   // ---- Logout ----
   $('#logout').onclick = async () => {
@@ -3181,7 +3483,8 @@
     (n && n / total < .001 ? '<0.1%' : Math.min(99.9, Math.round(n / total * 1000) / 10) + '%');
   const clockTime = seconds => new Date(seconds * 1000).toLocaleTimeString('zh-CN', { hour12:false });
   const trendSlider = $('#trend-slider');
-  let trend = [];
+  const trendDays = $('#trend-days');
+  let trend = [], allDays = [];
   function inspectDay() {
     const i = trendSlider.valueAsNumber, point = trend[i];
     if (!point) return;
@@ -3215,27 +3518,50 @@
     $('#dash-model').textContent = (data.vector_enabled ? '向量召回已开启' : '向量召回已关闭') + `，${fmtNum(data.model_vectors)} 条记忆的向量与当前模型同名。`;
     for (const [kind, n] of Object.entries({fact:s.facts, summary:s.summaries, message:s.messages})) {
       $('#dash-' + kind).textContent = `${fmtNum(n)} 条 · ${percent(n, s.memories)}`;
-      $('#dash-' + kind + '-bar').style.width = (100 * n / (s.memories || 1)) + '%';
     }
-    trend = data.trend;
+    const ring = $('.kind-ring');
+    ring.classList.toggle('filled', s.memories > 0);
+    ring.style.setProperty('--facts', `${100 * s.facts / (s.memories || 1)}%`);
+    ring.style.setProperty('--written', `${100 * (s.facts + s.summaries) / (s.memories || 1)}%`);
+    $('#kind-total').textContent = s.memories < 1000000 ? fmtNum(s.memories) :
+      s.memories.toLocaleString('zh-CN', { notation:'compact', maximumSignificantDigits:3 });
+    allDays = data.trend;
+    showTrend();
+    $('#dash-time').textContent = '更新于 ' + clockTime(Date.now()/1000);
+  }
+
+  trendDays.onchange = showTrend;
+  function showTrend() {
+    const fromEnd = Number(trendSlider.max) - trendSlider.valueAsNumber;
+    trend = allDays.slice(-Number(trendDays.value));
+    trendSlider.max = trend.length - 1;
+    trendSlider.value = Math.max(0, trend.length - 1 - fromEnd);
     const peak = Math.max(...trend.map(point => point.count));
     $('#trend-peak').textContent = peak ? `单日最高 ${fmtNum(peak)} 条` : '暂无新增';
     $('#trend-total').textContent = `合计 ${fmtNum(trend.reduce((sum, point) => sum + point.count, 0))} 条`;
-    $('#trend-chart').replaceChildren(...trend.map(({count}) => {
-      const day = document.createElement('div'), bar = document.createElement('i');
-      day.className = 'trend-day';
-      bar.style.height = count ? `max(3px, ${100 * count / peak}%)` : '0';
-      day.append(bar);
-      return day;
-    }));
-    $('#trend-dates').replaceChildren(...[0,4,9,13].map(i => {
+    const chart = $('#trend-chart');
+    if (chart.childElementCount !== trend.length) {
+      chart.replaceChildren(...trend.map((_, i) => {
+        const day = document.createElement('div');
+        day.className = 'trend-day';
+        day.style.setProperty('--delay', `${i * 18}ms`);
+        day.append(document.createElement('i'));
+        return day;
+      }));
+    }
+    trend.forEach(({count}, i) => {
+      chart.children[i].style.setProperty('--ratio', count ? Math.max(.022, count / peak) : 0);
+    });
+    const dates = $('#trend-dates');
+    dates.style.gridTemplateColumns = `repeat(${trend.length}, minmax(0,1fr))`;
+    dates.replaceChildren(...(trend.length === 7 ? [0,2,4,6] : [0,4,9,13]).map(i => {
       const date = document.createElement('span');
+      date.style.gridColumn = i + 1;
       date.textContent = trend[i].day.slice(5).replace('-', '/');
       return date;
     }));
-    trendSlider.disabled = false;
+    trendDays.disabled = trendSlider.disabled = false;
     inspectDay();
-    $('#dash-time').textContent = '记忆统计更新于 ' + clockTime(Date.now()/1000);
   }
 
   const profileDefaults = {min_messages:3, max_messages:12, interval_seconds:60, refresh_minutes:60};
@@ -3341,6 +3667,7 @@
     badge.className = 'tag ' + (paused ? 'summary' : current ? 'fact' : 'message');
     badge.textContent = paused ? '已暂停' : current ? (current.phase === 'generating' ? '生成中' : '检查中') : '等待下轮';
     runLearning.disabled = starting || !!paused || !!current;
+    runLearning.setAttribute('aria-busy', String(starting || !!current));
     $('span', runLearning).textContent = starting ? '正在启动…' : current ? '本轮运行中' : '立即运行一轮';
     $('#learn-percent').textContent = percent(p.learned, p.total);
     const ratio = p.total ? `已学习 ${fmtNum(p.learned)} / ${fmtNum(p.total)} 个账号和绑定` : '暂无符合学习条件的账号或绑定';
@@ -3348,6 +3675,7 @@
     const bar = $('#learn-progress');
     bar.max = p.total || 1;
     bar.value = p.learned;
+    bar.parentElement.style.setProperty('--coverage', bar.position);
     bar.setAttribute('aria-valuetext', ratio);
     $('#learn-pending').textContent = fmtNum(p.pending);
     $('#learn-running').textContent = fmtNum(p.in_flight);
@@ -3399,6 +3727,7 @@
         }
         clearInterval(clockTimer);
         runLearning.disabled = true;
+        runLearning.removeAttribute('aria-busy');
         $('#learn-state').textContent = '状态未知';
         $('#learn-state').className = 'tag summary';
         $('#learn-next').textContent = '—';
@@ -3433,6 +3762,7 @@
   runLearning.onclick = async () => {
     if (starting || runLearning.disabled) return;
     starting = runLearning.disabled = true;
+    runLearning.setAttribute('aria-busy', 'true');
     $('span', runLearning).textContent = '正在启动…';
     try {
       await api(learningUrl, {method:'POST'});
@@ -4672,7 +5002,6 @@
   // Keep the static sky cached while a short-lived layer traces actual reads.
   const lightLayer = $('#sky-lights'), liveButton = $('#sky-live');
   const litStars = new Map(), litRoutes = new Map();
-  const stillLights = matchMedia('(prefers-reduced-motion: reduce)');
   let lightFrame, lightExpiry, lightTimer, lightRequest, liveEnabled = true;
   function liveLabel(state, text) {
     if (liveButton.textContent !== text) liveButton.textContent = text;
@@ -4754,7 +5083,7 @@
     if (!w || !h) return;
     if (lightLayer.width!==sky.width) lightLayer.width=sky.width;
     if (lightLayer.height!==sky.height) lightLayer.height=sky.height;
-    const ctx=lightLayer.getContext('2d'), still=stillLights.matches;
+    const ctx=lightLayer.getContext('2d'), still=reducedMotion.matches;
     ctx.setTransform(dpi,0,0,dpi,0,0);
     ctx.clearRect(0,0,w,h);
     ctx.globalCompositeOperation='lighter';
@@ -5254,7 +5583,7 @@
     const delta = Math.max(-240,Math.min(240,e.deltaY*unit));
     const target = limitSkyZoom((wheelZoom?.target ?? zoom)*Math.exp(-delta*.0018));
     const x = e.offsetX - sky.clientWidth/2, y = e.offsetY - sky.clientHeight/2;
-    if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if (reducedMotion.matches) {
       wheelZoom = null;
       setSkyZoom(target,x,y);
     } else wheelZoom = {target,x,y,last:wheelZoom?.last ?? performance.now()};
@@ -6901,6 +7230,7 @@
   const VIEWS = { memories: showMemories, nebula: loadNebula, people: loadPeople, batches: loadBatches, config: loadConfig, diagnostics: loadLogs };
 
   function switchView(viewName) {
+    themeTransition?.skipTransition();
     if (currentView === 'nebula' && viewName !== currentView) stopLights();
     if (currentView === 'memories' && viewName !== currentView && activeDetail) closeInspector();
     currentView = viewName;
@@ -6911,6 +7241,7 @@
       if (active) b.setAttribute('aria-current', 'page');
       else b.removeAttribute('aria-current');
     });
+    positionNavMarker();
     $$('.view').forEach(sec => {
       sec.hidden = sec.id !== 'view-' + viewName;
     });
@@ -6940,6 +7271,7 @@
       return;
     }
     if (typing || $('dialog[open]') || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.key === '/' || event.key.toLowerCase() === 'n') setSidebarOpen(false);
     if (event.key === '/') {
       event.preventDefault();
       if (currentView === 'dashboard') switchView('memories');

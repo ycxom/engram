@@ -245,18 +245,18 @@ class TestImport(unittest.TestCase):
         self.assertIn("v10", self.cli("--apply", reject=True))
         self.assert_empty()
 
-    def test_apply_accepts_v24_through_v29_and_rejects_unknown_future_schemas(self):
-        self.query("PRAGMA user_version=30")
-        self.assertIn("v29", self.cli("--export-package", self.package, reject=True))
+    def test_apply_accepts_v24_through_v30_and_rejects_unknown_future_schemas(self):
+        self.query("PRAGMA user_version=31")
+        self.assertIn("v30", self.cli("--export-package", self.package, reject=True))
         self.assertFalse(self.package.exists())
-        self.assertIn("v29", self.cli("--apply", reject=True))
+        self.assertIn("v30", self.cli("--apply", reject=True))
         self.assert_empty()
         rows = self.query("SELECT id,namespace,logical_key,kind,content,revision FROM memories")
         self.db = self.root / "upgraded.sqlite3"
         with closing(sqlite3.connect(self.db)) as db:
             db.execute("PRAGMA foreign_keys=OFF")
             db.executescript((SRC / 'database' / 'schema.sql').read_text(encoding='utf-8'))
-            for version in range(15, 30):
+            for version in range(15, 31):
                 db.executescript((SRC / 'database' / 'migrations' / f'v{version}.sql').read_text(encoding='utf-8'))
                 if version == 24:
                     db.executemany("INSERT INTO memories(id,namespace,logical_key,kind,content,revision,normalized,terms,importance) "
@@ -268,6 +268,7 @@ class TestImport(unittest.TestCase):
         self.assertEqual(self.query("SELECT DISTINCT method,suppressed_weight FROM graph_edges"), [("legacy", None)])
         self.assertEqual(self.query("SELECT * FROM graph_entity_queue"), [])
         self.assertEqual(self.query("SELECT * FROM cognition_events"), [])
+        self.assertEqual(self.query("SELECT * FROM reply_activity"), [])
         self.assertEqual(self.query("PRAGMA foreign_key_check"), [])
 
 

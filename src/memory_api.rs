@@ -21,6 +21,7 @@ use crate::{
     tools::{MemoryTools, WHEN_TO_READ_ERROR, valid_when_to_read},
 };
 
+mod activity;
 mod cognition;
 mod context;
 #[cfg(test)]
@@ -50,6 +51,7 @@ pub fn operation(path: &str) -> Option<&str> {
 
 pub fn routes(service: MemoryTools, body_bytes: usize) -> Router {
     Router::new()
+        .merge(activity::routes())
         .merge(feedback::routes())
         .merge(cognition::routes())
         .merge(context::routes())
@@ -488,6 +490,13 @@ impl Scope {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProfileSource {
+    binding: String,
+    provider: String,
+}
+
+#[derive(Deserialize)]
 struct ScopedQuery {
     #[serde(default)]
     cognition: bool,
@@ -501,6 +510,7 @@ struct ScopedQuery {
     profile_max_chars: Option<usize>,
     profile_group: Option<String>,
     profile_actor: Option<crate::store::actors::Actor>,
+    profile_source: Option<ProfileSource>,
     query: String,
     mem_type: Option<MemType>,
     #[serde(flatten)]
@@ -533,6 +543,14 @@ impl ScopedQuery {
         let limit = self
             .profile_max_chars
             .unwrap_or(crate::store::people::profile::PROMPT_COMBINED_BUDGET);
+        if self.profile_source.is_some()
+            && (actor.is_some()
+                || self.profile_actor.is_some()
+                || scope.bot.is_some()
+                || scope.sender_account.is_some())
+        {
+            return Ok(None);
+        }
         if let Some(speaker) = &self.profile_actor {
             if self.profile_group.is_none()
                 || actor.is_some()
@@ -565,6 +583,20 @@ impl ScopedQuery {
                     )
                 && b.namespace(store.namespace()) == namespace
         }) {
+            if let Some(source) = &self.profile_source {
+                let Some(other) = store.settings().social.binding(&source.binding) else {
+                    return Ok(None);
+                };
+                if binding.group()
+                    || other.group()
+                    || binding.person.is_empty()
+                    || binding.person != other.person
+                    || binding.id == other.id
+                {
+                    return Ok(None);
+                }
+                return store.linked_profile(other, &source.provider, limit);
+            }
             return store.binding_profile(binding, limit);
         }
         Ok(None)

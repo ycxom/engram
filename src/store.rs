@@ -12,6 +12,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehav
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
+pub(crate) mod activity;
 pub(crate) mod actors;
 mod author_import;
 pub(crate) mod cognition;

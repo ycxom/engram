@@ -172,12 +172,60 @@ async fn observations_are_personal_idempotent_and_independent_of_replies() {
             .contains("喜欢看书")
     );
     assert_eq!(response["hits"], json!([]));
+    let mut settings = (*service.settings()).clone();
+    settings.social = serde_json::from_value(json!({"bindings":[
+        {"id":"desk","client":"local","adapter":"desktop","conversation":"install","sender":"local","persona":"pet","person":"p","label":"Desk"},
+        {"id":"phone","client":"trusted","adapter":"tyxo:qq:11","conversation":"private:123","sender":"123","persona":"test","person":"p","label":"Phone"}
+    ]})).unwrap();
+    service
+        .update_settings(settings.clone(), || Ok::<_, ()>(()))
+        .unwrap();
+    let desk = json!({"scope":{"adapter":"desktop","conversation":"install","sender":"local","persona":"pet"},
+        "include_profile":true,"query":"no hits","mode":"fast","profile_source":{"binding":"phone","provider":"chat"}});
+    for path in ["search", "recall"] {
+        let (status, r) = post(&app, "local", path, &desk).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            r["profile_prompt"]
+                .as_str()
+                .is_some_and(|s| s.contains("喜欢看书"))
+        );
+        assert!(post(&app, "second", path, &desk).await.1["profile_prompt"].is_null());
+    }
+    for patch in [
+        json!({"profile_source":null}),
+        json!({"channel":true}),
+        json!({"include_profile":false}),
+        json!({"profile_source":{"binding":"phone","provider":"other"}}),
+    ] {
+        let mut x = desk.clone();
+        x.as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        assert!(post(&app, "local", "search", &x).await.1["profile_prompt"].is_null());
+    }
+    settings.social.bindings[1].person = "other".into();
+    service
+        .update_settings(settings.clone(), || Ok::<_, ()>(()))
+        .unwrap();
+    assert!(post(&app, "local", "search", &desk).await.1["profile_prompt"].is_null());
+    settings.social.bindings[1].person = "p".into();
+    settings.social.bindings[1].client = "second".into();
+    service
+        .update_settings(settings.clone(), || Ok::<_, ()>(()))
+        .unwrap();
+    assert!(post(&app, "local", "search", &desk).await.1["profile_prompt"].is_null());
+    settings.social.bindings[1].client = "trusted".into();
+    service
+        .update_settings(settings, || Ok::<_, ()>(()))
+        .unwrap();
     for (token, deleted) in [("second", false), ("trusted", true), ("trusted", false)] {
         assert_eq!(
             post(&app, token, "forget_observation", &key).await.1,
             json!({"deleted":deleted})
         );
     }
+    assert!(post(&app, "local", "search", &desk).await.1["profile_prompt"].is_null());
     assert!(
         post(&app, "trusted", "recall", &query)
             .await
@@ -185,6 +233,11 @@ async fn observations_are_personal_idempotent_and_independent_of_replies() {
             .get("profile_prompt")
             .is_none()
     );
+    let mut settings = (*service.settings()).clone();
+    settings.social.bindings.clear();
+    service
+        .update_settings(settings, || Ok::<_, ()>(()))
+        .unwrap();
     service
         .run_store(|s| {
             assert_eq!(s.profile_progress()?["learned"], 0);

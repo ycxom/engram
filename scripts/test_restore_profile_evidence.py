@@ -212,6 +212,21 @@ class RestoreTests(unittest.TestCase):
             self.assertIsNone(old.execute('SELECT 1 FROM cognition_events').fetchone())
             self.assertIsNone(old.execute('SELECT 1 FROM cognition_traces').fetchone())
 
+    def test_v30_backup_preserves_reply_activity(self):
+        self.db.execute('PRAGMA foreign_keys=OFF')
+        migrate(self.db, 25, 30)
+        self.db.execute('PRAGMA foreign_keys=ON')
+        self.assertEqual(self.rows('reply_activity'), [])
+        self.db.execute('INSERT INTO reply_activity(base,client,adapter,conversation,event_hash,occurred_at,label) '
+                        'VALUES(?,?,?,?,?,?,?)', (BASE, CLIENT, ADAPTER, 'group:7', sha256(b'reply').digest(), 100, '群聊'))
+        before = self.rows('reply_activity')
+        self.assertEqual(self.invoke(*self.legacy, '--target', A, *self.write)['written'], 3)
+        self.assertEqual(self.rows('reply_activity'), before)
+        with closing(sqlite3.connect(self.backup)) as old:
+            self.assertEqual(old.execute('PRAGMA user_version').fetchone(), (30,))
+            self.assertEqual(old.execute('PRAGMA integrity_check').fetchone(), ('ok',))
+            self.assertEqual(old.execute('SELECT * FROM reply_activity').fetchall(), before)
+
     def test_backup_and_selection_mandatory_with_rollback_on_write_failure(self):
         self.invoke('--apply', '--target', A, success=False)
         self.invoke(*self.legacy, *self.write, success=False)
@@ -242,7 +257,7 @@ class RestoreTests(unittest.TestCase):
         self.invoke(policy={'engram_policy': {'token': 'private-key'}}, success=False)
         self.invoke(policy=dict(self.policy, targets=None), success=False)
         self.invoke(policy=dict(self.policy, adapters={}), success=False)
-        for version in (23, 30):
+        for version in (23, 31):
             self.db.execute(f'PRAGMA user_version={version}')
             self.invoke(*self.legacy, success=False)
             self.invoke(*self.legacy, '--all-authorized', *self.write, success=False)

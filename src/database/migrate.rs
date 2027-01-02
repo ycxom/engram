@@ -34,6 +34,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/v27.sql"),
     include_str!("migrations/v28.sql"),
     include_str!("migrations/v29.sql"),
+    include_str!("migrations/v30.sql"),
 ];
 pub(crate) const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
 
@@ -91,13 +92,35 @@ fn apply(db: &Connection, from: u32, target: u32) -> Result<()> {
                     insert.execute(params![seq, crate::store::context_index(Some(content))])?;
                 }
             }
-            5 | 22..=29 => ensure!(
+            5 | 22..=30 => ensure!(
                 !db.prepare("PRAGMA foreign_key_check")?.exists([])?,
                 "foreign key violation during memory migration to v{next}"
             ),
             _ => {}
         }
     }
+    Ok(())
+}
+
+#[test]
+fn v30_does_not_infer_replies_from_existing_messages() -> Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    reference_schema(&db, 29)?;
+    db.execute_batch(
+        "INSERT INTO memories(id,namespace,kind,content,normalized,terms,importance)
+            VALUES(42,'room','summary','note','note','note',0.5);
+         INSERT INTO memory_batches(namespace,batch_id,memory_id) VALUES('room','batch',42);
+         INSERT INTO memory_sources(namespace,batch_id,message_id,role,content)
+            VALUES('room','batch','m1','user','note');",
+    )?;
+    initialize(&mut db)?;
+    initialize(&mut db)?;
+    assert_eq!(version(&db)?, SCHEMA_VERSION);
+    assert!(
+        db.prepare("SELECT 1 FROM memory_sources WHERE namespace='room' AND message_id='m1'")?
+            .exists([])?
+    );
+    assert!(!db.prepare("SELECT 1 FROM reply_activity")?.exists([])?);
     Ok(())
 }
 

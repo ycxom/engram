@@ -1364,7 +1364,8 @@ async def verify_snapshot(binary, db, namespace, config_path, scope, shared_id, 
     assert restored.is_file()
     for path in (snapshot, restored):
         with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as copy:
-            assert copy.execute('PRAGMA user_version').fetchone() == (29,)
+            assert copy.execute('PRAGMA user_version').fetchone() == (30,)
+            assert copy.execute('SELECT count(*) FROM reply_activity').fetchone() == (0,)
     async with http_server(binary, restored, namespace, token, adapter_token) as (base, _):
         async with httpx.AsyncClient(trust_env=False) as restored_client:
             assert await locate(restored_client, base) == seq

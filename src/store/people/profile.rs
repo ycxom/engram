@@ -376,6 +376,49 @@ impl Store {
         Ok(value)
     }
 
+    // A private binding may have no private messages. Require a living, attributed
+    // observation or reply from its client and adapter before using an account profile.
+    pub(crate) fn linked_profile(
+        &self,
+        source: &crate::social::Binding,
+        provider: &str,
+        limit: usize,
+    ) -> Result<Option<String>> {
+        let actor = crate::store::actors::Actor {
+            provider: provider.into(),
+            account: source.sender.clone(),
+            display_name: String::new(),
+            alias: String::new(),
+        };
+        if actor.validate().is_err() {
+            return Ok(None);
+        }
+        let active = self.typed_active_on("m", "NULL", false);
+        let mut stmt = self.db.prepare_cached(&format!(
+            "SELECT 1 FROM profile_observations o WHERE o.base=?1 AND o.provider=?2 AND o.account=?3
+                AND json_extract(o.owner,'$[0]')=?4 AND json_extract(o.owner,'$[2]')=?5 AND json_extract(o.owner,'$[5]')=?3
+             UNION ALL SELECT 1 FROM actors a JOIN memory_batches b ON b.namespace=a.namespace
+             JOIN memories m ON m.id=b.memory_id AND m.namespace=a.namespace
+             JOIN memory_sources s ON s.namespace=b.namespace AND s.batch_id=b.batch_id
+             WHERE a.provider=?2 AND a.account=?3 AND b.multi_author=0 AND s.actor_node_id=a.node_id AND s.role='user'
+                AND json_extract(substr(cast(a.namespace as blob),?6),'$[0]')=?1
+                AND json_extract(b.origin,'$[0]')=?4 AND json_extract(b.origin,'$[2]')=?5 AND json_extract(b.origin,'$[5]')=?3
+                AND {active} AND EXISTS (SELECT 1 FROM graph_edges e WHERE e.source_id=a.node_id AND e.memory_id=m.id
+                   AND e.revision=m.revision AND e.origin='auto' AND e.relation='mentioned_in' AND (e.expires_at IS NULL OR e.expires_at>unixepoch())) LIMIT 1"))?;
+        let mut rows = stmt.query(params![
+            self.namespace(),
+            provider,
+            source.sender,
+            source.client,
+            source.adapter,
+            crate::store::CONVERSATION_PREFIX.len() as i64 + 1
+        ])?;
+        if rows.next()?.is_none() {
+            return Ok(None);
+        }
+        self.actor_profile_with_limit(&actor, &source.namespace(self.namespace()), limit)
+    }
+
     pub(crate) fn binding_profile(
         &self,
         b: &crate::social::Binding,
